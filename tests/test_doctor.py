@@ -414,6 +414,83 @@ def test_fingerprint_mismatch_has_existing_detail(tmp_path: Path) -> None:
     }
 
 
+def test_attested_fastembed_upgrade_fingerprint_is_ok(tmp_path: Path) -> None:
+    context = _baseline(tmp_path)
+    context.contracts_provider = lambda: RuntimeContracts(
+        collection_name="cortex",
+        fingerprint={
+            "embedding_model": "test-model",
+            "fastembed_version": "0.9.1",
+            "pooling": "mean",
+        },
+        lexical_contract_version=LEXICAL_INDEX_CONTRACT_VERSION,
+    )
+
+    report = run_doctor(context)
+
+    check = _checks(report)["index.fingerprint"]
+    assert check["status"] == "OK"
+    assert check["details"]["attested_upgrade"] is True
+
+
+@pytest.mark.parametrize(
+    ("state", "reason", "product_version", "expected_status"),
+    [
+        ("running", None, doctor.__version__, "OK"),
+        ("running", None, "2025.0101.00", "WARN"),
+        ("stopped", None, None, "INFO"),
+        ("unavailable", "endpoint_foreign", None, "FAIL"),
+        ("unavailable", "draining", None, "WARN"),
+    ],
+)
+def test_shared_mode_doctor_reports_daemon_state(
+    tmp_path: Path,
+    state: str,
+    reason: str | None,
+    product_version: str | None,
+    expected_status: str,
+) -> None:
+    from daemon_command import DaemonStatusReport
+
+    context = _baseline(tmp_path)
+    context.config_path.write_text(
+        context.config_path.read_text(encoding="utf-8") + '\n[server]\nmode = "shared"\n',
+        encoding="utf-8",
+    )
+    context.daemon_status_probe = lambda _environ: DaemonStatusReport(
+        state=state,  # type: ignore[arg-type]
+        reason=reason,
+        endpoint="\\\\.\\pipe\\cortex-test",
+        configured_mode="shared",
+        pid=4242 if state == "running" else None,
+        product_version=product_version,
+        started_at="2026-12-02T10:00:00+00:00" if state == "running" else None,
+        uptime_seconds=12.5 if state == "running" else None,
+        sessions=2 if state == "running" else None,
+        in_flight=0 if state == "running" else None,
+        sync_running=False if state == "running" else None,
+        draining=False if state == "running" else None,
+        idle_timeout_seconds=900 if state == "running" else None,
+    )
+
+    report = run_doctor(context)
+
+    checks = _checks(report)
+    assert "server.daemon" in checks
+    assert checks["server.daemon"]["status"] == expected_status
+
+
+def test_per_client_mode_doctor_omits_daemon_check(tmp_path: Path) -> None:
+    context = _baseline(tmp_path)
+    context.daemon_status_probe = lambda _environ: (_ for _ in ()).throw(
+        AssertionError("daemon_status_probe must not run in per-client mode")
+    )
+
+    report = run_doctor(context)
+
+    assert "server.daemon" not in _checks(report)
+
+
 def test_stale_lock_is_warn_and_preserved(tmp_path: Path) -> None:
     context = _baseline(tmp_path)
     lock_path = tmp_path / "local" / "Cortex" / "chroma_db.write.lock"

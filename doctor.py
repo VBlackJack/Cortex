@@ -33,12 +33,20 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from _version import __version__
+from daemon_contract import SERVER_MODE_SHARED
 from data_home import LOG_TIMESTAMP_FORMAT, migration_state
+
+if TYPE_CHECKING:
+    from daemon_command import DaemonStatusReport
 from dependencies import REQUIRED_PACKAGES
-from index_contract import COLLECTION_NAME, LEXICAL_INDEX_CONTRACT_VERSION
+from index_contract import (
+    COLLECTION_NAME,
+    LEXICAL_INDEX_CONTRACT_VERSION,
+    is_attested_fastembed_migration,
+)
 from user_config import (
     CortexConfigError,
     CortexUserConfig,
@@ -104,6 +112,7 @@ HandshakeProbe = Callable[[str, Path, Mapping[str, str], float], DiagnosticCheck
 ContractsProvider = Callable[[], RuntimeContracts]
 LockProbe = Callable[[Path], tuple[str, int | None, str | None]]
 RerankerProbe = Callable[[], DiagnosticCheck]
+DaemonStatusProbe = Callable[[Mapping[str, str]], "DaemonStatusReport"]
 
 
 @dataclass
@@ -123,6 +132,7 @@ class DoctorContext:
     contracts_provider: ContractsProvider | None = None
     lock_probe: LockProbe | None = None
     reranker_probe: RerankerProbe | None = None
+    daemon_status_probe: DaemonStatusProbe | None = None
     handshake_timeout_seconds: float = DEFAULT_HANDSHAKE_TIMEOUT_SECONDS
     error_line_limit: int = DEFAULT_ERROR_LINE_LIMIT
     error_max_age_days: int = DEFAULT_ERROR_MAX_AGE_DAYS
@@ -311,6 +321,73 @@ def _system_checks(context: DoctorContext) -> list[DiagnosticCheck]:
     return checks
 
 
+def _default_daemon_status_probe(environ: Mapping[str, str]) -> DaemonStatusReport:
+    from daemon_command import status_report
+
+    return status_report(environ)
+
+
+def _daemon_check(context: DoctorContext) -> DiagnosticCheck:
+    probe = context.daemon_status_probe or _default_daemon_status_probe
+    try:
+        report = probe(context.environ)
+    except Exception as exc:  # noqa: BLE001 -- diagnostics must report errors without crashing.
+        return _check(
+            "server.daemon",
+            "WARN",
+            f"Could not inspect shared daemon state: {exc}",
+        )
+    details: dict[str, Any] = {
+        "state": report.state,
+        "endpoint": report.endpoint,
+    }
+    if report.state == "running":
+        details.update(
+            {
+                "pid": report.pid,
+                "product_version": report.product_version,
+                "sessions": report.sessions,
+                "in_flight": report.in_flight,
+                "draining": report.draining,
+            }
+        )
+        if report.product_version == __version__:
+            return _check(
+                "server.daemon",
+                "OK",
+                f"Shared daemon is running (pid {report.pid}, {report.sessions} session(s))",
+                **details,
+            )
+        return _check(
+            "server.daemon",
+            "WARN",
+            f"Shared daemon runs version {report.product_version} (CLI is {__version__}); "
+            "it drains when the next client connects",
+            **details,
+        )
+    if report.state == "stopped":
+        return _check(
+            "server.daemon",
+            "INFO",
+            "Shared daemon is stopped; it starts on demand when an MCP client connects",
+            **details,
+        )
+    details["reason"] = report.reason
+    if report.reason == "endpoint_foreign":
+        return _check(
+            "server.daemon",
+            "FAIL",
+            "Shared daemon endpoint is held by another process",
+            **details,
+        )
+    return _check(
+        "server.daemon",
+        "WARN",
+        f"Shared daemon is unavailable ({report.reason})",
+        **details,
+    )
+
+
 def _configuration_checks(
     context: DoctorContext,
 ) -> tuple[list[DiagnosticCheck], CortexUserConfig | None, bool]:
@@ -356,6 +433,8 @@ def _configuration_checks(
             idle_timeout_seconds=config.server_idle_timeout_seconds,
         )
     )
+    if config.server_mode == SERVER_MODE_SHARED:
+        checks.append(_daemon_check(context))
     if not config.kb_path:
         checks.extend(
             [
@@ -581,16 +660,35 @@ def _inspect_index(
                 for key, runtime in contracts.fingerprint.items()
                 if stored.get(key) != runtime
             }
+            attested_upgrade = (
+                bool(differences)
+                and stored.get("embedding_model") == contracts.fingerprint.get("embedding_model")
+                and stored.get("pooling") == contracts.fingerprint.get("pooling")
+                and is_attested_fastembed_migration(
+                    stored.get("fastembed_version"),
+                    str(contracts.fingerprint.get("fastembed_version", "")),
+                )
+            )
+            fingerprint_status = "OK" if (not differences or attested_upgrade) else "FAIL"
+            fingerprint_message = (
+                "Embedding fingerprint matches an attested equivalent runtime "
+                "(auto-updates on next open)"
+                if attested_upgrade
+                else (
+                    "Embedding fingerprint mismatch"
+                    if differences
+                    else "Embedding fingerprint matches the runtime"
+                )
+            )
             checks.append(
                 _check(
                     "index.fingerprint",
-                    "FAIL" if differences else "OK",
-                    "Embedding fingerprint mismatch"
-                    if differences
-                    else "Embedding fingerprint matches the runtime",
+                    fingerprint_status,
+                    fingerprint_message,
                     stored=stored,
                     runtime=dict(contracts.fingerprint),
                     differences=differences,
+                    attested_upgrade=attested_upgrade,
                 )
             )
 
