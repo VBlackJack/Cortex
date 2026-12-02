@@ -7,6 +7,27 @@ available in [French](docs/fr/notes-de-version.md) and
 
 ## [Unreleased]
 
+## [2026.1202.00] - 2026-12-02
+
+### Added
+- Frame untrusted knowledge-base excerpts returned by `cortex_search` with explicit prompt-injection boundary delimiters, and add `docs/en/enterprise-security-brief.md` and `docs/fr/dossier-securite-entreprise.md`.
+- Add `cortex purge` to remove local index data, configuration, runtime state, and stored Windows Credential Manager entries (`CredDeleteW`) with verifiable reporting.
+- Add shareable non-secret team profiles (`cortex profile` CLI), Windows installer `/PROFILE=` onboarding support, and the `network.tls_proxy` diagnostic check in `cortex doctor`.
+- Add local anonymized usage metrics and `cortex stats --json`.
+- Add the `desktop` JSON-RPC search channel to the shared Cortex daemon, plus the cross-process `daemon_pipe_proof.py` interoperability gate.
+- Add `cortex doctor` diagnostics for shared daemon status and attested embedding-fingerprint migrations.
+
+### Changed
+- Upgrade `fastembed` from `0.8.0` to `0.9.1` with attested bit-for-bit embedding-fingerprint migration so existing indexes do not rebuild unnecessarily; upgrade Pillow to `13.0.0` (removing all eight Pillow CVE ignores), upgrade `filelock` to `4.3.2`, and declare `pywin32`.
+- Speed up incremental and full synchronization: hash-first skip before Markdown/PDF chunking, single-pass Chroma collection snapshot, strict vault-PDF vs ingested-document domain isolation, re-entrant batched SQLite writes in `LexicalIndex`, and vector-first hit hydration.
+- Upgrade the lexical index contract to `v3` (`LEXICAL_INDEX_CONTRACT_VERSION = "v3"`): weighted FTS5 `title` and `header` BM25 scoring, `chunk_paths` B-tree lookup table, bilingual FR/EN stopwords with NFD accent folding, two-phase `AND` / `min_match=2 OR` retrieval, and heading deduplication in reranker input.
+- Upgrade the Markdown chunking contract to `v4` (`CHUNKING_CONTRACT_VERSION = "v4"`): lossless CommonMark code-fence-aware header splitting, plus PDF ligature expansion, soft-hyphen/NUL removal, and per-page `flush_cache()`.
+- Synchronize `tests/fixtures/companion_ui_labels.json` (333 labels) with Companion retrieval mode controls.
+
+### Fixed
+- Harden the shared daemon relay fallback, 300-second drain timeout, launcher fast path, and Windows installer shutdown of an active shared daemon.
+- Fix empty-collection lexical rebuild handling in `prepare_lexical_index`, guard non-finite reranker scores, and reset `_load_attempt_failed` in reranker test hooks.
+
 ## [2026.1021.03] - 2026-10-21
 
 ### Added
