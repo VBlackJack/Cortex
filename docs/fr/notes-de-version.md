@@ -11,8 +11,10 @@ Les commandes de l'interface sont nommées comme la version actuelle les affiche
 compris dans les entrées des versions antérieures, afin qu'une commande citée ici se
 retrouve à l'écran aujourd'hui.
 
-<!-- release:2026-1202-00 -->
-## 2026.1202.00 - 2026-12-02
+<!-- release:2026-1202-01 -->
+## 2026.1202.01 - 2026-12-02
+
+La construction 2026.1202.00 s'est arrêtée dans le workflow Windows avant toute publication, le `.NET SDK 10.0.404` ayant refusé la génération du fichier solution du convertisseur Confluence via `dotnet sln add`. La version publiée est 2026.1202.01, au même contenu avec cette correction du workflow.
 
 - Les extraits renvoyés par `cortex_search` sont désormais encadrés explicitement pour prévenir les injections de prompt et distinguer le contenu indexé des instructions d'outil, avec un dossier sécurité entreprise dédié.
 - `cortex purge` supprime proprement l'index local, la configuration, l'état d'exécution et les identifiants Windows enregistrés avec un rapport vérifiable.
@@ -24,13 +26,13 @@ retrouve à l'écran aujourd'hui.
 - L'index lexical passe en `v3` (pondération BM25 de `title` et `header`, mots vides bilingues français/anglais avec repliement des accents, recherche en deux phases et déduplication d'en-tête avant reranking), améliorant nettement le rappel hybride bilingue.
 - Le découpage Markdown passe en `v4` sans perte et conscient des blocs de code CommonMark, avec normalisation des ligatures PDF et libération du cache par page. La prochaine commande `cortex sync` mettra automatiquement à jour l'index lexical local vers `v3` et les documents vers `v4`.
 
-Companion associé 2026.1202.00 :
+Companion associé 2026.1202.01 :
 
 - Les recherches de l'application passent par le tube nommé Windows du serveur partagé Cortex quand il est disponible, avec repli automatique vers l'exécutable en ligne de commande.
 - L'écran de recherche propose un sélecteur `Mode de recherche` (`Auto (par défaut)`, `Vectoriel`, `Hybride`, `Hybride + Rerank`) ainsi qu'un résumé localisé de la latence après chaque recherche.
 - La progression du catalogue s'affiche en continu dans le dialogue de sélection des sources avec un guidage localisé en cas de dépassement du délai de 5 minutes.
 
-Mettre à jour Cortex et Companion ensemble avec l'installeur combiné : Companion 2026.1202.00 demande Cortex 2026.1202.00 ou plus récent.
+Mettre à jour Cortex et Companion ensemble avec l'installeur combiné : Companion 2026.1202.01 demande Cortex 2026.1202.01 ou plus récent.
 
 <!-- release:2026-1021-03 -->
 ## 2026.1021.03 - 2026-10-21

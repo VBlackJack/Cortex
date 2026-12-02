@@ -342,21 +342,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          & dotnet new sln `
-            --name ConsoleRelease `
-            --format slnx `
-            --output converter-source
-          if ($LASTEXITCODE -ne 0) {
-            throw "Confluence converter solution creation failed with exit code $LASTEXITCODE."
-          }
-          & dotnet sln converter-source\ConsoleRelease.slnx add `
-            converter-source\src\ConfluenceRAGBuilder.Core\ConfluenceRAGBuilder.Core.csproj `
-            converter-source\src\ConfluenceRAGBuilder.Console\ConfluenceRAGBuilder.Console.csproj `
-            converter-source\tests\ConfluenceRAGBuilder.Core.Tests\ConfluenceRAGBuilder.Core.Tests.csproj `
-            converter-source\tests\ConfluenceRAGBuilder.Console.Tests\ConfluenceRAGBuilder.Console.Tests.csproj
-          if ($LASTEXITCODE -ne 0) {
-            throw "Confluence converter solution population failed with exit code $LASTEXITCODE."
-          }
+          @(
+            '<Solution>'
+            '  <Project Path="src/ConfluenceRAGBuilder.Core/ConfluenceRAGBuilder.Core.csproj" />'
+            '  <Project Path="src/ConfluenceRAGBuilder.Console/ConfluenceRAGBuilder.Console.csproj" />'
+            '  <Project Path="tests/ConfluenceRAGBuilder.Core.Tests/ConfluenceRAGBuilder.Core.Tests.csproj" />'
+            '  <Project Path="tests/ConfluenceRAGBuilder.Console.Tests/ConfluenceRAGBuilder.Console.Tests.csproj" />'
+            '</Solution>'
+          ) | Set-Content -LiteralPath converter-source\ConsoleRelease.slnx -Encoding utf8
           & dotnet restore converter-source\ConsoleRelease.slnx
           if ($LASTEXITCODE -ne 0) {
             throw "Confluence converter restore failed with exit code $LASTEXITCODE."

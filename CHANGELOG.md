@@ -7,7 +7,9 @@ available in [French](docs/fr/notes-de-version.md) and
 
 ## [Unreleased]
 
-## [2026.1202.00] - 2026-12-02
+## [2026.1202.01] - 2026-12-02
+
+The 2026.1202.00 build stopped in the release workflow before publication when .NET SDK 10.0.404 rejected `dotnet sln add` on `ConsoleRelease.slnx`. Published artifacts use 2026.1202.01.
 
 ### Added
 - Frame untrusted knowledge-base excerpts returned by `cortex_search` with explicit prompt-injection boundary delimiters, and add `docs/en/enterprise-security-brief.md` and `docs/fr/dossier-securite-entreprise.md`.
@@ -25,6 +27,7 @@ available in [French](docs/fr/notes-de-version.md) and
 - Synchronize `tests/fixtures/companion_ui_labels.json` (333 labels) with Companion retrieval mode controls.
 
 ### Fixed
+- Write `converter-source\ConsoleRelease.slnx` directly in the Windows release workflow instead of calling `dotnet sln add` so the pinned Confluence console converter builds cleanly on .NET SDK 10.0.404.
 - Harden the shared daemon relay fallback, 300-second drain timeout, launcher fast path, and Windows installer shutdown of an active shared daemon.
 - Fix empty-collection lexical rebuild handling in `prepare_lexical_index`, guard non-finite reranker scores, and reset `_load_attempt_failed` in reranker test hooks.
 
