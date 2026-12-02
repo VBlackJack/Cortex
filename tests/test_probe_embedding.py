@@ -68,7 +68,7 @@ def test_fingerprint_attests_prefixes_dimensions_and_runtime() -> None:
     assert fingerprint["dimensions"] == 1024
     assert fingerprint["normalization"] == "l2"
     assert fingerprint["prefix_policy"] == "explicit-query-passage-v1"
-    assert fingerprint["fastembed_version"] == "0.8.0"
+    assert fingerprint["fastembed_version"] == "0.9.1"
     assert fingerprint["onnxruntime_version"]
 
 

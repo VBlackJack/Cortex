@@ -30,7 +30,7 @@
     }
   ],
   "runtime": {
-    "fastembed_version": "0.8.0"
+    "fastembed_version": "0.9.1"
   },
   "schema_version": 1,
   "totals": {

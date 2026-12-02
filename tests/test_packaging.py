@@ -80,6 +80,7 @@ def test_requirements_is_the_single_runtime_dependency_source() -> None:
         "pdfplumber",
         "filelock",
         "truststore",
+        "pywin32",
     }
     assert all(str(requirement.specifier).startswith("==") for requirement in parsed)
 
@@ -247,6 +248,64 @@ def test_launcher_reports_rejected_model_payload_without_traceback(
         "[cortex] embedded model payload rejected: hash mismatch for model.onnx\n"
     )
     assert calls == []
+
+
+def test_launcher_relays_shared_serve_without_loading_truststore_or_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    truststore_module = ModuleType("truststore")
+    truststore_module.inject_into_ssl = lambda: calls.append("inject")  # type: ignore[attr-defined]
+    offline_models_module = ModuleType("offline_models")
+    offline_models_module.activate_if_embedded = lambda: calls.append("offline")  # type: ignore[attr-defined]
+    offline_models_module.OfflineModelsError = OfflineModelsError  # type: ignore[attr-defined]
+    user_config_module = ModuleType("user_config")
+    user_config_module.CortexConfigError = RuntimeError  # type: ignore[attr-defined]
+    user_config_module.load_user_config = lambda: type("_Cfg", (), {"server_mode": "shared"})()  # type: ignore[attr-defined]
+    daemon_relay_module = ModuleType("daemon_relay")
+    daemon_relay_module.run_relay = lambda: calls.append("relay") or True  # type: ignore[attr-defined]
+    cli_module = ModuleType("cli")
+    cli_module.main = lambda: calls.append("cli") or 0  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "truststore", truststore_module)
+    monkeypatch.setitem(sys.modules, "offline_models", offline_models_module)
+    monkeypatch.setitem(sys.modules, "user_config", user_config_module)
+    monkeypatch.setitem(sys.modules, "daemon_relay", daemon_relay_module)
+    monkeypatch.setitem(sys.modules, "cli", cli_module)
+    monkeypatch.setattr(sys, "argv", ["cortex.exe", "serve"])
+
+    with pytest.raises(SystemExit) as raised:
+        runpy.run_path(str(LAUNCHER), run_name="test_cortex_launcher")
+
+    assert raised.value.code == 0
+    assert calls == ["relay"]
+
+
+def test_launcher_runs_full_bootstrap_when_shared_relay_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    truststore_module = ModuleType("truststore")
+    truststore_module.inject_into_ssl = lambda: calls.append("inject")  # type: ignore[attr-defined]
+    offline_models_module = ModuleType("offline_models")
+    offline_models_module.activate_if_embedded = lambda: calls.append("offline")  # type: ignore[attr-defined]
+    offline_models_module.OfflineModelsError = OfflineModelsError  # type: ignore[attr-defined]
+    user_config_module = ModuleType("user_config")
+    user_config_module.CortexConfigError = RuntimeError  # type: ignore[attr-defined]
+    user_config_module.load_user_config = lambda: type("_Cfg", (), {"server_mode": "shared"})()  # type: ignore[attr-defined]
+    daemon_relay_module = ModuleType("daemon_relay")
+    daemon_relay_module.run_relay = lambda: calls.append("relay") or False  # type: ignore[attr-defined]
+    cli_module = ModuleType("cli")
+    cli_module.main = lambda: calls.append("cli") or 0  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "truststore", truststore_module)
+    monkeypatch.setitem(sys.modules, "offline_models", offline_models_module)
+    monkeypatch.setitem(sys.modules, "user_config", user_config_module)
+    monkeypatch.setitem(sys.modules, "daemon_relay", daemon_relay_module)
+    monkeypatch.setitem(sys.modules, "cli", cli_module)
+    monkeypatch.setattr(sys, "argv", ["cortex.exe", "serve"])
+
+    runpy.run_path(str(LAUNCHER), run_name="test_cortex_launcher")
+
+    assert calls == ["relay", "inject", "offline"]
 
 
 def test_every_python_source_has_apache_header() -> None:
