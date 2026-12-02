@@ -46,7 +46,9 @@ client may still pass requested chunks to its model under its own policy.
   distribution, and limits.
 - [Architecture](architecture.md): end-to-end behavior and technical choices.
 - [Security](security.md): local runtime, telemetry disabled, bounded
-  logs, single-writer writes.
+  logs, single-writer writes, prompt-injection framing, and `cortex purge`.
+- [Enterprise security brief](enterprise-security-brief.md): CISO/RSSI summary
+  of data flows, ACL inheritance, verifiable offboarding, and compliance posture.
 - [Confluence writer](confluence-writer.md): allowlisted REST ingestion,
   interactive PAT storage, conversion, and scheduling.
 
