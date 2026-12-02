@@ -224,6 +224,13 @@ def test_each_command_parses_through_its_exposed_builder(
         module.main(arguments)
 
 
+def test_purge_is_exposed_as_a_machine_command() -> None:
+    parsed = cli_surface.parse_invocation(["purge", "--dry-run", "--json"])
+    assert parsed.command == "purge"
+    assert parsed.namespace.dry_run is True
+    assert parsed.namespace.json is True
+
+
 @pytest.mark.parametrize(
     ("module", "entry_point", "arguments"),
     [

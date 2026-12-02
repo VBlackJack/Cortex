@@ -84,6 +84,7 @@ py-modules = [
   "indexer",
   "lexical_index",
   "offline_models",
+  "purge_command",
   "reranker",
   "server",
   "search_command",

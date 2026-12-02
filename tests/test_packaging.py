@@ -308,6 +308,29 @@ def test_launcher_runs_full_bootstrap_when_shared_relay_falls_back(
     assert calls == ["relay", "inject", "offline"]
 
 
+def test_launcher_purge_fast_path_skips_truststore_and_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    truststore_module = ModuleType("truststore")
+    truststore_module.inject_into_ssl = lambda: calls.append("inject")  # type: ignore[attr-defined]
+    offline_models_module = ModuleType("offline_models")
+    offline_models_module.activate_if_embedded = lambda: calls.append("offline")  # type: ignore[attr-defined]
+    offline_models_module.OfflineModelsError = OfflineModelsError  # type: ignore[attr-defined]
+    purge_module = ModuleType("purge_command")
+    purge_module.main = lambda args: calls.append(f"purge:{','.join(args)}") or 0  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "truststore", truststore_module)
+    monkeypatch.setitem(sys.modules, "offline_models", offline_models_module)
+    monkeypatch.setitem(sys.modules, "purge_command", purge_module)
+    monkeypatch.setattr(sys, "argv", ["cortex.exe", "purge", "--dry-run"])
+
+    with pytest.raises(SystemExit) as raised:
+        runpy.run_path(str(LAUNCHER), run_name="test_cortex_launcher")
+
+    assert raised.value.code == 0
+    assert calls == ["purge:--dry-run"]
+
+
 def test_every_python_source_has_apache_header() -> None:
     excluded_parts = {
         ".git",

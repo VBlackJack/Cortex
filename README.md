@@ -173,6 +173,7 @@ The installed package exposes a single command:
 | `cortex daemon` | Runs, inspects or stops the shared per-user server used when `[server] mode = "shared"` (opt-in). |
 | `cortex bundle` | Describes or verifies an encrypted portable archive. |
 | `cortex doctor` | Installation diagnostics (read-only). |
+| `cortex purge` | Verifiable removal of local Cortex indexes, snapshots, logs, config, and credentials. |
 | `cortex register` / `cortex unregister` | Adds or removes Cortex from MCP clients. |
 | `cortex init` | Creates the single per-user configuration. |
 | `cortex check` | Verifies the installation. |

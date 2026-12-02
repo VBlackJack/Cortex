@@ -21,9 +21,11 @@ import pytest
 
 import ingestion.credentials as credentials
 from ingestion.credentials import (
+    CredentialDeleteError,
     CredentialReadError,
     CredentialWriteError,
     SecretValue,
+    WindowsCredentialDeleter,
     WindowsCredentialReader,
     WindowsCredentialWriter,
 )
@@ -52,3 +54,51 @@ def test_windows_credential_writer_fails_closed_off_windows(
 ) -> None:
     with pytest.raises(CredentialWriteError, match="unavailable"):
         WindowsCredentialWriter().write("fixture-target", SecretValue("fixture-secret"))
+
+
+def test_windows_credential_deleter_fails_closed_off_windows(
+    non_windows_boundary: None,
+) -> None:
+    with pytest.raises(CredentialDeleteError, match="unavailable"):
+        WindowsCredentialDeleter().delete("fixture-target")
+
+
+def test_windows_credential_deleter_rejects_blank_or_control_target() -> None:
+    deleter = WindowsCredentialDeleter()
+    with pytest.raises(CredentialDeleteError, match="non-empty printable"):
+        deleter.delete("   ")
+    with pytest.raises(CredentialDeleteError, match="non-empty printable"):
+        deleter.delete("target\nbad")
+
+
+def test_windows_credential_deleter_maps_not_found_and_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeCredDelete:
+        argtypes: list[object]
+        restype: object
+
+        def __init__(self, result: int) -> None:
+            self._result = result
+
+        def __call__(self, _target: str, _cred_type: int, _flags: int) -> int:
+            return self._result
+
+    monkeypatch.setattr(
+        credentials,
+        "_load_windows_library",
+        lambda _name: SimpleNamespace(CredDeleteW=FakeCredDelete(1)),
+    )
+    assert WindowsCredentialDeleter().delete("cortex-spike") is True
+
+    monkeypatch.setattr(
+        credentials,
+        "_load_windows_library",
+        lambda _name: SimpleNamespace(CredDeleteW=FakeCredDelete(0)),
+    )
+    monkeypatch.setattr(credentials, "_windows_last_error", lambda: 1168)
+    assert WindowsCredentialDeleter().delete("cortex-spike") is False
+
+    monkeypatch.setattr(credentials, "_windows_last_error", lambda: 5)
+    with pytest.raises(CredentialDeleteError, match="system error 5"):
+        WindowsCredentialDeleter().delete("cortex-spike")
