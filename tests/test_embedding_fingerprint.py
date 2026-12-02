@@ -133,7 +133,41 @@ def test_mismatch_refuses_access_with_actionable_message(
     assert field in message
     assert stored_value in message
     assert "delete" in message
-    assert "sync.bat" in message
+    assert "cortex sync" in message
+
+
+def test_attested_fastembed_upgrade_migrates_stamped_collection_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(embedding_fingerprint.fastembed, "__version__", "0.8.0")
+    stored = {"hnsw:space": "cosine", **current_embedding_fingerprint()}
+    collection = Collection(stored)
+    client = Client(collection)
+
+    monkeypatch.setattr(embedding_fingerprint.fastembed, "__version__", "0.9.1")
+    first = get_validated_collection(client, embedding_function=object())
+    second = get_validated_collection(client, embedding_function=object())
+
+    assert first is second
+    assert collection.modify_calls == 1
+    assert collection.metadata["fastembed_version"] == "0.9.1"
+
+
+def test_unstamped_collection_migrates_for_attested_runtime_upgrade(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collection = Collection({"hnsw:space": "cosine", "owner": "cortex"})
+    client = Client(collection)
+    monkeypatch.setattr(embedding_fingerprint.fastembed, "__version__", "0.9.1")
+
+    migrated = get_validated_collection(client, embedding_function=object())
+
+    assert migrated is collection
+    assert collection.modify_calls == 1
+    assert collection.metadata == {
+        "owner": "cortex",
+        **current_embedding_fingerprint(),
+    }
 
 
 def test_fastembed_function_has_stable_name() -> None:
@@ -162,7 +196,7 @@ def test_cortex_search_returns_clean_fingerprint_refusal(
 
     assert response.startswith("## Cortex search refused")
     assert "pooling" in response
-    assert "sync.bat" in response
+    assert "cortex sync" in response
 
 
 def test_cortex_sync_returns_clean_fingerprint_refusal(
@@ -180,7 +214,7 @@ def test_cortex_sync_returns_clean_fingerprint_refusal(
 
     assert response.startswith("## Cortex sync refused")
     assert "fastembed_version" in response
-    assert "sync.bat" in response
+    assert "cortex sync" in response
 
 
 @pytest.mark.asyncio
