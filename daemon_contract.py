@@ -98,9 +98,10 @@ OPENING_FRAME_MAX_BYTES: Final = 4096
 MESSAGE_MAX_BYTES: Final = 8 * 1024 * 1024
 STREAM_READ_LIMIT_BYTES: Final = MESSAGE_MAX_BYTES + 1
 
-FrameKind = Literal["session", "status", "stop", "drain"]
-FRAME_KINDS: Final[tuple[FrameKind, ...]] = ("session", "status", "stop", "drain")
+FrameKind = Literal["session", "desktop", "status", "stop", "drain"]
+FRAME_KINDS: Final[tuple[FrameKind, ...]] = ("session", "desktop", "status", "stop", "drain")
 FRAME_KIND_SESSION: Final[FrameKind] = "session"
+FRAME_KIND_DESKTOP: Final[FrameKind] = "desktop"
 FRAME_KIND_STATUS: Final[FrameKind] = "status"
 FRAME_KIND_STOP: Final[FrameKind] = "stop"
 FRAME_KIND_DRAIN: Final[FrameKind] = "drain"
@@ -160,9 +161,17 @@ that sets HOME would otherwise split one user into two environments."""
 
 ABSENT_CONFIG_FINGERPRINT: Final = "absent"
 
-# -- Relay error ---------------------------------------------------------------
+# -- Relay error & desktop JSON-RPC protocol -----------------------------------
 
 JSONRPC_VERSION: Final = "2.0"
+DESKTOP_METHOD_SEARCH: Final = "desktop/search"
+DESKTOP_NOTIFICATION_CANCELLED: Final = "notifications/cancelled"
+DESKTOP_MAX_CONCURRENT_REQUESTS: Final = 16
+JSONRPC_ERROR_PARSE: Final = -32700
+JSONRPC_ERROR_INVALID_REQUEST: Final = -32600
+JSONRPC_ERROR_METHOD_NOT_FOUND: Final = -32601
+JSONRPC_ERROR_INVALID_PARAMS: Final = -32602
+JSONRPC_ERROR_SERVER: Final = -32000
 RELAY_INTERRUPTED_ERROR_CODE: Final = -32603
 RELAY_INTERRUPTED_MESSAGE: Final = (
     "The Cortex shared server connection closed while this request was in flight. "
@@ -244,6 +253,15 @@ def parse_product_version(value: str) -> tuple[int, ...] | None:
 __all__ = [
     "DEFAULT_IDLE_TIMEOUT_SECONDS",
     "DEFAULT_SERVER_MODE",
+    "DESKTOP_MAX_CONCURRENT_REQUESTS",
+    "DESKTOP_METHOD_SEARCH",
+    "DESKTOP_NOTIFICATION_CANCELLED",
+    "FRAME_KIND_DESKTOP",
+    "JSONRPC_ERROR_INVALID_PARAMS",
+    "JSONRPC_ERROR_INVALID_REQUEST",
+    "JSONRPC_ERROR_METHOD_NOT_FOUND",
+    "JSONRPC_ERROR_PARSE",
+    "JSONRPC_ERROR_SERVER",
     "SERVER_MODES",
     "SERVER_MODE_PER_CLIENT",
     "SERVER_MODE_SHARED",

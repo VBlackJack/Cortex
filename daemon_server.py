@@ -34,6 +34,7 @@ import asyncio
 import contextlib
 import functools
 import hmac
+import json
 import logging
 import os
 import sys
@@ -56,13 +57,25 @@ from daemon_contract import (
     COMPUTE_CONCURRENCY,
     CONFIG_POLL_INTERVAL_SECONDS,
     DAEMON_EXIT_ENDPOINT_FOREIGN,
+    DESKTOP_MAX_CONCURRENT_REQUESTS,
+    DESKTOP_METHOD_SEARCH,
+    DESKTOP_NOTIFICATION_CANCELLED,
     DRAIN_TIMEOUT_SECONDS,
     FRAME_ACCEPTED,
+    FRAME_KIND_DESKTOP,
+    FRAME_KIND_DRAIN,
     FRAME_KIND_SESSION,
     FRAME_KIND_STATUS,
+    FRAME_KIND_STOP,
     FRAME_KINDS,
     FRAME_REJECTED,
     HANDSHAKE_TIMEOUT_SECONDS,
+    JSONRPC_ERROR_INVALID_PARAMS,
+    JSONRPC_ERROR_INVALID_REQUEST,
+    JSONRPC_ERROR_METHOD_NOT_FOUND,
+    JSONRPC_ERROR_PARSE,
+    JSONRPC_ERROR_SERVER,
+    JSONRPC_VERSION,
     MESSAGE_MAX_BYTES,
     MONITOR_INTERVAL_SECONDS,
     OPENING_FRAME_MAX_BYTES,
@@ -86,11 +99,69 @@ from daemon_transport import (
     Listener,
     read_line,
 )
+from index_contract import DEFAULT_RETRIEVAL_MODE, RETRIEVAL_MODES, SOURCE_KINDS
+from search_command import DEFAULT_TOP_K, QUERY_LIMIT
 from user_config import CortexConfigError, load_user_config, user_config_path
 
 _LOG = logging.getLogger("cortex.daemon")
 
 ToolFunction = Callable[..., Any]
+_ALLOWED_DESKTOP_SEARCH_KEYS = frozenset(
+    {"query", "section", "top_k", "source_kind", "retrieval_mode"}
+)
+
+
+def _desktop_request_key(request_id: Any) -> str | None:
+    if request_id is None or isinstance(request_id, (bool, list, dict)):
+        return None
+    if not isinstance(request_id, (str, int)):
+        return None
+    return json.dumps(request_id, sort_keys=True)
+
+
+def _desktop_jsonrpc_result(request_id: Any, result: Mapping[str, Any]) -> dict[str, Any]:
+    return {"jsonrpc": JSONRPC_VERSION, "id": request_id, "result": result}
+
+
+def _desktop_jsonrpc_error(request_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {
+        "jsonrpc": JSONRPC_VERSION,
+        "id": request_id,
+        "error": {"code": code, "message": message},
+    }
+
+
+def _parse_desktop_search_params(params: Any) -> dict[str, Any]:
+    if not isinstance(params, dict):
+        raise ValueError("params must be an object")
+    if set(params.keys()) - _ALLOWED_DESKTOP_SEARCH_KEYS:
+        raise ValueError("unexpected parameter")
+    query = params.get("query")
+    if not isinstance(query, str) or not query.strip() or len(query) > QUERY_LIMIT:
+        raise ValueError("invalid query")
+    section = params.get("section")
+    if section is not None and not isinstance(section, str):
+        raise ValueError("invalid section")
+    top_k = params.get("top_k", DEFAULT_TOP_K)
+    if type(top_k) is not int or top_k < 1:
+        raise ValueError("invalid top_k")
+    source_kind = params.get("source_kind")
+    if source_kind is not None:
+        if not isinstance(source_kind, str):
+            raise ValueError("invalid source_kind")
+        source_kind = source_kind.strip() or None
+        if source_kind is not None and source_kind not in SOURCE_KINDS:
+            raise ValueError("unsupported source_kind")
+    retrieval_mode = params.get("retrieval_mode", DEFAULT_RETRIEVAL_MODE)
+    if not isinstance(retrieval_mode, str) or retrieval_mode not in RETRIEVAL_MODES:
+        raise ValueError("unsupported retrieval_mode")
+    return {
+        "query": query,
+        "section": section.strip() or None if section is not None else None,
+        "top_k": top_k,
+        "source_kind": source_kind,
+        "retrieval_mode": retrieval_mode,
+    }
 
 
 class DaemonRuntime:
@@ -126,6 +197,7 @@ class DaemonRuntime:
         self._ready = asyncio.Event()
         self._server: ModuleType | None = None
         self._index: Any = None
+        self._desktop_search: Callable[..., dict[str, Any]] | None = None
         self._stop = asyncio.Event()
 
     # -- Status ----------------------------------------------------------------
@@ -315,18 +387,29 @@ class DaemonRuntime:
         if kind == FRAME_KIND_STATUS:
             await self._send(connection, {**self._reply(FRAME_ACCEPTED), "daemon": self.status()})
             return
-        if kind != FRAME_KIND_SESSION:
+        if kind in (FRAME_KIND_STOP, FRAME_KIND_DRAIN):
             await self._send(connection, self._reply(FRAME_ACCEPTED))
             self.request_drain(str(kind))
+            return
+        if kind not in (FRAME_KIND_SESSION, FRAME_KIND_DESKTOP):
+            await self._send(connection, self._reply(FRAME_REJECTED, REJECT_MALFORMED))
             return
         if self.draining:
             await self._send(connection, self._reply(FRAME_REJECTED, REJECT_DRAINING))
             return
         await self._send(connection, self._reply(FRAME_ACCEPTED))
         self.sessions += 1
-        _LOG.info("daemon_session_opened sessions=%s peer=%s", self.sessions, connection.peer_pid)
+        _LOG.info(
+            "daemon_session_opened kind=%s sessions=%s peer=%s",
+            kind,
+            self.sessions,
+            connection.peer_pid,
+        )
         try:
-            await self._serve_session(connection)
+            if kind == FRAME_KIND_DESKTOP:
+                await self._serve_desktop_session(connection)
+            else:
+                await self._serve_session(connection)
         finally:
             self.sessions -= 1
             self.last_activity = time.monotonic()
@@ -381,6 +464,210 @@ class DaemonRuntime:
                     group.cancel_scope.cancel()
             except* (ConnectionError, OSError, anyio.BrokenResourceError):
                 _LOG.info("daemon_session_transport_closed")
+            finally:
+                self._session_scopes.discard(scope)
+
+    def _run_desktop_search_sync(self, **kwargs: Any) -> dict[str, Any]:
+        if self._desktop_search is not None:
+            return self._desktop_search(**kwargs)
+        from search_command import execute_search_payload
+
+        return execute_search_payload(**kwargs)
+
+    async def _write_desktop_json(
+        self,
+        connection: Connection,
+        write_lock: asyncio.Lock,
+        payload: Mapping[str, Any],
+    ) -> None:
+        encoded = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        async with write_lock:
+            connection.writer.write(encoded + b"\n")
+            await connection.writer.drain()
+
+    async def _run_desktop_search_request(
+        self,
+        *,
+        connection: Connection,
+        write_lock: asyncio.Lock,
+        request_limiter: anyio.CapacityLimiter,
+        active_scopes: dict[str, anyio.CancelScope],
+        request_key: str,
+        request_id: Any,
+        params: dict[str, Any],
+        scope: anyio.CancelScope,
+    ) -> None:
+        self._check_config()
+        response: dict[str, Any] | None = None
+        try:
+            with scope:
+                async with request_limiter:
+                    self.in_flight += 1
+                    try:
+                        payload = await anyio.to_thread.run_sync(
+                            functools.partial(
+                                self._run_desktop_search_sync,
+                                **params,
+                                environ=self._environ,
+                            ),
+                            limiter=self._limiter,
+                        )
+                        response = _desktop_jsonrpc_result(request_id, payload)
+                    except ValueError:
+                        response = _desktop_jsonrpc_error(
+                            request_id,
+                            JSONRPC_ERROR_INVALID_PARAMS,
+                            "Invalid search parameters.",
+                        )
+                    except Exception as exc:  # noqa: BLE001 -- return sanitized server error.
+                        _LOG.warning("daemon_desktop_search_failed error=%s", type(exc).__name__)
+                        response = _desktop_jsonrpc_error(
+                            request_id, JSONRPC_ERROR_SERVER, "Cortex search failed."
+                        )
+                    finally:
+                        self.in_flight -= 1
+                        self.last_activity = time.monotonic()
+        finally:
+            active_scopes.pop(request_key, None)
+        if scope.cancelled_caught or response is None:
+            return
+        await self._write_desktop_json(connection, write_lock, response)
+
+    async def _handle_desktop_message(
+        self,
+        *,
+        line: bytes,
+        connection: Connection,
+        write_lock: asyncio.Lock,
+        group: Any,
+        request_limiter: anyio.CapacityLimiter,
+        active_scopes: dict[str, anyio.CancelScope],
+    ) -> None:
+        try:
+            message = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            await self._write_desktop_json(
+                connection,
+                write_lock,
+                _desktop_jsonrpc_error(None, JSONRPC_ERROR_PARSE, "Malformed JSON-RPC message."),
+            )
+            return
+        if (
+            not isinstance(message, dict)
+            or message.get("jsonrpc") != JSONRPC_VERSION
+            or not isinstance(message.get("method"), str)
+        ):
+            await self._write_desktop_json(
+                connection,
+                write_lock,
+                _desktop_jsonrpc_error(
+                    message.get("id") if isinstance(message, dict) else None,
+                    JSONRPC_ERROR_INVALID_REQUEST,
+                    "Invalid JSON-RPC request.",
+                ),
+            )
+            return
+        method = message["method"]
+        if method == DESKTOP_NOTIFICATION_CANCELLED:
+            params = message.get("params")
+            if isinstance(params, dict):
+                target_key = _desktop_request_key(params.get("requestId"))
+                if target_key is not None and target_key in active_scopes:
+                    active_scopes[target_key].cancel()
+            return
+        request_id = message.get("id")
+        request_key = _desktop_request_key(request_id)
+        if request_key is None:
+            await self._write_desktop_json(
+                connection,
+                write_lock,
+                _desktop_jsonrpc_error(
+                    None, JSONRPC_ERROR_INVALID_REQUEST, "Missing or invalid request id."
+                ),
+            )
+            return
+        if method != DESKTOP_METHOD_SEARCH:
+            await self._write_desktop_json(
+                connection,
+                write_lock,
+                _desktop_jsonrpc_error(
+                    request_id, JSONRPC_ERROR_METHOD_NOT_FOUND, "Method not found."
+                ),
+            )
+            return
+        try:
+            parsed = _parse_desktop_search_params(message.get("params"))
+        except ValueError:
+            await self._write_desktop_json(
+                connection,
+                write_lock,
+                _desktop_jsonrpc_error(
+                    request_id, JSONRPC_ERROR_INVALID_PARAMS, "Invalid search parameters."
+                ),
+            )
+            return
+        if request_key in active_scopes:
+            await self._write_desktop_json(
+                connection,
+                write_lock,
+                _desktop_jsonrpc_error(
+                    request_id, JSONRPC_ERROR_INVALID_REQUEST, "Duplicate active request id."
+                ),
+            )
+            return
+        scope = anyio.CancelScope()
+        active_scopes[request_key] = scope
+        group.start_soon(
+            functools.partial(
+                self._run_desktop_search_request,
+                connection=connection,
+                write_lock=write_lock,
+                request_limiter=request_limiter,
+                active_scopes=active_scopes,
+                request_key=request_key,
+                request_id=request_id,
+                params=parsed,
+                scope=scope,
+            )
+        )
+
+    async def _serve_desktop_session(self, connection: Connection) -> None:
+        await self._ready.wait()
+        if self._server is None:
+            return
+        write_lock = asyncio.Lock()
+        request_limiter = anyio.CapacityLimiter(DESKTOP_MAX_CONCURRENT_REQUESTS)
+        active_scopes: dict[str, anyio.CancelScope] = {}
+
+        async def reader_loop(group: Any) -> None:
+            while True:
+                try:
+                    line = await read_line(connection.reader, MESSAGE_MAX_BYTES)
+                except FrameTooLargeError:
+                    _LOG.warning("daemon_message_too_large limit=%s", MESSAGE_MAX_BYTES)
+                    group.cancel_scope.cancel()
+                    return
+                except (ConnectionError, OSError):
+                    group.cancel_scope.cancel()
+                    return
+                if line is None:
+                    return
+                await self._handle_desktop_message(
+                    line=line,
+                    connection=connection,
+                    write_lock=write_lock,
+                    group=group,
+                    request_limiter=request_limiter,
+                    active_scopes=active_scopes,
+                )
+
+        with anyio.CancelScope() as scope:
+            self._session_scopes.add(scope)
+            try:
+                async with anyio.create_task_group() as group:
+                    await reader_loop(group)
+            except* (ConnectionError, OSError, anyio.BrokenResourceError):
+                _LOG.info("daemon_desktop_transport_closed")
             finally:
                 self._session_scopes.discard(scope)
 

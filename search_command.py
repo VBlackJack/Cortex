@@ -101,53 +101,100 @@ def present_hit(
     }
 
 
-def emit_search(
-    query: str, section: str | None, top_k: int, source_kind: str | None,
-    *, retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE,
-) -> int:
-    """Write one versioned response; failures never resemble an empty successful search."""
+def _normalize_search_args(
+    query: str,
+    section: str | None,
+    top_k: int,
+    source_kind: str | None,
+    retrieval_mode: RetrievalMode,
+) -> tuple[str, str | None, int, str | None, RetrievalMode]:
+    if not isinstance(query, str) or not query.strip() or len(query) > QUERY_LIMIT:
+        raise ValueError(f"query must contain between 1 and {QUERY_LIMIT} characters")
+    if type(top_k) is not int or top_k < 1:
+        raise ValueError("top_k must be a positive integer")
+    if section is not None and not isinstance(section, str):
+        raise ValueError("section must be a string or None")
+    normalized_section = section.strip() or None if section is not None else None
+    if source_kind is not None and not isinstance(source_kind, str):
+        raise ValueError("source_kind must be a string or None")
+    normalized_source = source_kind.strip() or None if source_kind is not None else None
+    if normalized_source is not None and normalized_source not in SOURCE_KINDS:
+        raise ValueError("unsupported source_kind")
+    if retrieval_mode not in RETRIEVAL_MODES:
+        raise ValueError("unsupported retrieval_mode")
+    return query, normalized_section, top_k, normalized_source, retrieval_mode
+
+
+def execute_search_payload(
+    query: str,
+    section: str | None = None,
+    top_k: int = DEFAULT_TOP_K,
+    source_kind: str | None = None,
+    *,
+    retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE,
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Execute one bounded desktop search and return the versioned contract payload."""
+    valid_query, valid_section, valid_top_k, valid_source, valid_mode = _normalize_search_args(
+        query, section, top_k, source_kind, retrieval_mode
+    )
     from config import KB_PATH, SECTION_ROOTS
     from indexer import search
     from usage_metrics import record_search_event
 
     started = perf_counter()
+    hits = search(
+        valid_query,
+        section=valid_section,
+        top_k=valid_top_k,
+        source_kinds=[valid_source] if valid_source else None,
+        retrieval_mode=valid_mode,
+    )
+    mode = getattr(hits, "mode", "vector-only")
+    degraded = getattr(hits, "fallback_reason", None) is not None
+    record_search_event(
+        surface="desktop",
+        mode=mode,
+        latency_ms=(perf_counter() - started) * 1000.0,
+        hit_count=len(hits),
+        degraded=degraded,
+        section_filtered=valid_section is not None,
+        source_filtered=valid_source is not None,
+        environ=environ,
+    )
+    results = [
+        present_hit(
+            hit,
+            Path(KB_PATH)
+            if KB_PATH and hit.get("metadata", {}).get("source_kind", "note") == "note"
+            else None,
+            SECTION_ROOTS,
+        )
+        for hit in hits
+    ]
+    return {
+        "contract_version": CONTRACT_VERSION,
+        "operation": "search",
+        "status": "succeeded",
+        "mode": mode,
+        "degraded": degraded,
+        "results": results,
+    }
+
+
+def emit_search(
+    query: str, section: str | None, top_k: int, source_kind: str | None,
+    *, retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE,
+) -> int:
+    """Write one versioned response; failures never resemble an empty successful search."""
     try:
-        hits = search(
+        payload = execute_search_payload(
             query,
             section=section,
             top_k=top_k,
-            source_kinds=[source_kind] if source_kind else None,
+            source_kind=source_kind,
             retrieval_mode=retrieval_mode,
         )
-        mode = getattr(hits, "mode", "vector-only")
-        degraded = getattr(hits, "fallback_reason", None) is not None
-        record_search_event(
-            surface="desktop",
-            mode=mode,
-            latency_ms=(perf_counter() - started) * 1000.0,
-            hit_count=len(hits),
-            degraded=degraded,
-            section_filtered=section is not None,
-            source_filtered=bool(source_kind and source_kind.strip()),
-        )
-        results = [
-            present_hit(
-                hit,
-                Path(KB_PATH)
-                if KB_PATH and hit.get("metadata", {}).get("source_kind", "note") == "note"
-                else None,
-                SECTION_ROOTS,
-            )
-            for hit in hits
-        ]
-        payload = {
-            "contract_version": CONTRACT_VERSION,
-            "operation": "search",
-            "status": "succeeded",
-            "mode": mode,
-            "degraded": degraded,
-            "results": results,
-        }
         sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
         return 0
     except (RuntimeError, ValueError, OSError) as exc:
