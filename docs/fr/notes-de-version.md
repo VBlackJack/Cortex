@@ -11,6 +11,27 @@ Les commandes de l'interface sont nommées comme la version actuelle les affiche
 compris dans les entrées des versions antérieures, afin qu'une commande citée ici se
 retrouve à l'écran aujourd'hui.
 
+<!-- release:2026-1202-00 -->
+## 2026.1202.00 - 2026-12-02
+
+- Les extraits renvoyés par `cortex_search` sont désormais encadrés explicitement pour prévenir les injections de prompt et distinguer le contenu indexé des instructions d'outil, avec un dossier sécurité entreprise dédié.
+- `cortex purge` supprime proprement l'index local, la configuration, l'état d'exécution et les identifiants Windows enregistrés avec un rapport vérifiable.
+- Les profils d'équipe partageables sans secret arrivent via `cortex profile` et le paramètre `/PROFILE=` de l'installeur Windows, tandis que `cortex doctor` ajoute le contrôle `network.tls_proxy` ainsi que le diagnostic du serveur partagé et des migrations d'empreinte.
+- Des métriques locales d'usage anonymisées sont consultables via `cortex stats --json`.
+- Les recherches depuis Companion peuvent désormais passer par le canal JSON-RPC `desktop` du serveur partagé Cortex sur le point local, avec repli durci du relais, délai de drainage de 300 secondes, chemin rapide du lanceur et arrêt propre lors de l'installation Windows.
+- `fastembed` passe à `0.9.1` avec une migration d'empreinte attestée bit à bit afin de préserver les index existants sans reconstruction inutile, et Pillow passe à `13.0.0`, levant les huit ignorances CVE précédentes.
+- Les synchronisations complètes et incrémentales gagnent nettement en vitesse grâce au saut par empreinte avant le découpage Markdown/PDF, aux instantanés Chroma en passe unique, à l'isolation des PDF du vault, aux écritures lexicales groupées et à l'hydratation vectorielle prioritaire.
+- L'index lexical passe en `v3` (pondération BM25 de `title` et `header`, mots vides bilingues français/anglais avec repliement des accents, recherche en deux phases et déduplication d'en-tête avant reranking), améliorant nettement le rappel hybride bilingue.
+- Le découpage Markdown passe en `v4` sans perte et conscient des blocs de code CommonMark, avec normalisation des ligatures PDF et libération du cache par page. La prochaine commande `cortex sync` mettra automatiquement à jour l'index lexical local vers `v3` et les documents vers `v4`.
+
+Companion associé 2026.1202.00 :
+
+- Les recherches de l'application passent par le tube nommé Windows du serveur partagé Cortex quand il est disponible, avec repli automatique vers l'exécutable en ligne de commande.
+- L'écran de recherche propose un sélecteur `Mode de recherche` (`Auto (par défaut)`, `Vectoriel`, `Hybride`, `Hybride + Rerank`) ainsi qu'un résumé localisé de la latence après chaque recherche.
+- La progression du catalogue s'affiche en continu dans le dialogue de sélection des sources avec un guidage localisé en cas de dépassement du délai de 5 minutes.
+
+Mettre à jour Cortex et Companion ensemble avec l'installeur combiné : Companion 2026.1202.00 demande Cortex 2026.1202.00 ou plus récent.
+
 <!-- release:2026-1021-03 -->
 ## 2026.1021.03 - 2026-10-21
 

@@ -10,6 +10,27 @@ This page summarizes user-visible changes. See the
 Interface controls are named as the current version shows them, including in entries
 about earlier versions, so a control quoted here can be found on screen today.
 
+<!-- release:2026-1202-00 -->
+## 2026.1202.00 - 2026-12-02
+
+- Excerpts returned by `cortex_search` are now explicitly framed with prompt-injection boundary delimiters so AI clients can distinguish retrieved knowledge-base text from tool instructions, accompanied by an enterprise security brief.
+- `cortex purge` cleanly removes local index files, configuration, runtime state, and stored Windows credentials with verifiable reporting.
+- Shareable non-secret team profiles are now supported through `cortex profile` and the Windows installer `/PROFILE=` switch, while `cortex doctor` adds the `network.tls_proxy` check and inspects shared daemon and embedding-fingerprint status.
+- Local anonymized usage metrics are available through `cortex stats --json`.
+- Desktop search requests from Companion can now use the shared Cortex daemon `desktop` JSON-RPC channel over the local endpoint, with hardened relay fallback, a 300-second drain timeout, launcher fast path, and clean installer shutdown.
+- `fastembed` moves to `0.9.1` with an attested bit-for-bit fingerprint migration so existing indexes are preserved without unnecessary rebuilds, and Pillow moves to `13.0.0`, clearing all eight prior image-decoder CVE ignores.
+- Full and incremental synchronizations are significantly faster thanks to hash-first skips before Markdown/PDF chunking, single-pass Chroma snapshots, vault-PDF domain isolation, batched lexical writes, and vector-first hit hydration.
+- Lexical search moves to `v3` (`title` and `header` BM25 weights, bilingual English/French stopwords with accent folding, two-phase query matching, and heading deduplication before reranking), improving bilingual hybrid retrieval quality.
+- Markdown chunking moves to `v4` with lossless CommonMark code-fence-aware splitting, alongside PDF ligature normalization and per-page cache cleanup. The next `cortex sync` automatically upgrades your local lexical database to `v3` and re-chunks documents to `v4`.
+
+Paired Companion 2026.1202.00:
+
+- Search requests route through the shared Cortex daemon named pipe (`CortexDaemonClient`) when available, falling back automatically to the CLI process runner.
+- Search adds a `Retrieval mode` selector (`Auto (Default)`, `Vector`, `Hybrid`, `Hybrid + Rerank`) and displays a localized latency summary after each search.
+- Catalog progress lines stream into the source selection dialog with localized 5-minute timeout guidance.
+
+Upgrade Cortex and Companion together with the combined installer: Companion 2026.1202.00 requires Cortex 2026.1202.00 or newer.
+
 <!-- release:2026-1021-03 -->
 ## 2026.1021.03 - 2026-10-21
 
