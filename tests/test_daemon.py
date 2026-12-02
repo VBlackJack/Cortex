@@ -279,6 +279,25 @@ async def test_stop_request_drains_and_ends_the_runtime(tmp_path: Path) -> None:
         assert runtime.runtime.stop_reason == "stop"
 
 
+async def test_drain_completes_within_sync_timeout_when_sync_lock_is_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import daemon_server
+
+    monkeypatch.setattr(daemon_server, "DRAIN_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(daemon_server, "SYNC_DRAIN_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(daemon_server, "MONITOR_INTERVAL_SECONDS", 0.02)
+    async with _Runtime(tmp_path) as runtime:
+        runtime.runtime.in_flight = 1
+        runtime.runtime.sync_lock.acquire()
+        try:
+            runtime.runtime.request_drain("stop")
+            assert runtime.task is not None
+            assert await asyncio.wait_for(runtime.task, 5) == 0
+        finally:
+            runtime.runtime.sync_lock.release()
+
+
 async def test_draining_runtime_refuses_new_sessions(tmp_path: Path) -> None:
     from daemon_client import DaemonRejectedError
 

@@ -32,7 +32,29 @@ def _write_version_and_exit_if_requested(arguments: Sequence[str]) -> None:
     raise SystemExit(0)
 
 
+def _relay_shared_serve_and_exit_if_configured(arguments: Sequence[str]) -> None:
+    """Relay `cortex serve` to the shared daemon without bootstrapping ML/TLS."""
+    if list(arguments) != ["serve"]:
+        return
+
+    from daemon_contract import SERVER_MODE_SHARED
+    from user_config import CortexConfigError, load_user_config
+
+    try:
+        mode = load_user_config().server_mode
+    except CortexConfigError:
+        return
+    if mode != SERVER_MODE_SHARED:
+        return
+
+    from daemon_relay import run_relay
+
+    if run_relay():
+        raise SystemExit(0)
+
+
 _write_version_and_exit_if_requested(sys.argv[1:])
+_relay_shared_serve_and_exit_if_configured(sys.argv[1:])
 
 try:
     import truststore

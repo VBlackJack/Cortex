@@ -237,3 +237,31 @@ def test_unreadable_configuration_serves_per_client(
     config.write_text("schema_version = 1\n[server]\nmode = 3\n", encoding="utf-8")
     monkeypatch.setenv("APPDATA", str(tmp_path))
     assert cli._serve_mode() == "per-client"
+
+
+async def test_relay_exits_cleanly_when_in_process_backend_closes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = _relay(tmp_path)
+    relay.in_process = True
+    failed_in_flight = {"count": 0}
+
+    async def fake_pump(_backend: Any) -> bool:
+        return False
+
+    async def fake_fail_in_flight() -> None:
+        failed_in_flight["count"] += 1
+
+    async def fail_next_backend() -> Any:
+        raise AssertionError("_next_backend must not be called once in_process is active")
+
+    monkeypatch.setattr(relay, "_start_stdin_reader", lambda: None)
+    monkeypatch.setattr(relay, "_pump", fake_pump)
+    monkeypatch.setattr(relay, "_fail_in_flight", fake_fail_in_flight)
+    monkeypatch.setattr(relay, "_next_backend", fail_next_backend)
+
+    connection = _Connection()
+    await relay.serve(connection)  # type: ignore[arg-type]
+
+    assert connection.closed is True
+    assert failed_in_flight["count"] == 1

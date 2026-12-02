@@ -148,6 +148,7 @@ module = [
   "pytest",
   "setuptools",
   "setuptools.*",
+  "truststore",
   "pywintypes",
   "win32api",
   "win32con",

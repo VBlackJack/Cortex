@@ -143,6 +143,9 @@ french.CompanionCleanupFailed=Cortex Companion n'a pas pu retirer de façon sûr
 ; Drop the runtime of a previous directory build so no stale module survives an upgrade.
 Type: filesandordirs; Name: "{app}\_internal"
 
+[UninstallDelete]
+Type: filesandordirs; Name: "{localappdata}\Cortex\daemon"
+
 [Files]
 Source: "{#CortexPayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\dist\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -321,6 +324,32 @@ begin
       (IndexModePage.SelectedValueIndex = 0);
 end;
 
+procedure StopCortexDaemon;
+var
+  ExecutablePath: String;
+  ResultCode: Integer;
+begin
+  ExecutablePath := ExpandConstant('{app}\cortex.exe');
+  if not FileExists(ExecutablePath) then
+    Exit;
+
+  if not Exec(
+    ExecutablePath,
+    'daemon stop',
+    ExpandConstant('{app}'),
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode
+  ) then
+  begin
+    Log('Cortex daemon stop did not launch; continuing.');
+  end
+  else if ResultCode <> 0 then
+  begin
+    Log('Cortex daemon stop returned exit code ' + IntToStr(ResultCode) + '; continuing.');
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
@@ -332,6 +361,7 @@ begin
   if KeepExistingConfiguration then
   begin
     KnowledgeBasePath := '';
+    StopCortexDaemon;
     Exit;
   end;
   KnowledgeBasePath := SelectedKnowledgeBasePath;
@@ -347,6 +377,8 @@ begin
   end;
   if not DirExists(KnowledgeBasePath) and not ForceDirectories(KnowledgeBasePath) then
     Result := CustomMessage('DirectoryFailed') + #13#10 + KnowledgeBasePath;
+  if Result = '' then
+    StopCortexDaemon;
 end;
 
 function NormalizePathEntry(const Value: String): String;
@@ -676,6 +708,7 @@ begin
     Exit;
 
   RunCompanionUninstallCleanup;
+  StopCortexDaemon;
 
   ExecutablePath := ExpandConstant('{app}\cortex.exe');
   if FileExists(ExecutablePath) then
