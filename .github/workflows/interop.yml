@@ -64,3 +64,6 @@ jobs:
       - name: Verify the desktop command lines
         working-directory: CortexCompanion
         run: python tests/interop/cli_surface_proof.py
+      - name: Verify the shared daemon pipe
+        working-directory: CortexCompanion
+        run: python tests/interop/daemon_pipe_proof.py
