@@ -32,7 +32,12 @@ from chunker import (
     chunk_markdown_file,
 )
 from chunker_utils import split_fixed_size, split_fixed_size_spans
-from config import CHUNK_MIN_CHARS, CHUNK_OVERLAP, CHUNK_SIZE
+from config import (
+    CHUNK_MIN_CHARS,
+    CHUNK_OVERLAP,
+    CHUNK_SIZE,
+    CHUNKING_CONTRACT_VERSION,
+)
 
 # -- _split_fixed_size ---------------------------------------------------------
 
@@ -360,7 +365,7 @@ def test_chunk_markdown_file_valid(tmp_path: Path):
     assert len(meta["content_hash"]) == 64
     assert meta["contract_id"] == "freshness-contract-v1"
     assert meta["content_hash_contract_version"] == "v1"
-    assert meta["chunking_contract_version"] == "v3"
+    assert meta["chunking_contract_version"] == CHUNKING_CONTRACT_VERSION
     assert meta["expected_chunk_count"] == len(chunks)
     assert meta["content_hash"] in first["id"]
     assert "chunk_index" in meta
@@ -394,18 +399,19 @@ def test_chunk_markdown_content_hash_is_independent_of_chunking(
     } == {expected}
 
 
-def test_ids_carry_v3(tmp_path: Path) -> None:
+def test_ids_carry_chunking_contract_version(tmp_path: Path) -> None:
     source = tmp_path / "versioned.md"
     source.write_text("# Versioned\n" + ("content " * 60), encoding="utf-8")
 
     chunks = chunk_markdown_file(source).chunks
 
     assert chunks
+    version_tag = f"::{CHUNKING_CONTRACT_VERSION}::"
     for chunk in chunks:
-        assert "::v3::" in chunk["id"]
-        assert chunk["metadata"]["chunking_contract_version"] == "v3"
-        v2_id = chunk["id"].replace("::v3::", "::v2::")
-        assert v2_id != chunk["id"]
+        assert version_tag in chunk["id"]
+        assert chunk["metadata"]["chunking_contract_version"] == CHUNKING_CONTRACT_VERSION
+        legacy_id = chunk["id"].replace(version_tag, "::v3::")
+        assert legacy_id != chunk["id"]
 
 
 def test_pdf_chunker_uses_shared_fixed_size_splitter() -> None:
@@ -413,7 +419,7 @@ def test_pdf_chunker_uses_shared_fixed_size_splitter() -> None:
     assert getattr(pdf_chunker, "split_fixed_size") is split_fixed_size
 
 
-def test_pdf_emits_v3(
+def test_pdf_emits_chunking_contract_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pdf_chunker = importlib.import_module("chunker_pdf")
@@ -447,8 +453,8 @@ def test_pdf_emits_v3(
     assert result.chunks[0]["text"] == "Extracted PDF content long enough to be indexed."
     assert result.chunks[0]["metadata"]["header"] == "Page 1"
     assert result.chunks[0]["metadata"]["content_hash"] == hashlib.sha256(raw).hexdigest()
-    assert result.chunks[0]["metadata"]["chunking_contract_version"] == "v3"
-    assert "::v3::" in result.chunks[0]["id"]
+    assert result.chunks[0]["metadata"]["chunking_contract_version"] == CHUNKING_CONTRACT_VERSION
+    assert f"::{CHUNKING_CONTRACT_VERSION}::" in result.chunks[0]["id"]
 
 
 def test_pdf_tail_rebalanced(
@@ -516,3 +522,89 @@ def test_chunk_respects_max_chars(tmp_path: Path):
     # for the natural-boundary backoff which can produce slightly shorter chunks).
     for c in chunks:
         assert len(c["text"]) <= MAX_CHARS + 10
+
+
+def test_split_by_headers_ignores_hash_comments_inside_code_fences() -> None:
+    content = (
+        "# Setup\r\n"
+        "````markdown\r\n"
+        "```bash\r\n"
+        "# Fake bash heading\r\n"
+        "```\r\n"
+        "````\r\n"
+        "Inline ```code``` line and #   \r\n"
+        "~~~\r\n"
+        "## Fake tilde heading\r\n"
+        "~~~\r\n"
+        "## Real Next\r\n"
+        "Body line"
+    )
+    parts = _split_by_headers(content)
+
+    assert [header for header, _span in parts] == ["# Setup", "## Real Next"]
+    assert "".join(span for _header, span in parts) == content
+    assert "# Fake bash heading" in parts[0][1]
+    assert "## Fake tilde heading" in parts[0][1]
+
+    # An unclosed fence at EOF never swallows earlier headings and reconstructs verbatim.
+    unclosed = "# First\n```python\n# Inside unclosed fence\nprint(1)"
+    unclosed_parts = _split_by_headers(unclosed)
+    assert [header for header, _span in unclosed_parts] == ["# First"]
+    assert "".join(span for _header, span in unclosed_parts) == unclosed
+
+
+def test_pdf_chunker_flushes_page_cache_and_normalizes_ligatures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf_chunker = importlib.import_module("chunker_pdf")
+    source = tmp_path / "ligatures.pdf"
+    source.write_bytes(b"%PDF-mock")
+    flushed: list[int] = []
+
+    class Page:
+        def __init__(self, idx: int, text: str, *, fail: bool = False) -> None:
+            self.idx = idx
+            self.text = text
+            self.fail = fail
+
+        def extract_text(self) -> str:
+            if self.fail:
+                raise RuntimeError("page failure")
+            return self.text
+
+        def flush_cache(self) -> None:
+            flushed.append(self.idx)
+
+    class OkPdf:
+        pages = [
+            Page(1, "Con\ufb01gure \ufb01rewall and \ufb02ow\x00 con\u00adtrols.\r\nNext line.")
+        ]
+
+        def __enter__(self) -> "OkPdf":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(pdf_chunker.pdfplumber, "open", lambda _s: OkPdf())
+    result = pdf_chunker.chunk_pdf_file(source)
+
+    assert result.status == "ok"
+    assert flushed == [1]
+    assert result.chunks[0]["text"] == "Configure firewall and flow controls.\nNext line."
+
+    flushed.clear()
+
+    class FailingPdf:
+        pages = [Page(1, "ok"), Page(2, "", fail=True)]
+
+        def __enter__(self) -> "FailingPdf":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(pdf_chunker.pdfplumber, "open", lambda _s: FailingPdf())
+    failed = pdf_chunker.chunk_pdf_file(source)
+    assert failed.status == "extraction_error"
+    assert flushed == [1, 2]

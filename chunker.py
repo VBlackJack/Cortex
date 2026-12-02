@@ -19,6 +19,7 @@ Splits .md files into semantically meaningful chunks with metadata.
 
 import json
 import re
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -102,24 +103,73 @@ def markdown_body_is_empty(content: str) -> bool:
     return len(body.strip()) < MIN_MARKDOWN_BODY_CHARS
 
 
+_LINE_WITH_END_RE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)")
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_HEADER_LINE_RE = re.compile(r"^(#{1,3} .*\S)\s*$")
+
+
+def _iter_verbatim_lines(content: str) -> Iterator[tuple[int, str]]:
+    """Yield (start_offset, raw_line) strictly on LF/CRLF/CR boundaries."""
+    pos = 0
+    for match in _LINE_WITH_END_RE.finditer(content):
+        yield match.start(), match.group(0)
+        pos = match.end()
+    if pos < len(content):
+        yield pos, content[pos:]
+
+
+def _closes_fence(line_body: str, fence_char: str, fence_len: int) -> bool:
+    stripped_lead = line_body.lstrip(" ")
+    leading_spaces = len(line_body) - len(stripped_lead)
+    if leading_spaces > 3 or not stripped_lead.startswith(fence_char * fence_len):
+        return False
+    index = fence_len
+    while index < len(stripped_lead) and stripped_lead[index] == fence_char:
+        index += 1
+    return stripped_lead[index:].strip(" \t") == ""
+
+
 def _split_by_headers(content: str) -> list[tuple[str, str]]:
     """
-    Partition Markdown at H1-H3 while preserving every source character.
+    Partition Markdown at H1-H3 outside code fences while preserving every source character.
 
     Returns (header metadata, exact source span) tuples. The header remains in
     the exact span so joining the second tuple items reconstructs ``content``.
     """
-    pattern = re.compile(r"^(#{1,3} .+)$", re.MULTILINE)
-    matches = list(pattern.finditer(content))
+    matches: list[tuple[int, str]] = []
+    fence_char: str | None = None
+    fence_len = 0
+
+    for offset, raw_line in _iter_verbatim_lines(content):
+        line_body = raw_line.rstrip("\r\n")
+        if fence_char is not None:
+            if _closes_fence(line_body, fence_char, fence_len):
+                fence_char = None
+                fence_len = 0
+            continue
+        fence_match = _FENCE_OPEN_RE.match(line_body)
+        if fence_match is not None:
+            marker, info = fence_match.group(1), fence_match.group(2)
+            # CommonMark forbids backticks in a backtick fence info string.
+            if marker[0] == "`" and "`" in info:
+                continue
+            fence_char = marker[0]
+            fence_len = len(marker)
+            continue
+        header_match = _HEADER_LINE_RE.match(line_body)
+        if header_match is not None:
+            matches.append((offset, header_match.group(1).strip()))
+
     if not matches:
         return [("", content)]
 
     parts: list[tuple[str, str]] = []
-    if matches[0].start() > 0:
-        parts.append(("", content[: matches[0].start()]))
-    for index, match in enumerate(matches):
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(content)
-        parts.append((match.group(1).strip(), content[match.start() : end]))
+    first_offset = matches[0][0]
+    if first_offset > 0:
+        parts.append(("", content[:first_offset]))
+    for index, (start, header) in enumerate(matches):
+        end = matches[index + 1][0] if index + 1 < len(matches) else len(content)
+        parts.append((header, content[start:end]))
     return parts
 
 
@@ -168,7 +218,7 @@ def chunk_markdown_file(file_path: Path) -> ChunkResult:
 
     Returns a typed result containing chunk dicts on success:
     {
-            "id": str,           # "relative/path.md::<hash>::v3::0"
+            "id": str,           # "relative/path.md::<hash>::v4::0"
         "text": str,         # chunk content
         "metadata": {
             "path": str,
