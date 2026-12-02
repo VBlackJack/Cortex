@@ -190,6 +190,18 @@ class DaemonRuntime:
             # daemon would not exclude each other through it: this lock does.
             if not self.sync_lock.acquire(blocking=False):
                 _LOG.info("daemon_sync_refused reason=sync_running")
+                from usage_metrics import record_sync_event
+
+                record_sync_event(
+                    surface="mcp",
+                    status="locked",
+                    latency_ms=0.0,
+                    published_files=0,
+                    removed_files=0,
+                    added_chunks=0,
+                    error_count=0,
+                    environ=self._environ,
+                )
                 return server.SYNC_LOCKED_MESSAGE
             self.in_flight += 1
             try:

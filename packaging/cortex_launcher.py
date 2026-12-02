@@ -63,16 +63,25 @@ def _run_purge_and_exit_if_requested(arguments: Sequence[str]) -> None:
     raise SystemExit(purge_main(list(arguments[1:])))
 
 
-def _run_profile_and_exit_if_requested(arguments: Sequence[str]) -> None:
-    """Run `cortex profile` before model payload validation or TLS bootstrap."""
-    if not arguments or arguments[0] != "profile":
+def _run_early_subcommand_if_requested(
+    arguments: Sequence[str],
+    command: str,
+    module_name: str,
+) -> None:
+    """Run lightweight local subcommands before model payload validation or TLS bootstrap."""
+    if not arguments or arguments[0] != command:
         return
 
-    from confluence_writer.constants import EXIT_ERROR, EXIT_INVALID_INPUT
-    from profile_command import main as profile_main
+    import importlib
 
+    from confluence_writer.constants import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_INVALID_INPUT
+
+    module = importlib.import_module(module_name)
     try:
-        code = profile_main(list(arguments[1:]))
+        code = int(module.main(list(arguments[1:])))
+    except KeyboardInterrupt:
+        sys.stderr.write("Cortex: interrupted.\n")
+        code = EXIT_INTERRUPTED
     except SystemExit as exc:
         if exc.code is None:
             code = 0
@@ -86,7 +95,8 @@ def _run_profile_and_exit_if_requested(arguments: Sequence[str]) -> None:
 _write_version_and_exit_if_requested(sys.argv[1:])
 _relay_shared_serve_and_exit_if_configured(sys.argv[1:])
 _run_purge_and_exit_if_requested(sys.argv[1:])
-_run_profile_and_exit_if_requested(sys.argv[1:])
+_run_early_subcommand_if_requested(sys.argv[1:], "profile", "profile_command")
+_run_early_subcommand_if_requested(sys.argv[1:], "stats", "stats_command")
 
 try:
     import truststore

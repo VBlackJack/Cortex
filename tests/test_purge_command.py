@@ -326,4 +326,41 @@ def test_purge_unregister_json_emits_valid_json_without_stdout_pollution(
     assert payload["operation"] == "purge"
     assert payload["verified_clean"] is True
     assert payload["unregistered_clients"] == ["claude-code:OK"]
-    assert os.path.basename(payload["removed_paths"][0]) in ("Cortex", "chroma_db", "logs")
+    assert os.path.basename(payload["removed_paths"][0]) in (
+        "Cortex",
+        "chroma_db",
+        "logs",
+        "metrics",
+    )
+
+
+def test_purge_removes_metrics_and_blocks_on_held_metrics_lock(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env, paths = _seed_environment(tmp_path)
+    metrics_dir = paths["data_home"] / "metrics"
+    metrics_dir.mkdir(parents=True, exist_ok=True)
+    usage_file = metrics_dir / "usage.jsonl"
+    usage_file.write_text("{}\n", encoding="utf-8")
+    lock_file = metrics_dir / "usage.jsonl.lock"
+
+    held = filelock.FileLock(str(lock_file), timeout=0)
+    with held.acquire(timeout=0):
+        exit_locked, _ = purge_command.run_purge(
+            ["--yes"],
+            environ=env,
+            stop_daemon_fn=lambda _env: "not_running",
+            credential_deleter=_RecordingDeleter(),
+        )
+    assert exit_locked == EXIT_LOCKED
+
+    exit_clean, report = purge_command.run_purge(
+        ["--yes", "--json"],
+        environ=env,
+        stop_daemon_fn=lambda _env: "not_running",
+        credential_deleter=_RecordingDeleter(),
+    )
+    assert exit_clean == EXIT_OK
+    assert report is not None
+    assert report.verified_clean is True
+    assert not usage_file.exists()

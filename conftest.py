@@ -68,6 +68,30 @@ def _isolated_log_dir() -> Iterator[None]:
     shutil.rmtree(directory, ignore_errors=True)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _isolated_metrics_dir() -> Iterator[None]:
+    """Keep test search/sync metrics out of the developer's ambient data home."""
+    from pathlib import Path
+
+    import usage_metrics
+    from user_config import local_data_home
+
+    directory = tempfile.mkdtemp(prefix="cortex-test-metrics-")
+    redirect_base = Path(directory) / "Cortex"
+    ambient_paths = {
+        os.path.normcase(os.path.abspath(local_data_home(os.environ))),
+        os.path.normcase(os.path.abspath(local_data_home({}))),
+    }
+    redirects = [
+        (source_key, redirect_base)
+        for source_key in sorted(ambient_paths)
+    ]
+    with pytest.MonkeyPatch.context() as patcher:
+        patcher.setattr(usage_metrics, "_TEST_REDIRECTS", redirects)
+        yield
+    shutil.rmtree(directory, ignore_errors=True)
+
+
 @pytest.fixture(autouse=True)
 def _restore_cortex_logger() -> Iterator[None]:
     """Detach the handlers an in-process entry point installs on the cortex logger.

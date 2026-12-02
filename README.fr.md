@@ -182,6 +182,7 @@ Le paquet installé expose une commande unique :
 | `cortex doctor` | Diagnostic de l'installation (lecture seule). |
 | `cortex profile` | Valide, exporte ou applique des profils d'équipe partageables sans secret. |
 | `cortex purge` | Suppression vérifiable des index, snapshots, journaux, config et identifiants locaux. |
+| `cortex stats` | Affiche les métriques locales anonymisées d'usage et de qualité (`--days`, `--all`, `--json`, `--reset`). |
 | `cortex register` / `cortex unregister` | Ajoute ou retire Cortex des clients MCP. |
 | `cortex init` | Crée la seule configuration par utilisateur. |
 | `cortex check` | Vérifie l'installation. |

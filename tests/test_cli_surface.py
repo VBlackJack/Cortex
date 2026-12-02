@@ -138,6 +138,14 @@ _HASH = "a" * 64
         ),
         (["daemon", "status", "--json"], "daemon", {"operation": "status", "json": True}),
         (["daemon", "stop", "--wait"], "daemon", {"operation": "stop", "wait": True}),
+        (["stats", "--json"], "stats", {"days": None, "all": False, "json": True}),
+        (["stats", "--days", "7", "--json"], "stats", {"days": 7, "all": False, "json": True}),
+        (["stats", "--all", "--json"], "stats", {"days": None, "all": True, "json": True}),
+        (
+            ["stats", "--reset", "--yes", "--json"],
+            "stats",
+            {"reset": True, "yes": True, "json": True},
+        ),
     ],
 )
 def test_every_desktop_line_lands_its_values_in_the_right_slots(
@@ -166,6 +174,7 @@ def test_version_flag_prints_exactly_the_package_version() -> None:
         ["config", "roots"],
         ["search", "plan", "--json", "--source-kind", "confluence"],
         ["ingestion", "due", "doc", "--config", _INGESTION],
+        ["stats", "--days", "0"],
         ["--release"],
     ],
 )

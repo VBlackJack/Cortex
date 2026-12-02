@@ -266,3 +266,36 @@ def test_doctor_import_chain_never_loads_user_configuration() -> None:
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == ""
+
+
+def test_stats_import_chain_never_loads_user_configuration() -> None:
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, cli, stats_command, usage_metrics; "
+            "loaded = sorted({'config', 'cortex_logging'} & set(sys.modules)); "
+            "print(','.join(loaded))",
+        ],
+        cwd=_REPOSITORY_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == ""
+
+
+def test_invalid_user_config_allows_stats_json_output(tmp_path: Path) -> None:
+    completed = _run_cli(
+        tmp_path,
+        ("stats", "--json"),
+        config_body="schema_version = 1\nthis is not valid TOML [\n",
+    )
+
+    assert completed.returncode == EXIT_OK
+    assert completed.stderr == ""
+    payload = json.loads(completed.stdout)
+    assert payload["operation"] == "stats"
+    assert payload["storage"]["exists"] is False

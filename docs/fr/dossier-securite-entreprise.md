@@ -63,6 +63,13 @@ non fiables :
 - **Journaux sans contenu sensible** : `%LOCALAPPDATA%\Cortex\logs\cortex.log`
   ne journalise que les chemins, statuts, types d'erreurs et compteurs ; jamais
   le texte des documents ni de secret.
+- **Métriques d'adoption locales sans PII (`cortex stats --json`)** :
+  `%LOCALAPPDATA%\Cortex\metrics\usage.jsonl` enregistre uniquement horodatages,
+  surface, mode, latence, indicateurs de réponse vide ou dégradée et compteurs
+  numériques. Aucune requête, aucun chemin de fichier ni identifiant utilisateur
+  n'est stocké ou restitué dans le rapport JSON (désactivable par
+  `CORTEX_METRICS_DISABLED=1` et effaçable par `cortex stats --reset --yes` ou
+  `cortex purge`).
 - **Offboarding vérifiable (`cortex purge`)** :
   - `cortex purge --dry-run` liste toutes les cibles détectées (données, index
     personnalisés, config, identifiants) sans rien modifier.

@@ -9,6 +9,7 @@ import json
 import sys
 from collections.abc import Mapping
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -107,7 +108,9 @@ def emit_search(
     """Write one versioned response; failures never resemble an empty successful search."""
     from config import KB_PATH, SECTION_ROOTS
     from indexer import search
+    from usage_metrics import record_search_event
 
+    started = perf_counter()
     try:
         hits = search(
             query,
@@ -115,6 +118,17 @@ def emit_search(
             top_k=top_k,
             source_kinds=[source_kind] if source_kind else None,
             retrieval_mode=retrieval_mode,
+        )
+        mode = getattr(hits, "mode", "vector-only")
+        degraded = getattr(hits, "fallback_reason", None) is not None
+        record_search_event(
+            surface="desktop",
+            mode=mode,
+            latency_ms=(perf_counter() - started) * 1000.0,
+            hit_count=len(hits),
+            degraded=degraded,
+            section_filtered=section is not None,
+            source_filtered=bool(source_kind and source_kind.strip()),
         )
         results = [
             present_hit(
@@ -130,8 +144,8 @@ def emit_search(
             "contract_version": CONTRACT_VERSION,
             "operation": "search",
             "status": "succeeded",
-            "mode": hits.mode,
-            "degraded": hits.fallback_reason is not None,
+            "mode": mode,
+            "degraded": degraded,
             "results": results,
         }
         sys.stdout.write(json.dumps(payload, ensure_ascii=True) + "\n")
