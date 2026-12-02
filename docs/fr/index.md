@@ -48,7 +48,9 @@ demandés, selon sa propre politique.
 - [Architecture](architecture.md) : fonctionnement de bout en bout et choix
   techniques.
 - [Sécurité](security.md) : runtime local, télémétrie désactivée,
-  logs bornés, écriture single-writer.
+  logs bornés, écriture single-writer, cadrage anti-injection et `cortex purge`.
+- [Dossier de sécurité entreprise](dossier-securite-entreprise.md) : synthèse RSSI
+  des flux de données, héritage d'ACL, offboarding vérifiable et conformité.
 - [Writer Confluence](writer-confluence.md) : ingestion REST sur liste blanche,
   stockage interactif du PAT, conversion et planification.
 

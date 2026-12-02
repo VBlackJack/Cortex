@@ -47,16 +47,72 @@ origin of each hop with the origin of the initial request, refuses the hop when
 they differ, and bounds the hop count. A compromised Confluence instance or an
 intermediary cannot forward the token to a third-party origin.
 
-## Ignored ChromaDB vulnerability (PYSEC-2026-311)
+## Ignored ChromaDB vulnerabilities
 
-The CI audit explicitly ignores one vulnerability: `PYSEC-2026-311`
-(CVE-2026-45829), a pre-authentication RCE in the ChromaDB HTTP server through
-its REST API with `trust_remote_code=true`. It is not exploitable in Cortex:
-Cortex uses an embedded `PersistentClient`, never the ChromaDB HTTP server, and
-the ONNX model is pinned locally via fastembed, so the `trust_remote_code` path
-is never taken. A scan confirms the absence of any `HttpClient` in the sources.
-The ignore is documented in the CI workflow and must be removed as soon as a
-fixed ChromaDB version is published (bump the pin).
+The CI audit explicitly ignores four vulnerabilities in the ChromaDB HTTP
+server, its tenant layer, and its authorization provider: `PYSEC-2026-311`
+(CVE-2026-45829), `CVE-2026-45830`, `CVE-2026-45831`, and `CVE-2026-45833`.
+None is exploitable in Cortex: Cortex uses an embedded `PersistentClient` only,
+never runs the ChromaDB HTTP server or REST API, and loads a locally pinned ONNX
+model via fastembed, so `trust_remote_code` is never reachable. A CI source check
+verifies that `HttpClient` does not appear in Cortex sources. These ignores are
+documented in `.github/workflows/ci.yml` and must be removed once an upstream
+ChromaDB release fixes them.
+
+## Untrusted-content boundary (prompt injection mitigation)
+
+Documents indexed from Markdown folders or Confluence spaces can contain hostile
+text designed to hijack the calling agent's instructions (indirect prompt
+injection). `cortex_search` enforces explicit data-versus-instruction separation:
+
+- Every structured hit carries `content_trust: "untrusted_data"` and the top-level
+  response carries `untrusted_content_notice`.
+- Every retrieved passage, both in Markdown and in `results[*].text`, is
+  wrapped inside `<cortex_document_excerpt ...>` boundary tags with an inline
+  untrusted-data notice and case- and whitespace-insensitive breakout escaping.
+- Document metadata (`title`, `header`, `citation`) is sanitized to collapse
+  newlines, strip C0 control bytes, bidi overrides, and Unicode tag characters,
+  and prevent XML attribute or Markdown link breakout.
+- This defense is boundary framing at retrieval time; final instruction/data
+  separation remains enforced by the host MCP client and model policy.
+
+## Shared daemon local IPC security
+
+When `[server] mode = "shared"` is enabled in `config.toml`, one per-user
+`cortex daemon` hosts the loaded embedding model and read-only index connections
+over a local-only IPC endpoint (no TCP port is opened):
+
+- **Windows**: named pipe `\\.\pipe\cortex-<USER_SID>-v1` created with an
+  explicit DACL granting access exclusively to the current user SID,
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS`, and peer SID
+  verification (`GetNamedPipeClientProcessId` / `GetNamedPipeServerProcessId`).
+- **Linux and macOS**: Unix domain socket under `$XDG_RUNTIME_DIR/cortex/` (or
+  `<data home>/run/`) with `0700` directory and `0600` socket permissions, after
+  verifying ownership by the current UID.
+- **Session authentication**: each daemon startup writes a 32-byte random token
+  to `<data home>\daemon\token`; connecting relays must present a matching token
+  and bounded opening frame before any MCP JSON-RPC byte is accepted.
+
+## Verifiable offboarding (`cortex purge`)
+
+For workstation cleanup or collaborator offboarding, run `cortex purge --dry-run`
+to inspect targets, then `cortex purge --yes` (optionally with `--json` for an
+auditable report):
+
+- Stops any running shared daemon cleanly, closes Cortex file log handlers, and
+  fails closed with exit code `2` if an active write, ingestion, or config lock
+  is held.
+- Deletes `%LOCALAPPDATA%\Cortex` (preserving `%LOCALAPPDATA%\Cortex\models` by
+  default so offline Windows installs stay intact; pass `--include-models` to
+  wipe cached ONNX weights as well), validated custom `chroma_path` /
+  `lexical.db*` / `ingestion` roots, Confluence PAT entries in Windows
+  Credential Manager (`--keep-credentials` keeps them), and `%APPDATA%\Cortex`
+  last (`--keep-config` keeps it) so failed runs remain retryable.
+- Never modifies `kb_path` or `[section_roots]` source folders and verifies
+  symlink/NTFS-junction and ancestor-overlap boundaries before deletion.
+- Scope boundary: desktop Companion state and Windows Scheduled Tasks are stored
+  under `%LOCALAPPDATA%\CortexCompanion` and `\CortexCompanion`, and are cleaned
+  separately via `CortexCompanion.exe --uninstall-cleanup`.
 
 ## Single-writer writes (write lock)
 
@@ -89,10 +145,14 @@ never contain document or chunk text: only paths, statuses, errors and
 operational counters. The user, ingestion, and Confluence TOML files never
 contain a secret.
 
-## Scope and limits
+## Scope, limits, and enterprise brief
 
 Cortex protects the availability and integrity of its local index. It does not
 encrypt the store at rest: on a machine where confidentiality requires it, the
 local copy must be protected by disk encryption (BitLocker or equivalent).
 Cortex also does not handle MCP client authentication: that is each client's
 responsibility.
+
+For CISO / RSSI and governance reviews (data flows, ACL inheritance, ANSSI and
+EU AI Act alignment, and supply-chain controls), read the
+[Enterprise security brief](enterprise-security-brief.md).

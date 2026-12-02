@@ -1,0 +1,329 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""Tests for verifiable per-user cleanup via `cortex purge`."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import filelock
+import pytest
+
+import purge_command
+from confluence_writer.constants import EXIT_ERROR, EXIT_INVALID_INPUT, EXIT_LOCKED, EXIT_OK
+from ingestion.credentials import CredentialDeleteError
+
+
+class _RecordingDeleter:
+    def __init__(
+        self,
+        *,
+        result: bool = True,
+        failing_targets: set[str] | None = None,
+    ) -> None:
+        self.calls: list[str] = []
+        self._result = result
+        self._failing_targets = failing_targets or set()
+
+    def delete(self, target_name: str) -> bool:
+        self.calls.append(target_name)
+        if target_name in self._failing_targets:
+            raise CredentialDeleteError(f"failed deleting {target_name}")
+        return self._result
+
+
+def _seed_environment(tmp_path: Path) -> tuple[dict[str, str], dict[str, Path]]:
+    app_data = tmp_path / "roaming"
+    local_app_data = tmp_path / "local"
+    temp_dir = tmp_path / "temp"
+    kb_path = tmp_path / "kb"
+    kb_path.mkdir(parents=True)
+    (kb_path / "guide.md").write_text("# Knowledge", encoding="utf-8")
+
+    cfg_dir = app_data / "Cortex"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "config.toml").write_text(
+        f'schema_version = 1\nkb_path = "{kb_path.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    (cfg_dir / "confluence.toml").write_text(
+        'credential_target = "cortex-prod-pat"\n',
+        encoding="utf-8",
+    )
+
+    data_home = local_app_data / "Cortex"
+    (data_home / "chroma_db").mkdir(parents=True)
+    (data_home / "chroma_db" / "chroma.sqlite3").write_bytes(b"sqlite")
+    (data_home / "models").mkdir(parents=True)
+    (data_home / "models" / "weights.onnx").write_bytes(b"weights")
+    (data_home / "logs").mkdir(parents=True)
+    (data_home / "logs" / "cortex.log").write_text("log", encoding="utf-8")
+    temp_dir.mkdir(parents=True)
+
+    environ = {
+        "APPDATA": str(app_data),
+        "LOCALAPPDATA": str(local_app_data),
+        "TEMP": str(temp_dir),
+        "TMP": str(temp_dir),
+    }
+    paths = {
+        "kb_path": kb_path,
+        "cfg_dir": cfg_dir,
+        "data_home": data_home,
+        "models_dir": data_home / "models",
+    }
+    return environ, paths
+
+
+def test_purge_requires_confirmation_when_non_interactive(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    deleter = _RecordingDeleter()
+
+    code, report = purge_command.run_purge(
+        ["--json"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "not_running",
+        credential_deleter=deleter,
+    )
+
+    assert code == EXIT_INVALID_INPUT
+    assert report is None
+    assert (paths["cfg_dir"] / "config.toml").is_file()
+    assert deleter.calls == []
+
+
+def test_purge_dry_run_is_strictly_read_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+    daemon_called = False
+
+    def stop_daemon(_env: dict[str, str]) -> str:
+        nonlocal daemon_called
+        daemon_called = True
+        return "stopped"
+
+    deleter = _RecordingDeleter()
+    code, report = purge_command.run_purge(
+        ["--dry-run"],
+        environ=environ,
+        stop_daemon_fn=stop_daemon,  # type: ignore[arg-type]
+        credential_deleter=deleter,
+    )
+
+    assert code == EXIT_OK
+    assert report is not None
+    assert report.dry_run is True
+    assert report.daemon_status == "skipped_dry_run"
+    assert report.models_preserved is True
+    assert daemon_called is False
+    assert deleter.calls == []
+    assert str(paths["models_dir"]) in report.skipped_paths
+    assert (paths["data_home"] / "chroma_db" / "chroma.sqlite3").is_file()
+    assert (paths["cfg_dir"] / "config.toml").is_file()
+
+
+def test_purge_preserves_models_by_default_and_never_touches_kb_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+    deleter = _RecordingDeleter(result=True)
+
+    code, report = purge_command.run_purge(
+        ["--yes"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "stopped",
+        credential_deleter=deleter,
+    )
+
+    assert code == EXIT_OK
+    assert report is not None
+    assert report.verified_clean is True
+    assert report.models_preserved is True
+    assert (paths["models_dir"] / "weights.onnx").is_file()
+    assert not (paths["data_home"] / "chroma_db").exists()
+    assert not paths["cfg_dir"].exists()
+    assert (paths["kb_path"] / "guide.md").is_file()
+    assert deleter.calls == ["cortex-prod-pat", "cortex-spike"]
+
+
+def test_purge_include_models_removes_everything_and_deletes_custom_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    custom_store = tmp_path / "custom_store"
+    custom_chroma = custom_store / "chroma_custom"
+    custom_chroma.mkdir(parents=True)
+    (custom_chroma / "chroma.sqlite3").write_bytes(b"db")
+    (custom_store / "lexical.db").write_bytes(b"lex")
+    (custom_store / "lexical.db-wal").write_bytes(b"wal")
+    custom_ingestion = tmp_path / "custom_ingestion"
+    (custom_ingestion / "doc" / "generations").mkdir(parents=True)
+    (custom_ingestion / "doc" / "generations" / "p.md").write_text("hi", encoding="utf-8")
+
+    (paths["cfg_dir"] / "config.toml").write_text(
+        f'schema_version = 1\nkb_path = "{paths["kb_path"].as_posix()}"\n'
+        f'chroma_path = "{custom_chroma.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    environ["CORTEX_INGESTION_DATA_ROOT"] = str(custom_ingestion)
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+
+    code, report = purge_command.run_purge(
+        ["--yes", "--include-models", "--keep-config", "--keep-credentials"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "not_running",
+        credential_deleter=_RecordingDeleter(),
+    )
+
+    assert code == EXIT_OK
+    assert report is not None
+    assert report.verified_clean is True
+    assert report.models_preserved is False
+    assert not paths["data_home"].exists()
+    assert not custom_chroma.exists()
+    assert not (custom_store / "lexical.db").exists()
+    assert not (custom_store / "lexical.db-wal").exists()
+    assert not custom_ingestion.exists()
+    assert (paths["cfg_dir"] / "config.toml").is_file()
+    assert (paths["kb_path"] / "guide.md").is_file()
+
+
+def test_purge_refuses_kb_overlap_and_ancestor_or_symlink_targets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    # Point chroma_path directly inside kb_path (adversarial/unsafe).
+    bad_chroma = paths["kb_path"] / "inside_kb"
+    bad_chroma.mkdir()
+    (bad_chroma / "secret.txt").write_text("keep me", encoding="utf-8")
+    (paths["cfg_dir"] / "config.toml").write_text(
+        f'schema_version = 1\nkb_path = "{paths["kb_path"].as_posix()}"\n'
+        f'chroma_path = "{bad_chroma.as_posix()}"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+
+    code, report = purge_command.run_purge(
+        ["--yes"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "not_running",
+        credential_deleter=_RecordingDeleter(),
+    )
+
+    assert code == EXIT_ERROR
+    assert report is not None
+    assert report.verified_clean is False
+    assert str(bad_chroma) in report.skipped_paths
+    assert (bad_chroma / "secret.txt").is_file()
+
+    # Also prove _is_safe_removable_path blocks ancestor-of-kb_path and reparse points.
+    assert (
+        purge_command._is_safe_removable_path(
+            paths["kb_path"].parent,
+            [tmp_path / "unrelated"],
+            [paths["kb_path"]],
+        )
+        is False
+    )
+    monkeypatch.setattr(purge_command, "_has_reparse_ancestor", lambda _p: True)
+    assert purge_command._is_safe_removable_path(paths["data_home"], [], []) is False
+
+
+def test_purge_blocks_on_held_write_lock_without_deleting(tmp_path: Path) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    lock_file = paths["data_home"] / "chroma_db.write.lock"
+    lock = filelock.FileLock(str(lock_file), timeout=0)
+    with lock.acquire(timeout=0):
+        code, report = purge_command.run_purge(
+            ["--yes"],
+            environ=environ,
+            stop_daemon_fn=lambda _env: "not_running",
+            credential_deleter=_RecordingDeleter(),
+        )
+
+    assert code == EXIT_LOCKED
+    assert report is None
+    assert (paths["data_home"] / "chroma_db" / "chroma.sqlite3").is_file()
+    assert (paths["cfg_dir"] / "config.toml").is_file()
+
+
+def test_purge_handles_corrupt_toml_and_retains_config_on_credential_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    (paths["cfg_dir"] / "config.toml").write_text("not valid toml = [", encoding="utf-8")
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+    deleter = _RecordingDeleter(failing_targets={"cortex-prod-pat"})
+
+    code, report = purge_command.run_purge(
+        ["--yes"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "not_running",
+        credential_deleter=deleter,
+    )
+
+    assert code == EXIT_ERROR
+    assert report is not None
+    assert report.verified_clean is False
+    assert (paths["cfg_dir"] / "config.toml").is_file()
+
+
+def test_purge_unregister_json_emits_valid_json_without_stdout_pollution(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import setup_config
+
+    environ, _paths = _seed_environment(tmp_path)
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+    monkeypatch.setattr(
+        purge_command.WindowsCredentialDeleter,
+        "delete",
+        lambda _self, _target: True,
+    )
+    monkeypatch.setattr(purge_command, "_default_stop_daemon", lambda _env: "not_running")
+
+    def fake_unregister_clients(
+        *_args: object, **_kwargs: object
+    ) -> list[setup_config.ClientResult]:
+        print("NOISY UNREGISTER STDOUT")
+        return [setup_config.ClientResult("claude-code", "OK", "unregistered", changed=True)]
+
+    monkeypatch.setattr(setup_config, "unregister_clients", fake_unregister_clients)
+    exit_code = purge_command.main(["--yes", "--unregister", "--json"])
+    payload = json.loads(capsys.readouterr().out)
+
+    assert exit_code == EXIT_OK
+    assert payload["operation"] == "purge"
+    assert payload["verified_clean"] is True
+    assert payload["unregistered_clients"] == ["claude-code:OK"]
+    assert os.path.basename(payload["removed_paths"][0]) in ("Cortex", "chroma_db", "logs")

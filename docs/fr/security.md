@@ -50,17 +50,77 @@ initiale, refuse le saut si elle diffère, et borne le nombre de sauts. Une
 instance Confluence compromise ou un intermédiaire ne peuvent pas faire suivre
 le jeton vers une origine tierce.
 
-## Vulnérabilité ChromaDB ignorée (PYSEC-2026-311)
+## Vulnérabilités ChromaDB ignorées
 
-L'audit CI ignore explicitement une vulnérabilité : `PYSEC-2026-311`
-(CVE-2026-45829), une RCE pré-authentification du serveur HTTP de ChromaDB via
-son API REST avec `trust_remote_code=true`. Elle n'est pas exploitable dans
-Cortex : Cortex utilise un `PersistentClient` embarqué, jamais le serveur HTTP
-ChromaDB, et le modèle ONNX est fixé localement via fastembed, donc le chemin
-`trust_remote_code` n'est jamais emprunté. Un scan confirme l'absence de tout
-`HttpClient` dans les sources. L'ignore est documenté dans le workflow CI et
-doit être retiré dès qu'une version corrigée de ChromaDB est publiée (bump du
-pin).
+L'audit CI ignore explicitement quatre vulnérabilités du serveur HTTP ChromaDB,
+de sa couche tenant ou de son fournisseur d'autorisation : `PYSEC-2026-311`
+(CVE-2026-45829), `CVE-2026-45830`, `CVE-2026-45831` et `CVE-2026-45833`.
+Aucune n'est exploitable dans Cortex : Cortex utilise uniquement un
+`PersistentClient` embarqué, n'exécute jamais le serveur HTTP ChromaDB ni son API
+REST, et charge un modèle ONNX figé localement via fastembed, sans jamais passer
+par `trust_remote_code`. Un scan CI confirme l'absence de tout `HttpClient` dans
+les sources. Ces ignores sont documentés dans `.github/workflows/ci.yml` et
+doivent être retirés dès qu'une version corrigée de ChromaDB est publiée.
+
+## Frontière de contenu non fiable (défense contre l'injection de prompt)
+
+Les documents indexés depuis des dossiers Markdown ou des espaces Confluence
+peuvent contenir du texte hostile visant à détourner les instructions de l'agent
+appelant (injection indirecte). `cortex_search` sépare explicitement les données
+des instructions :
+
+- Chaque résultat structuré porte `content_trust: "untrusted_data"` et la
+  réponse porte `untrusted_content_notice`.
+- Chaque extrait retourné, en Markdown comme dans `results[*].text`, est encadré
+  par des balises `<cortex_document_excerpt ...>` avec un avertissement en ligne
+  et un échappement insensible à la casse et aux espaces des balises
+  imbriquées.
+- Les métadonnées (`title`, `header`, `citation`) sont nettoyées pour supprimer
+  retours à la ligne, octets de contrôle C0, caractères bidirectionnels,
+  caractères de tag Unicode et tentatives d'évasion d'attribut XML ou de lien
+  Markdown.
+- Ce cadrage opère à la restitution ; le respect final de la séparation entre
+  données et instructions relève du client MCP et du modèle appelant.
+
+## Sécurité IPC locale du démon partagé
+
+Quand `[server] mode = "shared"` est activé dans `config.toml`, un seul
+`cortex daemon` par utilisateur héberge le modèle chargé et les connexions en
+lecture seule sur un canal strictement local (aucun port TCP ouvert) :
+
+- **Windows** : tube nommé `\\.\pipe\cortex-<SID utilisateur>-v1` créé avec une
+  DACL explicite limitée au seul SID de l'utilisateur courant,
+  `FILE_FLAG_FIRST_PIPE_INSTANCE`, `PIPE_REJECT_REMOTE_CLIENTS` et contrôle du
+  SID pair (`GetNamedPipeClientProcessId` / `GetNamedPipeServerProcessId`).
+- **Linux et macOS** : socket Unix sous `$XDG_RUNTIME_DIR/cortex/` (ou
+  `<data home>/run/`) avec permissions `0700` sur le dossier et `0600` sur la
+  socket, après vérification que le propriétaire correspond à l'UID courant.
+- **Jeton de session** : au démarrage, le démon écrit un jeton aléatoire de
+  32 octets dans `<data home>\daemon\token` ; chaque relais doit présenter le
+  jeton valide dans une trame d'ouverture bornée avant tout message MCP JSON-RPC.
+
+## Offboarding vérifiable (`cortex purge`)
+
+Pour nettoyer un poste ou lors du départ d'un collaborateur, exécuter
+`cortex purge --dry-run` pour vérifier les cibles puis `cortex purge --yes`
+(avec `--json` pour un rapport traçable) :
+
+- Arrête proprement un éventuel démon partagé actif, ferme les fichiers journaux
+  Cortex et échoue proprement (code `2`) si un verrou d'écriture, d'ingestion ou
+  de mutation est tenu.
+- Supprime `%LOCALAPPDATA%\Cortex` (tout en conservant `%LOCALAPPDATA%\Cortex\models`
+  par défaut afin de préserver les installations Windows hors ligne ; passer
+  `--include-models` pour supprimer aussi les poids ONNX), les emplacements
+  personnalisés validés (`chroma_path`, `lexical.db*`, racine `ingestion`), les
+  PAT Confluence du Gestionnaire d'identifiants Windows (`--keep-credentials`
+  les conserve), puis `%APPDATA%\Cortex` en dernier (`--keep-config` le conserve)
+  afin qu'un essai partiel reste relançable.
+- Ne modifie jamais `kb_path` ni les dossiers de `[section_roots]`, et vérifie
+  avant suppression l'absence de liens symboliques, jonctions NTFS ou
+  recouvrement avec des répertoires protégés.
+- Périmètre : l'état de Cortex Companion et ses tâches planifiées Windows vivent
+  sous `%LOCALAPPDATA%\CortexCompanion` et `\CortexCompanion`, et sont nettoyés
+  séparément via `CortexCompanion.exe --uninstall-cleanup`.
 
 ## Écriture single-writer (write lock)
 
@@ -95,10 +155,14 @@ contiennent jamais le texte des documents ou des chunks : uniquement chemins,
 statuts, erreurs et compteurs opérationnels. Les fichiers TOML utilisateur,
 ingestion et Confluence ne contiennent jamais de secret.
 
-## Portée et limites
+## Portée, limites et dossier entreprise
 
 Cortex protège la disponibilité et l'intégrité de son index local. Il ne
 chiffre pas la base au repos : sur un poste où la confidentialité l'exige, la
 copie locale doit être protégée par le chiffrement disque (BitLocker ou
 équivalent). Cortex ne gère pas non plus l'authentification des clients MCP :
 c'est la responsabilité de chaque client.
+
+Pour les revues RSSI et gouvernance (matrice de flux, héritage d'ACL, alignement
+ANSSI / EU AI Act et chaîne logicielle), consulter le
+[Dossier de sécurité entreprise](dossier-securite-entreprise.md).

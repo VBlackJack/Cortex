@@ -33,6 +33,7 @@ from ingestion.models import HealthStatus
 
 _CRED_TYPE_GENERIC = 1
 _CRED_PERSIST_LOCAL_MACHINE = 2
+_ERROR_NOT_FOUND = 1168
 _LOG = logging.getLogger("cortex.ingestion.credentials")
 
 
@@ -64,6 +65,10 @@ class CredentialReadError(RuntimeError):
 
 class CredentialWriteError(RuntimeError):
     """Raised without secret material when a credential cannot be stored."""
+
+
+class CredentialDeleteError(RuntimeError):
+    """Raised without secret material when a credential cannot be deleted."""
 
 
 @final
@@ -100,6 +105,14 @@ class CredentialWriter(Protocol):
 
     def write(self, target_name: str, secret: SecretValue) -> None:
         """Write one named credential to the operating-system vault."""
+        ...
+
+
+class CredentialDeleter(Protocol):
+    """Remove a generic credential without exposing secret material."""
+
+    def delete(self, target_name: str) -> bool:
+        """Delete one named credential; return False when already absent."""
         ...
 
 
@@ -213,6 +226,40 @@ class WindowsCredentialWriter:
         _LOG.info("credential_write_succeeded target=%s", target_name)
 
 
+@final
+class WindowsCredentialDeleter:
+    """Remove generic credentials through the native CredDeleteW API."""
+
+    def delete(self, target_name: str) -> bool:
+        """Delete one named generic credential; return False when already absent."""
+        cleaned = target_name.strip()
+        if not cleaned or any(ord(ch) < 32 for ch in target_name):
+            raise CredentialDeleteError(
+                "Credential target name must be a non-empty printable value."
+            )
+        advapi32 = _load_windows_library("Advapi32.dll")
+        if advapi32 is None:
+            raise CredentialDeleteError("Windows Credential Manager is unavailable.")
+        cred_delete = advapi32.CredDeleteW
+        cred_delete.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
+        cred_delete.restype = wintypes.BOOL
+        if cred_delete(cleaned, _CRED_TYPE_GENERIC, 0):
+            _LOG.info("credential_delete_succeeded target=%s", cleaned)
+            return True
+        error_code = _windows_last_error()
+        if error_code == _ERROR_NOT_FOUND:
+            _LOG.info("credential_delete_absent target=%s", cleaned)
+            return False
+        _LOG.error(
+            "credential_delete_failed target=%s system_error=%d",
+            cleaned,
+            error_code,
+        )
+        raise CredentialDeleteError(
+            f"Windows Credential Manager delete failed with system error {error_code}."
+        )
+
+
 @dataclass(frozen=True)
 class CredentialCheck:
     """Credential availability and expiry without serialized secret material."""
@@ -279,11 +326,14 @@ def check_credential(
 
 __all__ = [
     "CredentialCheck",
+    "CredentialDeleteError",
+    "CredentialDeleter",
     "CredentialReadError",
     "CredentialReader",
     "CredentialWriteError",
     "CredentialWriter",
     "SecretValue",
+    "WindowsCredentialDeleter",
     "WindowsCredentialReader",
     "WindowsCredentialWriter",
     "check_credential",

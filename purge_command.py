@@ -1,0 +1,821 @@
+# Copyright 2026 Julien Bombled
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+"""`cortex purge`: verifiable per-user cleanup of local Cortex state and credentials."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import io
+import logging
+import os
+import stat
+import sys
+import tomllib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import filelock
+from pydantic import BaseModel, ConfigDict
+
+from confluence_writer.constants import (
+    DEFAULT_CREDENTIAL_TARGET,
+    EXIT_ERROR,
+    EXIT_INVALID_INPUT,
+    EXIT_LOCKED,
+    EXIT_OK,
+)
+from daemon_client import DaemonPaths, open_daemon, wait_for_daemon_exit
+from daemon_contract import FRAME_KIND_STOP, STOP_WAIT_TIMEOUT_SECONDS, DaemonFrameError
+from daemon_transport import EndpointForeignError, EndpointUnavailableError
+from ingestion.credentials import (
+    CredentialDeleteError,
+    CredentialDeleter,
+    WindowsCredentialDeleter,
+)
+from user_config import local_data_home, user_config_path
+
+_MODEL_CACHE_DIRNAME = "models"
+_INGESTION_DIRNAME = "ingestion"
+_REPARSE_POINT_FLAG = 0x400
+_OUT_OF_SCOPE_NOTES: tuple[str, ...] = (
+    "Source knowledge-base directories (kb_path and [section_roots]) are never modified.",
+    "CortexCompanion desktop state and Windows Scheduled Tasks are removed separately "
+    "with CortexCompanion.exe --uninstall-cleanup.",
+)
+
+
+class PurgeReport(BaseModel):  # type: ignore[misc]
+    """`cortex purge --json`, contract version 1."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    contract_version: Literal[1] = 1
+    operation: Literal["purge"] = "purge"
+    dry_run: bool
+    verified_clean: bool
+    models_preserved: bool
+    daemon_status: str
+    removed_paths: list[str]
+    skipped_paths: list[str]
+    failed_paths: list[str]
+    credentials: list[dict[str, str]]
+    unregistered_clients: list[str]
+    remaining: list[str]
+    out_of_scope: list[str]
+
+
+@dataclass(frozen=True)
+class _PurgePlan:
+    data_home: Path
+    models_dir: Path
+    models_preserved: bool
+    extra_data_paths: tuple[Path, ...]
+    config_dir: Path | None
+    extra_config_paths: tuple[Path, ...]
+    lock_files: tuple[Path, ...]
+    credential_targets: tuple[str, ...]
+    system_guards: tuple[Path, ...]
+    kb_guards: tuple[Path, ...]
+
+
+def build_parser(prog: str = "cortex purge") -> argparse.ArgumentParser:
+    """Build the `cortex purge` command-line parser."""
+    parser = argparse.ArgumentParser(
+        prog=prog,
+        description="Delete local Cortex indexes, snapshots, logs, config, and credentials.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="List planned removals without modifying files, locks, or credentials.",
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Confirm non-interactive deletion of local Cortex state.",
+    )
+    parser.add_argument(
+        "--keep-config",
+        action="store_true",
+        help="Preserve configuration files in the per-user config directory.",
+    )
+    parser.add_argument(
+        "--keep-credentials",
+        action="store_true",
+        help="Preserve Confluence tokens stored in Windows Credential Manager.",
+    )
+    parser.add_argument(
+        "--include-models",
+        action="store_true",
+        help="Also delete the local ONNX model cache under the data directory.",
+    )
+    parser.add_argument(
+        "--unregister",
+        action="store_true",
+        help="Also remove Cortex entries from detected MCP client configurations.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit the machine-readable verification report as JSON.",
+    )
+    return parser
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _normalize_path(path: Path) -> Path:
+    resolved = Path(os.path.abspath(path))
+    try:
+        resolved = resolved.resolve(strict=False)
+    except OSError:
+        resolved = Path(os.path.abspath(path))
+    if _is_windows():
+        return Path(os.path.normcase(str(resolved)))
+    return resolved
+
+
+def _is_relative_to(path: Path, ancestor: Path) -> bool:
+    try:
+        path.relative_to(ancestor)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_reparse_or_symlink(path: Path) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT_FLAG)
+
+
+def _has_reparse_ancestor(path: Path) -> bool:
+    candidate = Path(os.path.abspath(path))
+    for current in (candidate, *candidate.parents):
+        if current == current.parent:
+            break
+        if current.exists() or _is_reparse_or_symlink(current):
+            if _is_reparse_or_symlink(current):
+                return True
+    return False
+
+
+def _read_toml_mapping(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    try:
+        with path.open("rb") as handle:
+            loaded = tomllib.load(handle)
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _confluence_config_file(environ: Mapping[str, str]) -> Path:
+    override = environ.get("CORTEX_CONFLUENCE_CONFIG_PATH")
+    if override and override.strip():
+        return Path(override.strip())
+    return user_config_path(environ).with_name("confluence.toml")
+
+
+def _ingestion_config_file(environ: Mapping[str, str]) -> Path:
+    override = environ.get("CORTEX_INGESTION_CONFIG_PATH")
+    if override and override.strip():
+        return Path(override.strip())
+    return user_config_path(environ).with_name("ingestion.toml")
+
+
+def _collect_guards(
+    environ: Mapping[str, str],
+    raw_user_config: Mapping[str, Any],
+) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+    system_raw: list[Path] = [Path.home()]
+    for key in ("APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+        raw = environ.get(key)
+        if raw and raw.strip():
+            system_raw.append(Path(raw.strip()))
+    kb_raw: list[Path] = []
+    kb_cfg = raw_user_config.get("kb_path")
+    if isinstance(kb_cfg, str) and kb_cfg.strip():
+        kb_raw.append(Path(kb_cfg.strip()))
+    kb_env = environ.get("CORTEX_KB_PATH")
+    if kb_env and kb_env.strip():
+        kb_raw.append(Path(kb_env.strip()))
+    roots = raw_user_config.get("section_roots")
+    if isinstance(roots, Mapping):
+        for value in roots.values():
+            if isinstance(value, str) and value.strip():
+                kb_raw.append(Path(value.strip()))
+    return _deduplicate_paths(
+        [_normalize_path(p) for p in system_raw]
+    ), _deduplicate_paths([_normalize_path(p) for p in kb_raw])
+
+
+def _is_safe_removable_path(
+    candidate: Path,
+    system_guards: Sequence[Path],
+    kb_guards: Sequence[Path],
+) -> bool:
+    if _has_reparse_ancestor(candidate):
+        return False
+    norm_candidate = _normalize_path(candidate)
+    if norm_candidate == norm_candidate.parent:
+        return False
+    for guard in system_guards:
+        if norm_candidate == guard or _is_relative_to(guard, norm_candidate):
+            return False
+    for guard in kb_guards:
+        if (
+            norm_candidate == guard
+            or _is_relative_to(norm_candidate, guard)
+            or _is_relative_to(guard, norm_candidate)
+        ):
+            return False
+    return True
+
+
+def _resolve_custom_chroma_and_lexical(
+    environ: Mapping[str, str],
+    raw_user_config: Mapping[str, Any],
+    data_home: Path,
+) -> list[Path]:
+    raw_chroma = environ.get("CORTEX_CHROMA_PATH") or raw_user_config.get("chroma_path")
+    if not isinstance(raw_chroma, str) or not raw_chroma.strip():
+        return []
+    chroma_path = Path(raw_chroma.strip())
+    norm_chroma = _normalize_path(chroma_path)
+    norm_home = _normalize_path(data_home)
+    if _is_relative_to(norm_chroma, norm_home) and norm_chroma != _normalize_path(
+        data_home / _MODEL_CACHE_DIRNAME
+    ):
+        return []
+    paths = [chroma_path]
+    parent = chroma_path.parent
+    for suffix in ("lexical.db", "lexical.db-wal", "lexical.db-shm"):
+        candidate = parent / suffix
+        if candidate.exists() or _is_reparse_or_symlink(candidate):
+            paths.append(candidate)
+    return paths
+
+
+def _resolve_ingestion_root(
+    environ: Mapping[str, str],
+    raw_ingestion: Mapping[str, Any],
+    data_home: Path,
+) -> Path | None:
+    raw = environ.get("CORTEX_INGESTION_DATA_ROOT") or raw_ingestion.get("data_root")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    candidate = Path(raw.strip())
+    if _is_relative_to(_normalize_path(candidate), _normalize_path(data_home)):
+        return None
+    return candidate
+
+
+def _collect_credential_targets(
+    environ: Mapping[str, str],
+    raw_confluence: Mapping[str, Any],
+) -> tuple[str, ...]:
+    ordered: list[str] = []
+    for raw in (
+        environ.get("CORTEX_CONFLUENCE_CREDENTIAL_TARGET"),
+        raw_confluence.get("credential_target"),
+        DEFAULT_CREDENTIAL_TARGET,
+    ):
+        if isinstance(raw, str) and raw.strip() and raw.strip() not in ordered:
+            ordered.append(raw.strip())
+    return tuple(ordered)
+
+
+def _deduplicate_paths(paths: Sequence[Path]) -> tuple[Path, ...]:
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for item in paths:
+        norm = _normalize_path(item)
+        if norm not in seen:
+            seen.add(norm)
+            unique.append(item)
+    return tuple(unique)
+
+
+def _build_purge_plan(
+    environ: Mapping[str, str],
+    *,
+    keep_config: bool,
+    include_models: bool,
+) -> _PurgePlan:
+    cfg_file = user_config_path(environ)
+    raw_user = _read_toml_mapping(cfg_file)
+    confluence_file = _confluence_config_file(environ)
+    raw_confluence = _read_toml_mapping(confluence_file)
+    ingestion_file = _ingestion_config_file(environ)
+    raw_ingestion = _read_toml_mapping(ingestion_file)
+
+    data_home = local_data_home(environ)
+    models_dir = data_home / _MODEL_CACHE_DIRNAME
+    models_present = models_dir.exists() or _is_reparse_or_symlink(models_dir)
+    models_preserved = (not include_models) and models_present
+    system_guards, kb_guards = _collect_guards(environ, raw_user)
+
+    extra_data = _resolve_custom_chroma_and_lexical(environ, raw_user, data_home)
+    raw_lock = environ.get("CORTEX_WRITE_LOCK_PATH") or raw_user.get("write_lock_path")
+    write_lock = (
+        Path(raw_lock.strip())
+        if isinstance(raw_lock, str) and raw_lock.strip()
+        else data_home / "chroma_db.write.lock"
+    )
+    if not _is_relative_to(_normalize_path(write_lock), _normalize_path(data_home)):
+        extra_data.append(write_lock)
+
+    ingestion_root = _resolve_ingestion_root(environ, raw_ingestion, data_home)
+    if ingestion_root is not None:
+        extra_data.append(ingestion_root)
+
+    if not _is_windows():
+        xdg_runtime = environ.get("XDG_RUNTIME_DIR")
+        if xdg_runtime and xdg_runtime.strip():
+            extra_data.append(Path(xdg_runtime.strip()) / "cortex")
+
+    config_dir: Path | None = None
+    extra_config: list[Path] = []
+    if not keep_config:
+        cfg_parent = cfg_file.parent
+        if cfg_parent.name.casefold() == "cortex":
+            config_dir = cfg_parent
+        for custom_cfg in (confluence_file, ingestion_file):
+            if config_dir is None or not _is_relative_to(
+                _normalize_path(custom_cfg), _normalize_path(config_dir)
+            ):
+                for sibling in (
+                    custom_cfg,
+                    custom_cfg.with_name(custom_cfg.name + ".bak"),
+                    custom_cfg.with_name(custom_cfg.name + ".mutation.lock"),
+                ):
+                    if sibling.exists() or _is_reparse_or_symlink(sibling):
+                        extra_config.append(sibling)
+
+    effective_ingestion = ingestion_root or (data_home / _INGESTION_DIRNAME)
+    lock_candidates = _deduplicate_paths(
+        [
+            write_lock,
+            effective_ingestion / "doc" / "sync.lock",
+            cfg_file.with_name(cfg_file.name + ".mutation.lock"),
+            confluence_file.with_name(confluence_file.name + ".mutation.lock"),
+        ]
+    )
+    return _PurgePlan(
+        data_home=data_home,
+        models_dir=models_dir,
+        models_preserved=models_preserved,
+        extra_data_paths=_deduplicate_paths(extra_data),
+        config_dir=config_dir,
+        extra_config_paths=_deduplicate_paths(extra_config),
+        lock_files=lock_candidates,
+        credential_targets=_collect_credential_targets(environ, raw_confluence),
+        system_guards=system_guards,
+        kb_guards=kb_guards,
+    )
+
+
+def _unlink_reparse_target(path: Path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        path.rmdir()
+
+
+def _delete_tree_no_follow(directory: Path) -> None:
+    for child in list(directory.iterdir()):
+        if _is_reparse_or_symlink(child):
+            _unlink_reparse_target(child)
+        elif child.is_dir():
+            _delete_tree_no_follow(child)
+        else:
+            child.unlink()
+    directory.rmdir()
+
+
+def _safe_delete_path(
+    target: Path,
+    system_guards: Sequence[Path],
+    kb_guards: Sequence[Path],
+) -> tuple[str, str | None]:
+    """Delete one validated target without descending into symlinks or junctions.
+
+    Returns ("removed" | "absent" | "skipped" | "failed", reason_or_none).
+    """
+    if not (target.exists() or _is_reparse_or_symlink(target)):
+        return "absent", None
+    if not _is_safe_removable_path(target, system_guards, kb_guards):
+        return "skipped", "refused by protected-path or reparse-point safety check"
+    try:
+        if _is_reparse_or_symlink(target):
+            _unlink_reparse_target(target)
+        elif target.is_dir():
+            _delete_tree_no_follow(target)
+        else:
+            target.unlink()
+    except OSError as exc:
+        return "failed", str(exc)
+    return "removed", None
+
+
+def _clean_data_home(
+    data_home: Path,
+    *,
+    include_models: bool,
+    system_guards: Sequence[Path],
+    kb_guards: Sequence[Path],
+    removed: list[str],
+    skipped: list[str],
+    failed: list[str],
+) -> None:
+    if data_home.name.casefold() != "cortex":
+        skipped.append(str(data_home))
+        return
+    if not (data_home.exists() or _is_reparse_or_symlink(data_home)):
+        return
+    if not _is_safe_removable_path(data_home, system_guards, kb_guards):
+        skipped.append(str(data_home))
+        return
+    if _is_reparse_or_symlink(data_home) or include_models or not (
+        (data_home / _MODEL_CACHE_DIRNAME).exists()
+        or _is_reparse_or_symlink(data_home / _MODEL_CACHE_DIRNAME)
+    ):
+        status, _reason = _safe_delete_path(data_home, system_guards, kb_guards)
+        if status == "removed":
+            removed.append(str(data_home))
+        elif status == "skipped":
+            skipped.append(str(data_home))
+        elif status == "failed":
+            failed.append(str(data_home))
+        return
+
+    for child in sorted(data_home.iterdir()):
+        if child.name == _MODEL_CACHE_DIRNAME:
+            continue
+        status, _reason = _safe_delete_path(child, system_guards, kb_guards)
+        if status == "removed":
+            removed.append(str(child))
+        elif status == "skipped":
+            skipped.append(str(child))
+        elif status == "failed":
+            failed.append(str(child))
+    try:
+        if data_home.exists() and not any(data_home.iterdir()):
+            data_home.rmdir()
+            removed.append(str(data_home))
+    except OSError:
+        failed.append(str(data_home))
+
+
+def _default_stop_daemon(environ: Mapping[str, str]) -> str:
+    async def _request_stop() -> str:
+        try:
+            connection, _reply = await open_daemon(FRAME_KIND_STOP, environ)
+        except EndpointUnavailableError:
+            return "not_running"
+        except (EndpointForeignError, DaemonFrameError, OSError):
+            return "unavailable"
+        await connection.close()
+        return "stopping"
+
+    outcome = asyncio.run(_request_stop())
+    if outcome != "stopping":
+        return outcome
+    stopped = wait_for_daemon_exit(
+        DaemonPaths.from_environ(environ),
+        STOP_WAIT_TIMEOUT_SECONDS,
+    )
+    return "stopped" if stopped else "unavailable"
+
+
+def _close_cortex_log_handlers() -> None:
+    manager = logging.Logger.manager
+    for name, logger in list(manager.loggerDict.items()):
+        if name != "cortex" and not name.startswith("cortex."):
+            continue
+        if not isinstance(logger, logging.Logger):
+            continue
+        for handler in list(logger.handlers):
+            logger.removeHandler(handler)
+            try:
+                handler.close()
+            except OSError:
+                continue
+
+
+def _probe_active_locks(lock_files: Sequence[Path]) -> list[str]:
+    held: list[str] = []
+    for lock_path in lock_files:
+        if not lock_path.exists():
+            continue
+        lock = filelock.FileLock(str(lock_path), timeout=0)
+        try:
+            with lock.acquire(timeout=0):
+                pass
+        except filelock.Timeout:
+            held.append(str(lock_path))
+        except OSError:
+            held.append(str(lock_path))
+    return held
+
+
+def _delete_credentials(
+    targets: Sequence[str],
+    *,
+    keep_credentials: bool,
+    dry_run: bool,
+    deleter: CredentialDeleter,
+) -> tuple[list[dict[str, str]], bool]:
+    results: list[dict[str, str]] = []
+    had_failure = False
+    for target in targets:
+        if keep_credentials:
+            results.append({"target": target, "status": "skipped_keep"})
+        elif dry_run:
+            results.append({"target": target, "status": "would_delete"})
+        elif not _is_windows():
+            results.append({"target": target, "status": "skipped_non_windows"})
+        else:
+            try:
+                deleted = deleter.delete(target)
+                status = "deleted" if deleted else "absent"
+            except CredentialDeleteError:
+                status = "failed"
+                had_failure = True
+            results.append({"target": target, "status": status})
+    return results, had_failure
+
+
+def _run_unregister_quietly(environ: Mapping[str, str], quiet: bool) -> list[str]:
+    from setup_config import unregister_clients
+
+    def _invoke() -> list[Any]:
+        return unregister_clients(sys.executable, environ=environ)
+
+    if quiet:
+        with contextlib.redirect_stdout(io.StringIO()):
+            client_results = _invoke()
+    else:
+        client_results = _invoke()
+    return [f"{item.client}:{item.status}" for item in client_results]
+
+
+def _confirm_execution(namespace: argparse.Namespace) -> bool:
+    if namespace.dry_run or namespace.yes:
+        return True
+    if namespace.json or not sys.stdin.isatty():
+        sys.stderr.write(
+            "Refusing unconfirmed purge in non-interactive mode. "
+            "Pass --yes or preview with --dry-run.\n"
+        )
+        return False
+    try:
+        answer = input("Type 'purge' to confirm deleting local Cortex data: ").strip()
+    except EOFError:
+        return False
+    if answer != "purge":
+        sys.stderr.write("Purge cancelled.\n")
+        return False
+    return True
+
+
+def _dry_run_report(
+    plan: _PurgePlan,
+    *,
+    include_models: bool,
+    keep_credentials: bool,
+    deleter: CredentialDeleter,
+) -> PurgeReport:
+    planned_remove: list[str] = []
+    planned_skip: list[str] = []
+    data_home_targets: list[Path] = []
+    if plan.data_home.exists() or _is_reparse_or_symlink(plan.data_home):
+        if plan.models_preserved and not _is_reparse_or_symlink(plan.data_home):
+            data_home_targets.extend(
+                child
+                for child in sorted(plan.data_home.iterdir())
+                if child.name != _MODEL_CACHE_DIRNAME
+            )
+            planned_skip.append(str(plan.models_dir))
+        else:
+            data_home_targets.append(plan.data_home)
+    for candidate in (
+        *data_home_targets,
+        *plan.extra_data_paths,
+        *plan.extra_config_paths,
+        *([] if plan.config_dir is None else [plan.config_dir]),
+    ):
+        if not (candidate.exists() or _is_reparse_or_symlink(candidate)):
+            continue
+        if _is_safe_removable_path(candidate, plan.system_guards, plan.kb_guards):
+            planned_remove.append(str(candidate))
+        else:
+            planned_skip.append(str(candidate))
+    creds, _ = _delete_credentials(
+        plan.credential_targets,
+        keep_credentials=keep_credentials,
+        dry_run=True,
+        deleter=deleter,
+    )
+    return PurgeReport(
+        dry_run=True,
+        verified_clean=False,
+        models_preserved=plan.models_preserved,
+        daemon_status="skipped_dry_run",
+        removed_paths=planned_remove,
+        skipped_paths=planned_skip,
+        failed_paths=[],
+        credentials=creds,
+        unregistered_clients=[],
+        remaining=planned_remove,
+        out_of_scope=list(_OUT_OF_SCOPE_NOTES),
+    )
+
+
+def _remaining_targets(plan: _PurgePlan, *, include_models: bool) -> list[str]:
+    leftovers: list[str] = []
+    if plan.data_home.exists():
+        if include_models or not plan.models_preserved:
+            leftovers.append(str(plan.data_home))
+        else:
+            for child in sorted(plan.data_home.iterdir()):
+                if child.name != _MODEL_CACHE_DIRNAME:
+                    leftovers.append(str(child))
+    for item in (*plan.extra_data_paths, *plan.extra_config_paths):
+        if item.exists() or _is_reparse_or_symlink(item):
+            leftovers.append(str(item))
+    if plan.config_dir is not None and (
+        plan.config_dir.exists() or _is_reparse_or_symlink(plan.config_dir)
+    ):
+        leftovers.append(str(plan.config_dir))
+    return leftovers
+
+
+def _render_text_report(report: PurgeReport) -> None:
+    mode = "dry-run" if report.dry_run else "executed"
+    sys.stdout.write(
+        f"Cortex purge ({mode}): verified_clean={report.verified_clean}, "
+        f"daemon={report.daemon_status}, models_preserved={report.models_preserved}\n"
+    )
+    for label, entries in (
+        ("Removed" if not report.dry_run else "Would remove", report.removed_paths),
+        ("Skipped", report.skipped_paths),
+        ("Failed", report.failed_paths),
+        ("Remaining", report.remaining),
+    ):
+        if entries:
+            sys.stdout.write(f"  {label}: {', '.join(entries)}\n")
+    for entry in report.credentials:
+        sys.stdout.write(f"  Credential {entry['target']}: {entry['status']}\n")
+    if report.unregistered_clients:
+        sys.stdout.write(f"  Unregister: {', '.join(report.unregistered_clients)}\n")
+
+
+def run_purge(
+    argv: Sequence[str] | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    stop_daemon_fn: Callable[[Mapping[str, str]], str] = _default_stop_daemon,
+    credential_deleter: CredentialDeleter | None = None,
+    unregister_fn: Callable[[Mapping[str, str], bool], list[str]] | None = None,
+) -> tuple[int, PurgeReport | None]:
+    """Execute or dry-run `cortex purge` and return `(exit_code, report)`."""
+    namespace = build_parser().parse_args(argv)
+    values = dict(os.environ if environ is None else environ)
+    deleter: CredentialDeleter = credential_deleter or WindowsCredentialDeleter()
+    if not _confirm_execution(namespace):
+        return EXIT_INVALID_INPUT, None
+
+    plan = _build_purge_plan(
+        values,
+        keep_config=namespace.keep_config,
+        include_models=namespace.include_models,
+    )
+    if namespace.dry_run:
+        return EXIT_OK, _dry_run_report(
+            plan,
+            include_models=namespace.include_models,
+            keep_credentials=namespace.keep_credentials,
+            deleter=deleter,
+        )
+
+    daemon_status = stop_daemon_fn(values)
+    _close_cortex_log_handlers()
+    held_locks = _probe_active_locks(plan.lock_files)
+    if held_locks:
+        sys.stderr.write(
+            f"Cortex purge blocked by active lock(s): {', '.join(held_locks)}\n"
+        )
+        return EXIT_LOCKED, None
+
+    removed: list[str] = []
+    skipped: list[str] = []
+    failed: list[str] = []
+    _clean_data_home(
+        plan.data_home,
+        include_models=namespace.include_models,
+        system_guards=plan.system_guards,
+        kb_guards=plan.kb_guards,
+        removed=removed,
+        skipped=skipped,
+        failed=failed,
+    )
+    for target in plan.extra_data_paths:
+        status, _reason = _safe_delete_path(target, plan.system_guards, plan.kb_guards)
+        if status == "removed":
+            removed.append(str(target))
+        elif status == "skipped":
+            skipped.append(str(target))
+        elif status == "failed":
+            failed.append(str(target))
+
+    creds, cred_failed = _delete_credentials(
+        plan.credential_targets,
+        keep_credentials=namespace.keep_credentials,
+        dry_run=False,
+        deleter=deleter,
+    )
+
+    unregistered: list[str] = []
+    unregister_failed = False
+    if namespace.unregister:
+        run_unreg = unregister_fn or _run_unregister_quietly
+        unregistered = run_unreg(values, namespace.json)
+        unregister_failed = any(entry.endswith(":FAIL") for entry in unregistered)
+
+    # Delete config directory last so failed data purges preserve config for retry.
+    if not failed and not cred_failed:
+        for target in plan.extra_config_paths:
+            status, _reason = _safe_delete_path(target, plan.system_guards, plan.kb_guards)
+            if status == "removed":
+                removed.append(str(target))
+            elif status == "skipped":
+                skipped.append(str(target))
+            elif status == "failed":
+                failed.append(str(target))
+        if plan.config_dir is not None:
+            status, _reason = _safe_delete_path(
+                plan.config_dir, plan.system_guards, plan.kb_guards
+            )
+            if status == "removed":
+                removed.append(str(plan.config_dir))
+            elif status == "skipped":
+                skipped.append(str(plan.config_dir))
+            elif status == "failed":
+                failed.append(str(plan.config_dir))
+
+    remaining = _remaining_targets(plan, include_models=namespace.include_models)
+    verified_clean = not (failed or cred_failed or unregister_failed or remaining)
+    report = PurgeReport(
+        dry_run=False,
+        verified_clean=verified_clean,
+        models_preserved=plan.models_preserved,
+        daemon_status=daemon_status,
+        removed_paths=removed,
+        skipped_paths=skipped,
+        failed_paths=failed,
+        credentials=creds,
+        unregistered_clients=unregistered,
+        remaining=remaining,
+        out_of_scope=list(_OUT_OF_SCOPE_NOTES),
+    )
+    return (EXIT_OK if verified_clean else EXIT_ERROR), report
+
+
+def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> int:
+    """CLI entrypoint for `cortex purge`."""
+    del prog
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    code, report = run_purge(raw_argv)
+    if report is not None:
+        if "--json" in raw_argv:
+            sys.stdout.write(report.model_dump_json(indent=2) + "\n")
+        else:
+            _render_text_report(report)
+    return code
+
+
+__all__ = ["PurgeReport", "build_parser", "main", "run_purge"]
