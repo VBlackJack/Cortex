@@ -18,8 +18,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -61,7 +63,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _desktop_env(tmp_path: Path) -> dict[str, str]:
+def _desktop_env(tmp_path: Path, runtime_dir: Path | None = None) -> dict[str, str]:
     appdata = tmp_path / "appdata"
     localappdata = tmp_path / "localappdata"
     kb = tmp_path / "kb"
@@ -75,6 +77,8 @@ def _desktop_env(tmp_path: Path) -> dict[str, str]:
         "HOME": str(tmp_path),
         ENDPOINT_SUFFIX_ENV: f"d_{uuid.uuid4().hex[:12]}",
     }
+    if runtime_dir is not None:
+        env["XDG_RUNTIME_DIR"] = str(runtime_dir)
     cfg = user_config_path(env)
     cfg.parent.mkdir(parents=True, exist_ok=True)
     cfg.write_text(
@@ -89,7 +93,12 @@ async def _running_desktop_daemon(
     tmp_path: Path,
     search_fn: Callable[..., dict[str, Any]],
 ) -> AsyncIterator[tuple[dict[str, str], DaemonRuntime]]:
-    env = _desktop_env(tmp_path)
+    runtime_dir = (
+        None
+        if sys.platform == "win32"
+        else Path(tempfile.mkdtemp(prefix="cx", dir="/tmp"))
+    )
+    env = _desktop_env(tmp_path, runtime_dir)
     paths = DaemonPaths.from_environ(env)
     token = write_token(paths)
     runtime = DaemonRuntime(
@@ -126,6 +135,8 @@ async def _running_desktop_daemon(
         with contextlib.suppress(asyncio.CancelledError):
             await asyncio.wait_for(task, timeout=10.0)
         DaemonRuntime._prepare = orig_prepare  # type: ignore[method-assign]
+        if runtime_dir is not None:
+            shutil.rmtree(runtime_dir, ignore_errors=True)
 
 
 @pytest.mark.asyncio
