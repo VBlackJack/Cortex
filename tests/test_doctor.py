@@ -946,3 +946,38 @@ def test_handshake_and_client_probes_run_beside_the_index_inspection(
     assert threads and threads[0] != threading.main_thread().name
     assert _checks(report)["mcp.handshake"]["status"] == "OK"
     assert [section["id"] for section in report["sections"]][-2:] == ["clients", "mcp"]
+
+
+def test_doctor_reports_network_tls_proxy_and_redacts_at_in_password(tmp_path: Path) -> None:
+    ca_file = tmp_path / "corp-ca.pem"
+    ca_file.write_text("PEM", encoding="utf-8")
+    context = _baseline(tmp_path)
+    context.environ["https_proxy"] = "http://svc_user:p@ssword@proxy.corp.local:8080?tok=abc"
+    context.environ["NO_PROXY"] = "localhost,127.0.0.1,.corp.local"
+    context.environ["SSL_CERT_FILE"] = str(ca_file)
+    context.environ["REQUESTS_CA_BUNDLE"] = str(tmp_path / "missing-ca.pem")
+
+    report = run_doctor(context)
+    check = _checks(report)["network.tls_proxy"]
+
+    assert check["status"] == "WARN"
+    assert "REQUESTS_CA_BUNDLE" in check["message"]
+    assert check["details"]["proxies"]["HTTPS_PROXY"] == "http://[REDACTED]@proxy.corp.local:8080"
+    assert "p@ssword" not in json.dumps(check)
+    assert "svc_user" not in json.dumps(check)
+    assert check["details"]["ca_bundles"]["SSL_CERT_FILE"]["valid_file"] is True
+    assert check["details"]["ca_bundles"]["REQUESTS_CA_BUNDLE"]["valid_file"] is False
+
+
+def test_doctor_network_tls_proxy_passes_with_valid_ca_bundle(tmp_path: Path) -> None:
+    ca_file = tmp_path / "corp-ca.pem"
+    ca_file.write_text("PEM", encoding="utf-8")
+    context = _baseline(tmp_path)
+    context.environ["SSL_CERT_FILE"] = str(ca_file)
+
+    report = run_doctor(context)
+    check = _checks(report)["network.tls_proxy"]
+
+    assert check["status"] == "OK"
+    assert check["details"]["proxies"] == {}
+    assert check["details"]["ca_bundles"]["SSL_CERT_FILE"]["valid_file"] is True

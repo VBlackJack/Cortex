@@ -118,6 +118,13 @@ Silent mode defaults to `/INDEXMODE=whole`. For advanced sections:
 Cortex-Setup.exe /VERYSILENT /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE=sections /SECTIONS="knowledge,projects,notes"
 ```
 
+To apply a shareable non-secret team profile right after setup succeeds, pass
+`/PROFILE` (aborts early if the file is missing or invalid):
+
+```powershell
+Cortex-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB" /PROFILE="C:\Deploy\team-profile.toml"
+```
+
 The process returns a non-zero exit code if automatic setup fails.
 
 ## Reinstall and reset

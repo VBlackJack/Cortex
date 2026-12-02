@@ -127,6 +127,14 @@ Le défaut silencieux est `/INDEXMODE=whole`. Pour le mode avancé :
 Cortex-Setup.exe /VERYSILENT /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE=sections /SECTIONS="knowledge,projects,notes"
 ```
 
+Pour appliquer un profil d'équipe partageable (sans secret) juste après la
+configuration initiale, ajouter `/PROFILE` (échoue avant copie si le fichier est
+absent ou invalide) :
+
+```powershell
+Cortex-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB" /PROFILE="C:\Deploy\team-profile.toml"
+```
+
 Le processus retourne un code non nul si la configuration automatique échoue.
 
 ## Réinstallation et remise à zéro

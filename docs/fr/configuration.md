@@ -238,6 +238,29 @@ le mode de leur démarrage. Les documents sont décrits dans la
 [spécification](spec.md#contrats-cli), et le mode partagé lui-même dans
 l'[architecture](architecture.md#mode-par-client-ou-mode-partagé).
 
+## Profils d'équipe (`cortex profile`)
+
+Les équipes peuvent partager des modèles de configuration sans secret
+(`cortex-profile.toml`) entre Build et Run ou lors de déploiements silencieux,
+sans embarquer de chemins locaux ni de PAT ni d'échéances personnelles :
+
+```powershell
+cortex profile validate team-profile.toml --json
+cortex profile export --output team-profile.toml --name "Runbooks"
+cortex profile apply team-profile.toml --dry-run --json
+cortex profile apply team-profile.toml
+```
+
+Un profil `schema_version = 1` peut définir `[knowledge_base]`
+(`index_whole_folder`, `included_sections`, `excluded_dirs`, `exclude_files`),
+`[server]` (`mode`, `idle_timeout_seconds`) et `[confluence]` (`base_url`,
+`credential_target`, `[[confluence.spaces]]`). Les chemins locaux (`kb_path`,
+`chroma_path`, `section_roots`, `console_path`) ainsi que tout champ secret ou
+d'expiration (`pat`, `token`, `auth_expires_at`) sont refusés strictement.
+L'application préserve les chemins locaux, les montages `[section_roots]`
+(avec échec fermé en cas de conflit) et la date d'expiration personnelle, tout
+en fusionnant les espaces par `space_key` sauf si `--replace-spaces` est passé.
+
 ## Contrats d'index (non modifiables)
 
 Les contrats d'index restent centralisés dans `config.py` et ne sont pas

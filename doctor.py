@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import sqlite3
+import ssl
 import subprocess
 import sys
 import time
@@ -34,6 +35,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from _version import __version__
 from daemon_contract import SERVER_MODE_SHARED
@@ -318,7 +320,91 @@ def _system_checks(context: DoctorContext) -> list[DiagnosticCheck]:
                 package=package,
             )
         )
+    checks.append(_network_tls_proxy_check(context))
     return checks
+
+
+def _env_ignore_case(environ: Mapping[str, str], target: str) -> str | None:
+    if target in environ:
+        return environ[target]
+    folded = target.upper()
+    for key, value in environ.items():
+        if key.upper() == folded:
+            return value
+    return None
+
+
+def _redact_proxy_url(raw: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    has_scheme = "://" in cleaned
+    parsed = urlsplit(cleaned if has_scheme else f"http://{cleaned}")
+    netloc = parsed.netloc
+    if "@" in netloc:
+        _userinfo, hostport = netloc.rsplit("@", 1)
+        netloc = f"[REDACTED]@{hostport}"
+    path = parsed.path or ""
+    if has_scheme:
+        return f"{parsed.scheme}://{netloc}{path}"
+    return f"{netloc}{path}"
+
+
+def _network_tls_proxy_check(context: DoctorContext) -> DiagnosticCheck:
+    try:
+        truststore_available = context.package_finder("truststore") is not None
+    except (ImportError, AttributeError, ValueError):
+        truststore_available = False
+    truststore_injected = ssl.SSLContext.__module__.startswith("truststore")
+
+    proxies: dict[str, str] = {}
+    for var_name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+        raw = _env_ignore_case(context.environ, var_name)
+        if raw is not None and raw.strip():
+            proxies[var_name] = _redact_proxy_url(raw)
+    no_proxy = _env_ignore_case(context.environ, "NO_PROXY")
+
+    ca_bundles: dict[str, dict[str, Any]] = {}
+    invalid_ca_vars: list[str] = []
+    for var_name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"):
+        raw = _env_ignore_case(context.environ, var_name)
+        if raw is None:
+            continue
+        trimmed = raw.strip()
+        is_valid_file = bool(trimmed) and Path(trimmed).is_file()
+        ca_bundles[var_name] = {"path": trimmed, "valid_file": is_valid_file}
+        if not is_valid_file:
+            invalid_ca_vars.append(var_name)
+
+    details: dict[str, Any] = {
+        "truststore_available": truststore_available,
+        "truststore_injected": truststore_injected,
+        "proxies": proxies,
+        "no_proxy": no_proxy.strip() if no_proxy is not None and no_proxy.strip() else None,
+        "ca_bundles": ca_bundles,
+    }
+    if invalid_ca_vars:
+        return _check(
+            "network.tls_proxy",
+            "WARN",
+            "CA bundle variable(s) do not point to an existing file: "
+            + ", ".join(invalid_ca_vars),
+            **details,
+        )
+    proxy_summary = (
+        f"{len(proxies)} proxy env var(s) configured"
+        if proxies
+        else "no proxy env vars configured"
+    )
+    truststore_label = "truststore injected" if truststore_injected else (
+        "truststore available" if truststore_available else "truststore unavailable"
+    )
+    return _check(
+        "network.tls_proxy",
+        "OK",
+        f"TLS/proxy environment inspected ({truststore_label}, {proxy_summary})",
+        **details,
+    )
 
 
 def _default_daemon_status_probe(environ: Mapping[str, str]) -> DaemonStatusReport:

@@ -180,6 +180,7 @@ Le paquet installé expose une commande unique :
 | `cortex daemon` | Lance, inspecte ou arrête le serveur partagé par utilisateur utilisé quand `[server] mode = "shared"` (sur option). |
 | `cortex bundle` | Décrit ou vérifie une archive portable chiffrée. |
 | `cortex doctor` | Diagnostic de l'installation (lecture seule). |
+| `cortex profile` | Valide, exporte ou applique des profils d'équipe partageables sans secret. |
 | `cortex purge` | Suppression vérifiable des index, snapshots, journaux, config et identifiants locaux. |
 | `cortex register` / `cortex unregister` | Ajoute ou retire Cortex des clients MCP. |
 | `cortex init` | Crée la seule configuration par utilisateur. |

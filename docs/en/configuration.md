@@ -224,6 +224,29 @@ started with. The documents are described in the
 [specification](spec.md#cli-contracts), and the shared mode itself in the
 [architecture](architecture.md#per-client-or-shared-server).
 
+## Team profiles (`cortex profile`)
+
+Teams can share non-secret configuration templates (`cortex-profile.toml`)
+across Build and Run teams or silent workstation rollouts without committing
+local folder paths, PAT secrets, or personal token expiry timestamps:
+
+```powershell
+cortex profile validate team-profile.toml --json
+cortex profile export --output team-profile.toml --name "Runbooks"
+cortex profile apply team-profile.toml --dry-run --json
+cortex profile apply team-profile.toml
+```
+
+A `schema_version = 1` profile may include `[knowledge_base]`
+(`index_whole_folder`, `included_sections`, `excluded_dirs`, `exclude_files`),
+`[server]` (`mode`, `idle_timeout_seconds`), and `[confluence]` (`base_url`,
+`credential_target`, `[[confluence.spaces]]`). Machine paths (`kb_path`,
+`chroma_path`, `section_roots`, `console_path`) and credentials/expiry fields
+(`pat`, `token`, `auth_expires_at`) are rejected strictly. Applying a profile
+preserves local paths, `[section_roots]` mounts (failing closed on conflict),
+and personal Confluence expiry dates, merging spaces by `space_key` unless
+`--replace-spaces` is passed.
+
 ## Index contracts (not user-editable)
 
 Index contracts stay centralized in `config.py` and are not user-editable:

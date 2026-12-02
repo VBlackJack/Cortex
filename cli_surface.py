@@ -93,6 +93,12 @@ def _purge_parser() -> argparse.ArgumentParser:
     return build_parser()
 
 
+def _profile_parser() -> argparse.ArgumentParser:
+    from profile_command import build_parser
+
+    return build_parser()
+
+
 # The commands a desktop client builds, each with the parser that actually runs it.
 _MACHINE_PARSERS: dict[str, Callable[[], argparse.ArgumentParser]] = {
     "sync": _sync_parser,
@@ -101,6 +107,7 @@ _MACHINE_PARSERS: dict[str, Callable[[], argparse.ArgumentParser]] = {
     "confluence": _confluence_parser,
     "config": _config_parser,
     "daemon": _daemon_parser,
+    "profile": _profile_parser,
     "purge": _purge_parser,
 }
 
