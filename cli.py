@@ -47,6 +47,7 @@ _COMMANDS: tuple[tuple[str, str], ...] = (
     ("doctor", "Diagnose the installation without writing anything."),
     ("profile", "Validate, export, or apply non-secret team configuration profiles."),
     ("purge", "Delete local Cortex indexes, snapshots, logs, config, and credentials."),
+    ("stats", "Show local anonymized search and sync adoption metrics."),
     ("setup", "Initialize the config, register MCP clients, and build the index."),
     ("init", "Create the per-user configuration only."),
     ("register", "Add Cortex to the detected MCP clients."),
@@ -181,6 +182,10 @@ def _dispatch(namespace: argparse.Namespace, arguments: list[str]) -> int:
         from purge_command import main as purge_main
 
         return purge_main(arguments)
+    if namespace.command == "stats":
+        from stats_command import main as stats_main
+
+        return stats_main(arguments)
 
     if namespace.command == "serve" and _serve_mode() == SERVER_MODE_SHARED:
         # The relay loads neither the server nor the model; it returns False,

@@ -380,6 +380,7 @@ def _build_purge_plan(
         [
             write_lock,
             effective_ingestion / "doc" / "sync.lock",
+            data_home / "metrics" / "usage.jsonl.lock",
             cfg_file.with_name(cfg_file.name + ".mutation.lock"),
             confluence_file.with_name(confluence_file.name + ".mutation.lock"),
         ]

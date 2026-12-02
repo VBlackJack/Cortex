@@ -59,6 +59,12 @@ Retrieved Confluence pages and team notes are treated as untrusted inputs:
 - **Content-free operational logs**: `%LOCALAPPDATA%\Cortex\logs\cortex.log`
   records paths, statuses, error classes, and counters only; never document body
   text or secrets.
+- **Privacy-safe local adoption metrics (`cortex stats --json`)**:
+  `%LOCALAPPDATA%\Cortex\metrics\usage.jsonl` records only timestamps, surface,
+  mode, latency, zero-hit/degraded flags, and numeric counters. Query text,
+  document paths, titles, usernames, and local filesystem paths never appear in
+  the store or JSON report (can be disabled via `CORTEX_METRICS_DISABLED=1` or
+  wiped via `cortex stats --reset --yes` / `cortex purge`).
 - **Verifiable offboarding (`cortex purge`)**:
   - `cortex purge --dry-run` previews all detected data, custom store, config,
     and credential targets without modifying disk state.

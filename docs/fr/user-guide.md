@@ -261,6 +261,26 @@ bornée à 5 Mo par fichier et 5 sauvegardes. Les logs ne contiennent jamais le
 texte des documents ou des chunks : uniquement chemins, statuts, erreurs et
 compteurs opérationnels.
 
+## Métriques locales d'adoption (`cortex stats`)
+
+Cortex enregistre uniquement sur le poste des métriques opérationnelles sans
+contenu ni donnée personnelle dans `%LOCALAPPDATA%\Cortex\metrics\usage.jsonl`
+(rotation atomique au-delà de 2 Mio) : horodatage UTC, surface (`mcp`,
+`desktop`, `cli`), mode de recherche, latence en millisecondes, nombre de
+résultats, indicateur de réponse vide ou dégradée, présence de filtres et
+compteurs de synchronisation. Aucune requête, aucun chemin de fichier, aucun
+titre ni identifiant utilisateur n'est collecté ni transmis.
+
+```powershell
+cortex stats                  # Synthèse glissante sur 30 jours
+cortex stats --days 7         # Synthèse sur 7 jours
+cortex stats --all --json     # Contrat JSON sans coupure temporelle
+cortex stats --reset --yes    # Suppression du fichier de métriques local
+```
+
+Définissez `CORTEX_METRICS_DISABLED=1` pour désactiver l'enregistrement des
+événements tout en conservant la lecture et `--reset --yes`.
+
 ## Tests
 
 ```powershell

@@ -249,6 +249,25 @@ writes to `%LOCALAPPDATA%\Cortex\logs\cortex.log`. Rotation is bounded to 5 MB
 per file and 5 backups. The logs never contain document or chunk text: only
 paths, statuses, errors and operational counters.
 
+## Local adoption metrics (`cortex stats`)
+
+Cortex records strictly local, content-free operational metrics under
+`%LOCALAPPDATA%\Cortex\metrics\usage.jsonl` (rotated atomically when exceeding
+2 MiB): timestamp, surface (`mcp`, `desktop`, `cli`), retrieval mode, latency in
+milliseconds, hit count, zero-hit flag, degraded flag, filter flags, and sync
+outcome counters. Queries, document paths, titles, and user identifiers are
+never stored or transmitted anywhere.
+
+```powershell
+cortex stats                  # 30-day rolling summary
+cortex stats --days 7         # 7-day rolling summary
+cortex stats --all --json     # All-time machine-readable JSON contract
+cortex stats --reset --yes    # Delete the local metrics file
+```
+
+Set `CORTEX_METRICS_DISABLED=1` to stop recording new events while still allowing
+`cortex stats` reads or `--reset --yes` cleanup.
+
 ## Tests
 
 ```powershell

@@ -858,20 +858,29 @@ def _log_indexation_progress(current: int, total: int) -> None:
 
 def _run_json_sync(section: str | None) -> tuple[SyncReport, int]:
     """Run sync behind the machine-mode exception funnel."""
-    report, exit_code, _failure = _run_sync_funnel(section, _emit_indexation_progress)
+    report, exit_code, _failure = _run_sync_funnel(
+        section,
+        _emit_indexation_progress,
+        surface="desktop",
+    )
     return report, exit_code
 
 
 def _run_sync_funnel(
     section: str | None,
     progress: Callable[[int, int], None],
+    *,
+    surface: str = "cli",
 ) -> tuple[SyncReport, int, str | None]:
     """Run sync behind the exception funnel shared by human and machine modes.
 
     Returns the report, its exit code, and the message of the exception the
     funnel converted into a failure report, or ``None`` when sync returned.
     """
+    from time import perf_counter
+
     failure: str | None = None
+    started = perf_counter()
     try:
         report = sync_report(
             section=section,
@@ -928,6 +937,17 @@ def _run_sync_funnel(
             status="failed",
             recommendation="retry_sync",
         )
+    from usage_metrics import record_sync_event
+
+    record_sync_event(
+        surface=surface,
+        status=report.status,
+        latency_ms=(perf_counter() - started) * 1000.0,
+        published_files=report.counters.published_files,
+        removed_files=report.counters.removed_files,
+        added_chunks=report.counters.added_chunks,
+        error_count=report.counters.errors,
+    )
     return report, _sync_report_exit_code(report), failure
 
 
@@ -960,7 +980,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "cortex sync") -> int
         return exit_code
 
     if args.search:
-        hits = search(args.search, section=args.section, top_k=args.top_k)
+        hits = _run_cli_search(args.search, section=args.section, top_k=args.top_k)
         _render_search_hits(hits, _lossless_console(sys.stdout))
         return EXIT_OK
 
@@ -973,6 +993,38 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "cortex sync") -> int
         advice = SYNC_RECOMMENDATION_ADVICE[report.recommendation]
         sys.stderr.write(f"Cortex sync recommendation: {advice}\n")
     return exit_code
+
+
+def _run_cli_search(
+    query: str,
+    *,
+    section: str | None = None,
+    top_k: int = 5,
+    source_kind: str | None = None,
+    retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE,
+) -> SearchResults | list[dict[str, Any]]:
+    from time import perf_counter
+
+    from usage_metrics import record_search_event
+
+    started = perf_counter()
+    hits = search(
+        query,
+        section=section,
+        top_k=top_k,
+        source_kinds=[source_kind] if source_kind else None,
+        retrieval_mode=retrieval_mode,
+    )
+    record_search_event(
+        surface="cli",
+        mode=getattr(hits, "mode", "vector-only"),
+        latency_ms=(perf_counter() - started) * 1000.0,
+        hit_count=len(hits),
+        degraded=getattr(hits, "fallback_reason", None) is not None,
+        section_filtered=section is not None,
+        source_filtered=bool(source_kind and source_kind.strip()),
+    )
+    return hits
 
 
 def search_main(
@@ -993,9 +1045,13 @@ def search_main(
     if args.json:
         return emit_search(args.query, args.section, args.top_k, args.source_kind,
                            retrieval_mode=args.retrieval_mode)
-    hits = search(args.query, section=args.section, top_k=args.top_k,
-                  source_kinds=[args.source_kind] if args.source_kind else None,
-                  retrieval_mode=args.retrieval_mode)
+    hits = _run_cli_search(
+        args.query,
+        section=args.section,
+        top_k=args.top_k,
+        source_kind=args.source_kind,
+        retrieval_mode=args.retrieval_mode,
+    )
     _render_search_hits(hits, _lossless_console(sys.stdout))
     return EXIT_OK
 

@@ -354,6 +354,29 @@ def test_launcher_profile_fast_path_skips_truststore_and_models(
     assert calls == ["profile:validate,team.toml"]
 
 
+def test_launcher_stats_fast_path_skips_truststore_and_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    truststore_module = ModuleType("truststore")
+    truststore_module.inject_into_ssl = lambda: calls.append("inject")  # type: ignore[attr-defined]
+    offline_models_module = ModuleType("offline_models")
+    offline_models_module.activate_if_embedded = lambda: calls.append("offline")  # type: ignore[attr-defined]
+    offline_models_module.OfflineModelsError = OfflineModelsError  # type: ignore[attr-defined]
+    stats_module = ModuleType("stats_command")
+    stats_module.main = lambda args: calls.append(f"stats:{','.join(args)}") or 0  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "truststore", truststore_module)
+    monkeypatch.setitem(sys.modules, "offline_models", offline_models_module)
+    monkeypatch.setitem(sys.modules, "stats_command", stats_module)
+    monkeypatch.setattr(sys, "argv", ["cortex.exe", "stats", "--json"])
+
+    with pytest.raises(SystemExit) as raised:
+        runpy.run_path(str(LAUNCHER), run_name="test_cortex_launcher")
+
+    assert raised.value.code == 0
+    assert calls == ["stats:--json"]
+
+
 def test_every_python_source_has_apache_header() -> None:
     excluded_parts = {
         ".git",

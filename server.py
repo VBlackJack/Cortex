@@ -26,8 +26,9 @@ import os
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""  # force CPU, avoid GPU driver issues
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from time import perf_counter
 from typing import Any
 
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
@@ -201,6 +202,46 @@ def _render_hit(rank: int, hit: dict[str, Any]) -> tuple[list[str], dict[str, An
     return lines, structured
 
 
+def _record_mcp_search(
+    hits: Any,
+    *,
+    started: float,
+    section: str | None,
+    source_kinds: list[str] | None,
+) -> None:
+    from usage_metrics import record_search_event
+
+    record_search_event(
+        surface="mcp",
+        mode=getattr(hits, "mode", "vector-only"),
+        latency_ms=(perf_counter() - started) * 1000.0,
+        hit_count=len(hits),
+        degraded=getattr(hits, "fallback_reason", None) is not None,
+        section_filtered=section is not None,
+        source_filtered=bool(source_kinds and any(kind.strip() for kind in source_kinds)),
+    )
+
+
+def _record_mcp_sync(
+    *,
+    status: str,
+    started: float,
+    stats: Mapping[str, int] | None = None,
+) -> None:
+    from usage_metrics import record_sync_event
+
+    counters = stats or {}
+    record_sync_event(
+        surface="mcp",
+        status=status,
+        latency_ms=(perf_counter() - started) * 1000.0,
+        published_files=int(counters.get("published_files", 0)),
+        removed_files=int(counters.get("removed_files", 0)),
+        added_chunks=int(counters.get("added_chunks", 0)),
+        error_count=int(counters.get("errors", 0)),
+    )
+
+
 # -- Tool: cortex_search -------------------------------------------------------
 
 
@@ -233,6 +274,7 @@ def cortex_search(
     if err:
         return err
 
+    started = perf_counter()
     try:
         hits = search(
             query=query,
@@ -252,6 +294,8 @@ def cortex_search(
         return f"## Cortex data migration required\n\n{exc}"
     except CortexSearchError as exc:
         return f"## Cortex search error\n\n{exc}"
+
+    _record_mcp_search(hits, started=started, section=section, source_kinds=source_kinds)
 
     if not hits:
         mode = getattr(hits, "mode", "vector-only")
@@ -332,16 +376,26 @@ def cortex_sync(section: str | None = None) -> str:
     if err:
         return err
 
+    started = perf_counter()
     try:
         stats = sync(section=section, verbose=False)
     except CortexConfigError as exc:
+        _record_mcp_sync(status="failed", started=started)
         return f"## Cortex sync configuration error\n\n{exc}"
     except EmbeddingFingerprintMismatchError as exc:
+        _record_mcp_sync(status="failed", started=started)
         return f"## Cortex sync refused\n\n{exc}"
     except CortexDataHomeError as exc:
+        _record_mcp_sync(status="failed", started=started)
         return f"## Cortex data migration required\n\n{exc}"
     except (CortexWriteLockedError, IngestionLockedError):
+        _record_mcp_sync(status="locked", started=started)
         return SYNC_LOCKED_MESSAGE
+    _record_mcp_sync(
+        status="partial" if stats["errors"] > 0 else "succeeded",
+        started=started,
+        stats=stats,
+    )
     sec_label = (
         "whole knowledge base"
         if INDEX_WHOLE_FOLDER
