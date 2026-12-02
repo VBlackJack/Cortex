@@ -895,3 +895,244 @@ def test_root_sync_removes_the_generation_labelled_by_a_section(
     assert set(collection.rows) == {current[0]["id"]}
     assert collection.rows[current[0]["id"]]["metadata"]["section"] == ROOT_SECTION
     assert stats["deleted_chunks"] == 1
+
+
+def test_hash_first_skip_avoids_markdown_and_pdf_chunking_on_unchanged_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import chunker as chunker_module
+    import chunker_pdf as chunker_pdf_module
+
+    root = tmp_path / "kb"
+    sec = root / "knowledge"
+    sec.mkdir(parents=True)
+    note = sec / "note.md"
+    note.write_text("# Title\n\n" + ("word " * 80), encoding="utf-8")
+    pdf_file = sec / "guide.pdf"
+    pdf_file.write_bytes(b"%PDF-fake")
+
+    monkeypatch.setattr(chunker_module, "KB_PATH", str(root))
+    monkeypatch.setattr(chunker_pdf_module, "KB_PATH", str(root))
+
+    class FakePdfPage:
+        def extract_text(self) -> str:
+            return "PDF runbook text " * 20
+
+    class FakePdf:
+        pages = [FakePdfPage()]
+
+        def __enter__(self) -> FakePdf:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    md_splits = 0
+    pdf_opens = 0
+    orig_split = chunker_module._split_by_headers
+
+    def tracked_split(body: str) -> list[tuple[str, str]]:
+        nonlocal md_splits
+        md_splits += 1
+        return orig_split(body)
+
+    def tracked_pdf_open(_bio: object) -> FakePdf:
+        nonlocal pdf_opens
+        pdf_opens += 1
+        return FakePdf()
+
+    monkeypatch.setattr(chunker_module, "_split_by_headers", tracked_split)
+    monkeypatch.setattr(chunker_pdf_module.pdfplumber, "open", tracked_pdf_open)
+
+    collection = Collection()
+    first = _sync_section_locked(collection, root, "knowledge")
+    assert first["published_files"] == 2
+    assert md_splits == 1
+    assert pdf_opens == 1
+
+    md_splits = 0
+    pdf_opens = 0
+    second = _sync_section_locked(collection, root, "knowledge")
+    assert second["skipped_files"] == 2
+    assert second["published_files"] == 0
+    assert md_splits == 0
+    assert pdf_opens == 0
+
+    # Changing only note.md triggers only MD chunking, leaving PDF skipped.
+    note.write_text("# Title\n\n" + ("updated " * 80), encoding="utf-8")
+    third = _sync_section_locked(collection, root, "knowledge")
+    assert third["published_files"] == 1
+    assert third["skipped_files"] == 1
+    assert md_splits == 1
+    assert pdf_opens == 0
+
+
+def test_vault_pdf_reconciles_updates_deletions_and_isolates_from_ingestion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import chunker as chunker_module
+    import chunker_pdf as chunker_pdf_module
+
+    root = tmp_path / "kb"
+    sources_dir = root / "sources"
+    sources_dir.mkdir(parents=True)
+    vault_pdf = sources_dir / "manual.pdf"
+    vault_pdf.write_bytes(b"%PDF-v1")
+
+    monkeypatch.setattr(chunker_module, "KB_PATH", str(root))
+    monkeypatch.setattr(chunker_pdf_module, "KB_PATH", str(root))
+
+    class FakePdfPage:
+        def extract_text(self) -> str:
+            return "Vault PDF operational page content."
+
+    class FakePdf:
+        pages = [FakePdfPage()]
+
+        def __enter__(self) -> FakePdf:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(chunker_pdf_module.pdfplumber, "open", lambda _bio: FakePdf())
+
+    collection = Collection()
+    lexical = LexicalIndex(tmp_path / "lexical.db")
+    lexical.rebuild(collection)
+
+    first = _sync_section_locked(collection, root, "sources", lexical_index=lexical)
+    assert first["published_files"] == 1
+    assert lexical.count() == 1
+
+    # Running ingestion sync over section="sources" must NEVER delete vault PDFs.
+    ingestion_root = tmp_path / "ingestion"
+    storage = IngestionStorage(ingestion_root, "doc", retention_generations=3)
+    _publish_generation(
+        storage,
+        (_ingestion_document("1", "Ingested confluence content.", observed_at=_NOW),),
+        frozenset({"1"}),
+        observed_at=_NOW,
+    )
+    doc_stats = sync_ingestion_documents(
+        collection, ingestion_root, retention_generations=3, lexical_index=lexical
+    )
+    assert doc_stats["published_files"] == 1
+    assert any(
+        row["metadata"].get("path") == "sources/manual.pdf"
+        for row in collection.rows.values()
+    )
+
+    # Deleting the vault PDF removes it cleanly from BOTH Chroma and lexical.db.
+    vault_pdf.unlink()
+    after_delete = _sync_section_locked(
+        collection, root, "sources", lexical_index=lexical
+    )
+    assert after_delete["removed_files"] == 1
+    assert not any(
+        row["metadata"].get("path") == "sources/manual.pdf"
+        for row in collection.rows.values()
+    )
+    assert all(
+        chunk_id.startswith("sources/") for chunk_id in lexical.ids()
+    )
+
+
+def test_single_snapshot_reuses_one_chroma_scan_across_sections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import chunker as chunker_module
+    import indexer
+
+    kb = tmp_path / "kb"
+    for sec in ("knowledge", "projects"):
+        (kb / sec).mkdir(parents=True)
+        (kb / sec / f"{sec}.md").write_text(
+            f"# {sec}\n\n" + ("content " * 60), encoding="utf-8"
+        )
+
+    class CountingCollection(Collection):
+        def __init__(self) -> None:
+            super().__init__()
+            self.full_scans = 0
+
+        def get(
+            self,
+            ids: list[str] | None = None,
+            where: dict[str, str] | None = None,
+            include: list[str] | None = None,
+            limit: int | None = None,
+            offset: int = 0,
+        ) -> dict[str, list[Any]]:
+            if ids is None and where is None and offset == 0:
+                self.full_scans += 1
+            return super().get(
+                ids=ids, where=where, include=include, limit=limit, offset=offset
+            )
+
+    collection = CountingCollection()
+    monkeypatch.setattr(chunker_module, "KB_PATH", str(kb))
+    monkeypatch.setattr(indexer, "KB_PATH", str(kb))
+    monkeypatch.setattr(indexer, "CHROMA_PATH", str(tmp_path / "chroma_db"))
+    monkeypatch.setattr(indexer, "LEGACY_CHROMA_PATH", str(tmp_path / "chroma_db"))
+    monkeypatch.setattr(indexer, "INDEX_WHOLE_FOLDER", False)
+    monkeypatch.setattr(indexer, "INCLUDED_SECTIONS", frozenset({"knowledge", "projects"}))
+    monkeypatch.setattr(indexer, "_should_sync_ingestion_documents", lambda _sec: False)
+    monkeypatch.setattr(sync_hash_aware, "SECTION_ROOTS", {})
+    monkeypatch.setattr(indexer, "get_client", object)
+    monkeypatch.setattr(indexer, "get_collection", lambda _client=None: collection)
+
+    first = indexer._sync_locked_report(verbose=False)
+    assert first.status == "succeeded"
+    assert collection.full_scans >= 1
+
+    collection.full_scans = 0
+    second = indexer._sync_locked_report(verbose=False)
+    assert second.status == "succeeded"
+    assert second.counters.skipped_files == 2
+    assert collection.full_scans == 1
+
+
+def test_lexical_batch_commit_failure_preserves_chroma_authority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+
+    root = tmp_path / "kb"
+    (root / "knowledge").mkdir(parents=True)
+    (root / "knowledge" / "note.md").write_text("source", encoding="utf-8")
+    collection = Collection()
+    monkeypatch.setitem(
+        sync_hash_aware.CHUNKERS,
+        ".md",
+        lambda _path: ChunkResult(status="ok", chunks=_chunks()),
+    )
+
+    class FailingBatchLexical:
+        path = tmp_path / "lexical.db"
+
+        @contextlib.contextmanager
+        def batch_write(self):
+            yield
+            raise OSError("disk full on commit")
+
+        def replace_file(self, _chunks: list[dict[str, Any]]) -> None:
+            return None
+
+        def delete_path(self, _path: str, *, source_kind: str | None = None) -> None:
+            return None
+
+    errors: list[Any] = []
+    stats = _sync_section_locked(
+        collection,
+        root,
+        "knowledge",
+        lexical_index=FailingBatchLexical(),  # type: ignore[arg-type]
+        errors=errors,
+    )
+    assert stats["published_files"] == 1
+    assert stats["errors"] == 1
+    assert len(collection.rows) == 1
+    assert [(e.code, e.phase) for e in errors] == [
+        ("lexical_publication_failed", "publish_lexical")
+    ]

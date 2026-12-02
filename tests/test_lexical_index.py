@@ -182,3 +182,42 @@ def test_chroma_ids_reads_ids_without_metadata() -> None:
 
     assert ids == {"one", "two"}
     assert requested == [[]]
+
+
+def test_prepare_lexical_index_does_not_rebuild_compatible_empty_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "lexical.db"
+    prepare_lexical_index(Collection([]), path)
+
+    def fail_rebuild(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("compatible empty index should not be rebuilt")
+
+    monkeypatch.setattr(LexicalIndex, "rebuild", fail_rebuild)
+    prepared = prepare_lexical_index(Collection([]), path)
+
+    assert prepared.count() == 0
+
+
+def test_batch_write_batches_commits_supports_reentrancy_and_savepoint_rollback(
+    tmp_path: Path,
+) -> None:
+    index = LexicalIndex(tmp_path / "lexical.db")
+    index.rebuild(Collection([]))
+
+    with index.batch_write():
+        index.replace_file([_chunk("a0", "alpha content", path="knowledge/a.md")])
+        # Reads within an open batch see uncommitted changes.
+        assert index.ids() == {"a0"}
+        # Re-entrant batch_write must not deadlock or open a conflicting writer.
+        with index.batch_write():
+            index.replace_file([_chunk("b0", "beta content", path="knowledge/b.md")])
+        # A failing single-file op rolls back to its SAVEPOINT only.
+        with pytest.raises(ValueError, match="no chunks"):
+            index.replace_file([])
+        index.replace_file([_chunk("c0", "gamma content", path="knowledge/c.md")])
+
+    assert index.ids() == {"a0", "b0", "c0"}
+    with index.batch_write():
+        index.delete_path("knowledge/b.md")
+    assert index.ids() == {"a0", "c0"}

@@ -15,9 +15,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import sqlite3
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,6 +34,7 @@ from config import (
 
 LEXICAL_SCHEMA_VERSION = "2"
 DEFAULT_LEXICAL_PATH = Path(CHROMA_PATH).parent / "lexical.db"
+_LEXICAL_BATCH_FLUSH_OPS = 100
 _TOKEN_PATTERN = re.compile(r"\w+", re.UNICODE)
 
 
@@ -56,10 +58,15 @@ class LexicalIndex:
 
     def __init__(self, path: str | Path = DEFAULT_LEXICAL_PATH) -> None:
         self.path = Path(path)
+        self._batch_conn: sqlite3.Connection | None = None
+        self._batch_ops = 0
 
     @contextmanager
     def _read(self) -> Iterator[sqlite3.Connection]:
-        """Yield a read-only connection; this class opens and closes one per read."""
+        """Yield a read connection, reusing the active batch connection if open."""
+        if self._batch_conn is not None:
+            yield self._batch_conn
+            return
         with closing(_read_only_connection(self.path)) as connection:
             yield connection
 
@@ -69,6 +76,54 @@ class LexicalIndex:
         connection.execute("PRAGMA journal_mode = WAL")
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
+
+    @contextmanager
+    def batch_write(self) -> Iterator[None]:
+        """Batch multiple file updates in bounded SQLite transactions."""
+        if self._batch_conn is not None:
+            yield
+            return
+        connection = self._connect_write()
+        connection.isolation_level = None
+        connection.execute("BEGIN IMMEDIATE")
+        self._batch_conn = connection
+        self._batch_ops = 0
+        try:
+            yield
+            if connection.in_transaction:
+                connection.execute("COMMIT")
+        except Exception:
+            with contextlib.suppress(sqlite3.Error):
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+            raise
+        finally:
+            self._batch_conn = None
+            self._batch_ops = 0
+            with contextlib.suppress(sqlite3.Error):
+                connection.close()
+
+    def _run_write_op(self, operation: Callable[[sqlite3.Connection], None]) -> None:
+        """Run one per-file write op, isolated via SAVEPOINT during batch writes."""
+        connection = self._batch_conn
+        if connection is None:
+            with closing(self._connect_write()) as standalone, standalone:
+                operation(standalone)
+            return
+        connection.execute("SAVEPOINT cortex_file_op")
+        try:
+            operation(connection)
+            connection.execute("RELEASE SAVEPOINT cortex_file_op")
+        except Exception:
+            with contextlib.suppress(sqlite3.Error):
+                connection.execute("ROLLBACK TO SAVEPOINT cortex_file_op")
+                connection.execute("RELEASE SAVEPOINT cortex_file_op")
+            raise
+        self._batch_ops += 1
+        if self._batch_ops >= _LEXICAL_BATCH_FLUSH_OPS:
+            connection.execute("COMMIT")
+            connection.execute("BEGIN IMMEDIATE")
+            self._batch_ops = 0
 
     @staticmethod
     def _create_schema(connection: sqlite3.Connection) -> None:
@@ -148,7 +203,7 @@ class LexicalIndex:
             )
             for chunk in chunks
         ]
-        with closing(self._connect_write()) as connection, connection:
+        def _apply(connection: sqlite3.Connection) -> None:
             connection.execute(
                 "DELETE FROM chunks WHERE path = ? AND COALESCE(source_kind, ?) = ?",
                 (path, VAULT_SOURCE_KIND, source_kind),
@@ -161,13 +216,19 @@ class LexicalIndex:
                 rows,
             )
 
+        self._run_write_op(_apply)
+
     def delete_path(self, path: str, *, source_kind: str | None = None) -> None:
         """Delete one path only within its source domain; legacy rows belong to notes."""
-        with closing(self._connect_write()) as connection, connection:
+        resolved_kind = source_kind or VAULT_SOURCE_KIND
+
+        def _apply(connection: sqlite3.Connection) -> None:
             connection.execute(
                 "DELETE FROM chunks WHERE path = ? AND COALESCE(source_kind, ?) = ?",
-                (path, VAULT_SOURCE_KIND, source_kind or VAULT_SOURCE_KIND),
+                (path, VAULT_SOURCE_KIND, resolved_kind),
             )
+
+        self._run_write_op(_apply)
 
     def search(
         self,
@@ -298,14 +359,18 @@ def chroma_ids(collection: Any) -> set[str]:
 def prepare_lexical_index(
     collection: Any,
     path: str | Path = DEFAULT_LEXICAL_PATH,
+    *,
+    source_ids: set[str] | None = None,
 ) -> LexicalIndex:
     """Return a synchronized index, rebuilding from Chroma when necessary."""
     index = LexicalIndex(path)
-    source_ids = chroma_ids(collection)
+    resolved_source_ids = chroma_ids(collection) if source_ids is None else source_ids
     ready = index.is_compatible()
     if ready:
         try:
-            ready = bool(index.count()) and index.ids() == source_ids
+            ready = index.count() == len(resolved_source_ids) and (
+                not resolved_source_ids or index.ids() == resolved_source_ids
+            )
         except (OSError, sqlite3.Error):
             ready = False
     if not ready:

@@ -154,3 +154,40 @@ def test_two_identical_executions_are_deterministic(
 
     assert first == second
     assert len(model.calls) == 2
+
+
+@pytest.mark.parametrize("bad_score", [float("nan"), float("inf"), float("-inf")])
+def test_rerank_degrades_on_non_finite_scores(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_score: float,
+) -> None:
+    hits = _hits(2)
+    monkeypatch.setattr(reranker, "_model", FakeCrossEncoder([0.5, bad_score]))
+
+    result, failure = reranker.rerank_fused_hits("query", hits)
+
+    assert result is hits
+    assert "non-finite score" in str(failure)
+
+
+def test_rerank_empty_candidates_preserves_load_failure_and_succeeds_when_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result_unwarmed, failure_unwarmed = reranker.rerank_fused_hits("query", [])
+    assert result_unwarmed == []
+    assert failure_unwarmed == "reranker is not warmed up"
+
+    monkeypatch.setattr(reranker, "_model", FakeCrossEncoder([]))
+    result_warmed, failure_warmed = reranker.rerank_fused_hits("query", [])
+    assert result_warmed == []
+    assert failure_warmed is None
+
+
+def test_reset_for_tests_clears_load_attempt_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(reranker, "_load_attempt_failed", True)
+
+    reranker._reset_for_tests()
+
+    assert reranker._load_attempt_failed is False

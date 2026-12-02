@@ -25,7 +25,7 @@ import os
 import sqlite3
 import sys
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Literal, TextIO
 
@@ -110,9 +110,12 @@ from sync_contract import (  # noqa: E402
     build_sync_report,
 )
 from sync_hash_aware import (  # noqa: E402
+    CollectionSyncSnapshot,
     ProgressCallback,
     empty_sync_stats,
+    load_collection_sync_snapshot,
     merge_sync_stats,
+    partition_snapshot_for_domain,
     sync_ingestion_documents_report,
     sync_section_report,
 )
@@ -387,11 +390,25 @@ def _sync_locked_report(
 
     client = get_client()
     collection = get_collection(client)
+    use_snapshot = (
+        len(section_names) > 1
+        or section_names == [ROOT_SECTION]
+        or should_sync_documents
+    )
+    snapshot: CollectionSyncSnapshot | None = (
+        load_collection_sync_snapshot(collection) if use_snapshot else None
+    )
     lexical_index = None
     try:
-        lexical_index = prepare_lexical_index(
-            collection,
-            Path(CHROMA_PATH).parent / "lexical.db",
+        lexical_path = Path(CHROMA_PATH).parent / "lexical.db"
+        lexical_index = (
+            prepare_lexical_index(
+                collection,
+                lexical_path,
+                source_ids=snapshot.all_ids,
+            )
+            if snapshot is not None
+            else prepare_lexical_index(collection, lexical_path)
         )
     except Exception as exc:  # noqa: BLE001 -- vector index remains authoritative.
         stats["errors"] += 1
@@ -410,6 +427,11 @@ def _sync_locked_report(
             label = "whole knowledge base" if sec_name == ROOT_SECTION else sec_name
             log.info("--- Section: %s ---", label)
 
+        preloaded = (
+            partition_snapshot_for_domain(snapshot, sec_name, source_kind=None)
+            if snapshot is not None
+            else None
+        )
         section_stats = sync_section_report(
             collection,
             kb_root,
@@ -419,6 +441,7 @@ def _sync_locked_report(
             lexical_index=lexical_index,
             errors=errors,
             progress=progress,
+            preloaded_existing=preloaded,
         )
         merge_sync_stats(stats, section_stats)
 
@@ -434,6 +457,15 @@ def _sync_locked_report(
             log.error("ingestion_config_error reason=%s", settings_state)
             errors.append(SyncError(code="invalid_configuration", phase="validate", path=None))
         else:
+            doc_preloaded = (
+                partition_snapshot_for_domain(
+                    snapshot,
+                    INGESTION_DOCUMENT_SECTION,
+                    source_kind=INGESTION_DOCUMENT_SOURCE_KIND,
+                )
+                if snapshot is not None
+                else None
+            )
             document_stats, indexed_generation_id = sync_ingestion_documents_report(
                 collection,
                 settings_state.data_root,
@@ -443,6 +475,7 @@ def _sync_locked_report(
                 lexical_index=lexical_index,
                 errors=errors,
                 progress=progress,
+                preloaded_existing=doc_preloaded,
             )
             merge_sync_stats(stats, document_stats)
 
@@ -668,24 +701,42 @@ def reciprocal_rank_fusion(
     return fused
 
 
-def _hydrate_lexical_metadata(collection: Any, hits: list[dict[str, Any]]) -> None:
+def _hydrate_lexical_metadata(
+    collection: Any,
+    hits: list[dict[str, Any]],
+    *,
+    known_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+) -> None:
     """Attach authoritative Chroma metadata to lexical-only candidates."""
-    get_method = getattr(collection, "get", None)
     if not hits:
         return
-    if not callable(get_method):
-        raise CortexSearchError("lexical candidates could not be verified against Chroma")
-    try:
-        result = get_method(ids=[str(hit["id"]) for hit in hits], include=["metadatas"])
-        metadata_by_id = {
-            str(chunk_id): metadata
+    known = known_metadata or {}
+    metadata_by_id: dict[str, dict[str, Any]] = {}
+    missing_ids: list[str] = []
+    for hit in hits:
+        chunk_id = str(hit["id"])
+        cached = known.get(chunk_id)
+        if isinstance(cached, Mapping):
+            metadata_by_id[chunk_id] = dict(cached)
+        elif chunk_id not in metadata_by_id:
+            missing_ids.append(chunk_id)
+
+    if missing_ids:
+        get_method = getattr(collection, "get", None)
+        if not callable(get_method):
+            raise CortexSearchError("lexical candidates could not be verified against Chroma")
+        try:
+            result = get_method(ids=missing_ids, include=["metadatas"])
             for chunk_id, metadata in zip(
                 result.get("ids") or [], result.get("metadatas") or [], strict=True
-            )
-            if isinstance(metadata, dict)
-        }
-    except Exception as exc:  # noqa: BLE001 -- reject unverifiable lexical candidates.
-        raise CortexSearchError("lexical candidates could not be verified against Chroma") from exc
+            ):
+                if isinstance(metadata, dict):
+                    metadata_by_id[str(chunk_id)] = metadata
+        except Exception as exc:  # noqa: BLE001 -- reject unverifiable lexical candidates.
+            raise CortexSearchError(
+                "lexical candidates could not be verified against Chroma"
+            ) from exc
+
     hits[:] = [hit for hit in hits if str(hit["id"]) in metadata_by_id]
     for hit in hits:
         metadata = metadata_by_id.get(str(hit["id"]))
@@ -699,6 +750,8 @@ def _vector_search(
     where: dict[str, Any] | None,
     candidate_count: int,
 ) -> list[dict[str, Any]]:
+    if candidate_count <= 0:
+        return []
     try:
         results = collection.query(
             query_texts=[query],
@@ -751,8 +804,10 @@ def search(
     )
     bounded_top_k = max(SEARCH_TOP_K_MIN, min(top_k, SEARCH_TOP_K_MAX))
     if retrieval_mode == "vector":
-        return SearchResults(_vector_search(collection, query, where, bounded_top_k),
-                             mode="vector-only")
+        return SearchResults(
+            _vector_search(collection, query, where, bounded_top_k),
+            mode="vector-only",
+        )
     lexical = LexicalIndex() if _lexical_provider is None else _lexical_provider()
     fallback_reason: str | None = None
     lexical_hits: list[dict[str, Any]] = []
@@ -768,7 +823,6 @@ def search(
                 **lexical_filters,
                 limit=SEARCH_HYBRID_CANDIDATES,
             )
-            _hydrate_lexical_metadata(collection, lexical_hits)
         except (OSError, sqlite3.Error, CortexSearchError) as exc:
             fallback_reason = f"lexical query failed: {exc}"
     if fallback_reason is not None:
@@ -786,6 +840,26 @@ def search(
         where,
         SEARCH_HYBRID_CANDIDATES,
     )
+    known_metadata = {
+        str(hit["id"]): hit["metadata"]
+        for hit in vector_hits
+        if isinstance(hit.get("metadata"), dict)
+    }
+    try:
+        _hydrate_lexical_metadata(
+            collection,
+            lexical_hits,
+            known_metadata=known_metadata,
+        )
+    except CortexSearchError as exc:
+        hydration_reason = f"lexical query failed: {exc}"
+        log.warning("search_mode_vector_only reason=%s", hydration_reason)
+        return SearchResults(
+            vector_hits[:bounded_top_k],
+            mode="vector-only",
+            fallback_reason=hydration_reason,
+        )
+
     fused = reciprocal_rank_fusion(vector_hits, lexical_hits)
     if retrieval_mode == "hybrid":
         return SearchResults(fused[:bounded_top_k], mode="hybrid")
