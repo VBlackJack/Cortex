@@ -124,7 +124,7 @@ Une recherche vide de résultats indique encore le mode et le motif de fallback
 | Sélection ingestion | Seuls les fichiers `.md` listés par le manifeste sous `documents/` dans la génération choisie par `current.json` sont candidats |
 | Snapshot | Markdown est décodé en UTF-8 strict ; PDF est lu et extrait depuis le même snapshot binaire immutable |
 | Chunking | H1-H3 pour Markdown, pages pour PDF, fenêtre de 512 caractères, overlap de 64 et fusion des petites queues sous 300 caractères |
-| Identité | `{path}::{content_hash}::{chunking_contract_version}::{ordinal}` avec chemin POSIX relatif, SHA-256 des octets exacts et version `v3` |
+| Identité | `{path}::{content_hash}::{chunking_contract_version}::{ordinal}` avec chemin POSIX relatif, SHA-256 des octets exacts et version `v4` |
 | Publication vectorielle | Upsert ChromaDB par lots de 100, puis relecture et vérification de tous les IDs et métadonnées attendus |
 | Suppression | Les anciens IDs ne sont supprimés qu'après publication vérifiée de la nouvelle version |
 | Index lexical | SQLite FTS5 est mis à jour après ChromaDB et reconstruit depuis ChromaDB s'il est absent, incompatible ou désynchronisé |

@@ -121,7 +121,7 @@ mode and any fallback reason.
 | Ingestion selection | Only manifest-listed `.md` files under `documents/` in the generation selected by `current.json` are candidates |
 | Snapshot | Markdown is decoded as strict UTF-8; a PDF is read and extracted from the same immutable binary snapshot |
 | Chunking | H1-H3 for Markdown, pages for PDF, 512-character window, overlap of 64, and merging of small tails below 300 characters |
-| Identity | `{path}::{content_hash}::{chunking_contract_version}::{ordinal}` with relative POSIX path, SHA-256 of exact bytes, and version `v3` |
+| Identity | `{path}::{content_hash}::{chunking_contract_version}::{ordinal}` with relative POSIX path, SHA-256 of exact bytes, and version `v4` |
 | Vector publication | ChromaDB upsert in batches of 100, followed by read-back and verification of all expected IDs and metadata |
 | Deletion | Old IDs are deleted only after verified publication of the new version |
 | Lexical index | SQLite FTS5 is updated after ChromaDB and rebuilt from ChromaDB if absent, incompatible, or out of sync |

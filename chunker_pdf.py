@@ -45,6 +45,26 @@ from config import (
     require_kb_path,
 )
 
+_PDF_LIGATURE_TABLE = str.maketrans(
+    {
+        "\ufb00": "ff",
+        "\ufb01": "fi",
+        "\ufb02": "fl",
+        "\ufb03": "ffi",
+        "\ufb04": "ffl",
+        "\ufb05": "st",
+        "\ufb06": "st",
+        "\u00ad": None,
+        "\x00": None,
+    }
+)
+
+
+def _normalize_pdf_page_text(raw: str) -> str:
+    """Expand presentation ligatures and strip NUL/soft-hyphen artifacts."""
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    return normalized.translate(_PDF_LIGATURE_TABLE).strip()
+
 
 def chunk_pdf_file(file_path: Path) -> ChunkResult:
     """Extract and chunk a PDF while hashing the exact bytes being parsed."""
@@ -63,9 +83,16 @@ def chunk_pdf_file(file_path: Path) -> ChunkResult:
         pages_text: list[tuple[int, str]] = []
         with pdfplumber.open(BytesIO(raw_bytes)) as pdf:
             for page_num, page in enumerate(pdf.pages, start=1):
-                text = page.extract_text()
-                if text and text.strip():
-                    pages_text.append((page_num, text.strip()))
+                try:
+                    raw_text = page.extract_text()
+                finally:
+                    flush = getattr(page, "flush_cache", None)
+                    if callable(flush):
+                        flush()
+                if raw_text:
+                    cleaned = _normalize_pdf_page_text(raw_text)
+                    if cleaned:
+                        pages_text.append((page_num, cleaned))
     except Exception as exc:  # noqa: BLE001 -- PDF backends expose no stable exception base.
         return ChunkResult(status="extraction_error", error=str(exc))
 
