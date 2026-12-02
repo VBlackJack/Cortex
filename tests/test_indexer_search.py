@@ -337,7 +337,7 @@ def test_search_renderer_escapes_characters_a_cp1252_console_lacks() -> None:
         {
             "metadata": {"title": "Note \U0001f9e0", "section": "s", "header": "h"},
             "distance": 0.5,
-            "text": "corps → emoji \U0001f600",
+            "text": "corps \u2192 emoji \U0001f600",
         }
     ]
 
@@ -347,3 +347,62 @@ def test_search_renderer_escapes_characters_a_cp1252_console_lacks() -> None:
     rendered = buffer.getvalue().decode("cp1252")
     assert "[1] Note \\U0001f9e0 (dist=0.500)" in rendered
     assert "corps \\u2192 emoji \\U0001f600..." in rendered
+
+
+def test_hybrid_search_skips_chroma_get_for_vector_known_lexical_hits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requested_ids: list[list[str]] = []
+
+    class TrackingCollection(Collection):
+        def query(self, *, n_results: int, **_kwargs: object) -> dict[str, Any]:
+            self.n_results.append(n_results)
+            return {
+                "ids": [["v0", "shared-id"]],
+                "documents": [["vector zero", "shared content"]],
+                "metadatas": [
+                    [
+                        {"path": "knowledge/v0.md", "section": "knowledge"},
+                        {"path": "knowledge/shared.md", "section": "knowledge"},
+                    ]
+                ],
+                "distances": [[0.1, 0.2]],
+            }
+
+        def get(self, *, ids: list[str], include: list[str]) -> dict[str, Any]:
+            del include
+            requested_ids.append(list(ids))
+            return {
+                "ids": ids,
+                "metadatas": [
+                    {"path": f"knowledge/{cid}.md", "section": "knowledge"} for cid in ids
+                ],
+            }
+
+    collection = TrackingCollection()
+    monkeypatch.setattr(indexer, "get_collection", lambda: collection)
+
+    # First search: all lexical hits already came back from _vector_search -> 0 get() calls.
+    monkeypatch.setattr(
+        indexer,
+        "LexicalIndex",
+        lambda: Lexical(hits=[{"id": "shared-id", "text": "shared content"}]),
+    )
+    hits_no_extra = indexer.search("shared", top_k=5, retrieval_mode="hybrid")
+    assert requested_ids == []
+    assert [hit["id"] for hit in hits_no_extra] == ["shared-id", "v0"]
+
+    # Second search: one known vector hit + one lexical-only -> get() fetches only missing IDs.
+    monkeypatch.setattr(
+        indexer,
+        "LexicalIndex",
+        lambda: Lexical(
+            hits=[
+                {"id": "shared-id", "text": "shared content"},
+                {"id": "lex-only", "text": "lexical exclusive"},
+            ]
+        ),
+    )
+    hits_partial = indexer.search("shared", top_k=5, retrieval_mode="hybrid")
+    assert requested_ids == [["lex-only"]]
+    assert any(hit["id"] == "lex-only" for hit in hits_partial)

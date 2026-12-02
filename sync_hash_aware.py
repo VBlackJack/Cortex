@@ -15,16 +15,20 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+import chunker as chunker_module
+import chunker_pdf as chunker_pdf_module
 from chroma_client import iter_collection_pages
 from chunker import chunk_markdown_file
 from chunker_pdf import chunk_pdf_file
-from chunker_utils import ChunkResult, is_excluded_path
+from chunker_utils import ChunkResult, is_excluded_path, sha256_bytes
 from config import (
     CHUNKING_CONTRACT_VERSION,
     FRESHNESS_CONTRACT_ID,
@@ -56,10 +60,19 @@ _GET_BATCH_SIZE = 500
 _PAGE_SIZE = 5_000
 
 Chunker = Callable[[Path], ChunkResult]
-CHUNKERS: dict[str, Chunker] = {
+_DEFAULT_CHUNKERS: dict[str, Chunker] = {
     ".md": chunk_markdown_file,
     ".pdf": chunk_pdf_file,
 }
+CHUNKERS: dict[str, Chunker] = dict(_DEFAULT_CHUNKERS)
+
+
+@dataclass(frozen=True)
+class CollectionSyncSnapshot:
+    """Single-pass Chroma snapshot reused across sections and lexical reconciliation."""
+
+    all_ids: set[str]
+    rows: list[tuple[str, dict[str, Any] | None]]
 
 
 def _file_content_hash(metadata: dict[str, Any]) -> Any:
@@ -237,6 +250,36 @@ def _section_owns(path: str, section: str) -> bool:
     return section == ROOT_SECTION or path.startswith(f"{section}/")
 
 
+def _is_vault_pdf_metadata(metadata: Mapping[str, Any]) -> bool:
+    """Return True for vault-native PDFs whose schema marks source_kind='doc'."""
+    return metadata.get("format") == "pdf" and metadata.get("source_system") in {
+        None,
+        "vault",
+    }
+
+
+def _belongs_to_sync_domain(
+    metadata: Mapping[str, Any], source_kind: str | None
+) -> bool:
+    indexed_kind = metadata.get("source_kind")
+    if source_kind is None:
+        return (
+            indexed_kind in {None, VAULT_SOURCE_KIND}
+            or _is_vault_pdf_metadata(metadata)
+        )
+    return indexed_kind == source_kind and not _is_vault_pdf_metadata(metadata)
+
+
+def _lexical_delete_source_kind(
+    source_kind: str | None, old_metadata: list[dict[str, Any]]
+) -> str | None:
+    if source_kind is not None:
+        return source_kind
+    if old_metadata and any(_is_vault_pdf_metadata(meta) for meta in old_metadata):
+        return INGESTION_DOCUMENT_SOURCE_KIND
+    return None
+
+
 def _existing_by_path(
     collection: Any,
     section: str,
@@ -256,13 +299,9 @@ def _existing_by_path(
             ids = page.get("ids", [])
             metadata = page.get("metadatas", []) or []
             for chunk_id, meta in zip(ids, metadata, strict=True):
-                indexed_kind = meta.get("source_kind") if meta else None
-                if source_kind is None:
-                    if indexed_kind not in {None, VAULT_SOURCE_KIND}:
-                        continue
-                elif indexed_kind != source_kind:
+                if not meta or not _belongs_to_sync_domain(meta, source_kind):
                     continue
-                if not meta or not isinstance(meta.get("path"), str):
+                if not isinstance(meta.get("path"), str):
                     continue
                 path = meta["path"].replace("\\", "/")
                 # Generated documents own a source domain, not a vault folder.
@@ -276,6 +315,111 @@ def _existing_by_path(
                 old_ids.append(chunk_id)
                 old_metadata.append(meta)
     return existing
+
+
+def load_collection_sync_snapshot(collection: Any) -> CollectionSyncSnapshot:
+    """Scan all IDs and metadata in Chroma once for multi-domain reconciliation."""
+    all_ids: set[str] = set()
+    rows: list[tuple[str, dict[str, Any] | None]] = []
+    for page in iter_collection_pages(
+        collection,
+        page_size=_PAGE_SIZE,
+        include=["metadatas"],
+    ):
+        ids = page.get("ids", [])
+        metadatas = page.get("metadatas") or [None] * len(ids)
+        for chunk_id, meta in zip(ids, metadatas, strict=True):
+            chunk_id_str = str(chunk_id)
+            all_ids.add(chunk_id_str)
+            rows.append((chunk_id_str, meta if isinstance(meta, dict) else None))
+    return CollectionSyncSnapshot(all_ids=all_ids, rows=rows)
+
+
+def partition_snapshot_for_domain(
+    snapshot: CollectionSyncSnapshot,
+    section: str,
+    *,
+    source_kind: str | None,
+) -> dict[str, tuple[list[str], list[dict[str, Any]]]]:
+    """Project one preloaded Chroma snapshot using the exact domain filters."""
+    existing: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
+    seen_ids: set[str] = set()
+    allowed_sections = None if section == ROOT_SECTION else {section, ROOT_SECTION}
+    for chunk_id, meta in snapshot.rows:
+        if not meta:
+            continue
+        if allowed_sections is not None and meta.get("section") not in allowed_sections:
+            continue
+        if not _belongs_to_sync_domain(meta, source_kind):
+            continue
+        if not isinstance(meta.get("path"), str):
+            continue
+        path = meta["path"].replace("\\", "/")
+        if source_kind is None and not _section_owns(path, section):
+            continue
+        if chunk_id in seen_ids:
+            continue
+        seen_ids.add(chunk_id)
+        old_ids, old_metadata = existing.setdefault(path, ([], []))
+        old_ids.append(chunk_id)
+        old_metadata.append(meta)
+    return existing
+
+
+def _can_skip_before_chunking(
+    path: Path,
+    rel_path: str,
+    section: str,
+    source_kind: str | None,
+    old_ids: list[str],
+    old_metadata: list[dict[str, Any]],
+) -> bool:
+    """Verify exact hash and contract completeness before running MD/PDF chunkers."""
+    suffix = path.suffix.lower()
+    if CHUNKERS.get(suffix) is not _DEFAULT_CHUNKERS.get(suffix):
+        return False
+    if not old_ids or len(old_ids) != len(old_metadata):
+        return False
+    size_limit = (
+        int(getattr(chunker_pdf_module, "MAX_PDF_SIZE_BYTES"))
+        if suffix == ".pdf"
+        else int(chunker_module.MAX_FILE_SIZE_BYTES)
+    )
+    try:
+        if path.stat().st_size > size_limit:
+            return False
+        raw_bytes = path.read_bytes()
+    except OSError:
+        return False
+    if len(raw_bytes) > size_limit:
+        return False
+    live_hash = sha256_bytes(raw_bytes)
+    expected_count = old_metadata[0].get("expected_chunk_count")
+    if (
+        not isinstance(expected_count, int)
+        or isinstance(expected_count, bool)
+        or expected_count <= 0
+        or len(old_ids) != expected_count
+    ):
+        return False
+    expected_ids = {
+        f"{rel_path}::{live_hash}::{CHUNKING_CONTRACT_VERSION}::{i}"
+        for i in range(expected_count)
+    }
+    if set(old_ids) != expected_ids:
+        return False
+    return all(
+        meta.get("file_content_hash") == live_hash
+        and meta.get("path") == rel_path
+        and meta.get("section") == section
+        and meta.get("contract_id") == FRESHNESS_CONTRACT_ID
+        and meta.get("content_hash_contract_version") == FRESHNESS_CONTRACT_VERSION
+        and meta.get("chunking_contract_version") == CHUNKING_CONTRACT_VERSION
+        and meta.get("schema_version") == METADATA_SCHEMA_VERSION
+        and meta.get("expected_chunk_count") == expected_count
+        and (source_kind is None or meta.get("source_kind") == source_kind)
+        for meta in old_metadata
+    )
 
 
 def _is_complete_current_version(
@@ -335,6 +479,7 @@ def sync_section_report(
     *,
     errors: list[SyncError],
     progress: ProgressCallback | None = None,
+    preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
 ) -> dict[str, int]:
     """Reconcile one section and append structured error samples."""
     with chroma_write_lock():
@@ -347,6 +492,7 @@ def sync_section_report(
             lexical_index=lexical_index,
             errors=errors,
             progress=progress,
+            preloaded_existing=preloaded_existing,
         )
 
 
@@ -380,6 +526,7 @@ def sync_ingestion_documents_report(
     lexical_index: LexicalIndex | None = None,
     errors: list[SyncError] | None = None,
     progress: ProgressCallback | None = None,
+    preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
 ) -> tuple[dict[str, int], str | None]:
     """Reconcile ingestion documents and return counters plus selected generation."""
     error_samples = [] if errors is None else errors
@@ -393,6 +540,7 @@ def sync_ingestion_documents_report(
             lexical_index=lexical_index,
             errors=error_samples,
             progress=progress,
+            preloaded_existing=preloaded_existing,
         )
 
 
@@ -406,6 +554,7 @@ def _sync_ingestion_documents_locked_report(
     lexical_index: LexicalIndex | None = None,
     errors: list[SyncError],
     progress: ProgressCallback | None = None,
+    preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
 ) -> tuple[dict[str, int], str | None]:
     """Resolve one immutable generation and append structured error samples."""
     stats = empty_sync_stats()
@@ -495,6 +644,7 @@ def _sync_ingestion_documents_locked_report(
             generation_id=generation_id,
             errors=errors,
             progress=progress,
+            preloaded_existing=preloaded_existing,
         ),
         generation_id,
     )
@@ -511,6 +661,7 @@ def _sync_section_locked(
     progress: ProgressCallback | None = None,
     *,
     section_roots: Mapping[str, str] | None = None,
+    preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
 ) -> dict[str, int]:
     """Reconcile live, excluded and removed paths for one section.
 
@@ -557,6 +708,7 @@ def _sync_section_locked(
         apply_exclusions=True,
         errors=errors,
         progress=progress,
+        preloaded_existing=preloaded_existing,
     )
 
 
@@ -584,172 +736,20 @@ def _rebase_chunks(
         )
 
 
-def _sync_files_locked(
+def _reconcile_absent_paths(
     collection: Any,
+    existing: dict[str, tuple[list[str], list[dict[str, Any]]]],
+    eligible_paths: set[str],
     *,
-    root: Path,
-    section: str,
-    files: list[Path],
     source_kind: str | None,
-    checkpoint: SyncCheckpoint | None,
-    verbose: bool,
     lexical_index: LexicalIndex | None,
-    rebase_chunks: bool,
-    apply_exclusions: bool,
-    generation_id: str | None = None,
-    errors: list[SyncError] | None = None,
-    progress: ProgressCallback | None = None,
-    logical_prefix: str | None = None,
-) -> dict[str, int]:
-    """Reconcile an explicit immutable file set for one ownership domain.
-
-    Logical paths are relative to ``root``, under ``logical_prefix`` when set
-    (a mounted section).
-    """
-    stats = empty_sync_stats()
-    existing = _existing_by_path(
-        collection,
-        section,
-        source_kind=source_kind,
-    )
-    eligible_paths: set[str] = set()
-
-    if verbose:
-        _LOG.info(
-            "section_scan section=%s files=%d indexed_paths=%d generation_id=%s",
-            section,
-            len(files),
-            len(existing),
-            generation_id,
-        )
-
-    total_files = len(files)
-    for index, path in enumerate(files, 1):
-        if progress is not None:
-            progress(index - 1, total_files)
-        relative = PurePosixPath(path.relative_to(root).as_posix())
-        if logical_prefix is not None:
-            relative = PurePosixPath(logical_prefix) / relative
-        rel_path = relative.as_posix()
-        if apply_exclusions and is_excluded_path(Path(relative)):
-            continue
-        eligible_paths.add(rel_path)
-        result = CHUNKERS[path.suffix.lower()](path)
-        if result.status == "ok":
-            try:
-                if rebase_chunks:
-                    _rebase_chunks(
-                        result.chunks,
-                        rel_path=rel_path,
-                        section=section,
-                    )
-                else:
-                    for chunk in result.chunks:
-                        metadata = chunk.get("metadata")
-                        if isinstance(metadata, dict):
-                            metadata["section"] = section
-            except ValueError as exc:
-                result = ChunkResult(status="extraction_error", error=str(exc))
-        old_ids, old_metadata = existing.get(rel_path, ([], []))
-
-        if result.status == "ok":
-            if _is_complete_current_version(result.chunks, old_ids, old_metadata):
-                stats["skipped_files"] += 1
-                continue
-            try:
-                added, deleted = sync_file(collection, result.chunks, old_ids)
-            except Exception:  # noqa: BLE001 -- preserve the old version on any backend failure.
-                stats["errors"] += 1
-                _LOG.exception("file_publish_error path=%s", rel_path)
-                _record_sync_error(
-                    errors,
-                    code="chroma_publication_failed",
-                    phase="publish_chroma",
-                    path=rel_path,
-                )
-                continue
-            stats["published_files"] += 1
-            stats["added_chunks"] += added
-            stats["deleted_chunks"] += deleted
-            if lexical_index is not None:
-                try:
-                    lexical_index.replace_file(result.chunks)
-                except Exception:  # noqa: BLE001 -- Chroma remains authoritative.
-                    stats["errors"] += 1
-                    _LOG.exception("lexical_publish_error path=%s", rel_path)
-                    _record_sync_error(
-                        errors,
-                        code="lexical_publication_failed",
-                        phase="publish_lexical",
-                        path=rel_path,
-                    )
-                    continue
-            if checkpoint:
-                checkpoint.mark_completed(rel_path)
-            continue
-
-        if result.status in {"empty", "too_large"}:
-            stats["empty_files"] += 1
-            _LOG.info(
-                "file_not_indexable path=%s reason=%s", rel_path, result.status
-            )
-            if old_ids:
-                try:
-                    stats["deleted_chunks"] += _delete_ids(collection, old_ids)
-                except Exception:  # noqa: BLE001 -- reconciliation errors are isolated per file.
-                    stats["errors"] += 1
-                    _LOG.exception(
-                        "file_remove_error path=%s reason=%s", rel_path, result.status
-                    )
-                    _record_sync_error(
-                        errors,
-                        code="chroma_publication_failed",
-                        phase="publish_chroma",
-                        path=rel_path,
-                    )
-                    continue
-                stats["removed_files"] += 1
-                _LOG.info(
-                    "file_removed path=%s removed_reason=%s", rel_path, result.status
-                )
-                if lexical_index is not None:
-                    try:
-                        lexical_index.delete_path(rel_path, source_kind=source_kind)
-                    except Exception:  # noqa: BLE001 -- Chroma remains authoritative.
-                        stats["errors"] += 1
-                        _LOG.exception("lexical_remove_error path=%s", rel_path)
-                        _record_sync_error(
-                            errors,
-                            code="lexical_publication_failed",
-                            phase="publish_lexical",
-                            path=rel_path,
-                        )
-                        continue
-            else:
-                stats["skipped_files"] += 1
-            if checkpoint:
-                checkpoint.mark_completed(f"removed:{result.status}:{rel_path}")
-            continue
-
-        stats["errors"] += 1
-        _LOG.error(
-            "file_chunk_error path=%s status=%s reason=%s",
-            rel_path,
-            result.status,
-            result.error or "unknown",
-        )
-        _record_sync_error(
-            errors,
-            code="extraction_failed",
-            phase="extract",
-            path=rel_path,
-        )
-
-    if progress is not None:
-        progress(total_files, total_files)
-
+    checkpoint: SyncCheckpoint | None,
+    stats: dict[str, int],
+    errors: list[SyncError] | None,
+) -> None:
+    """Remove previously indexed paths no longer present or now excluded."""
     for rel_path in sorted(set(existing) - eligible_paths):
-        old_ids, _ = existing[rel_path]
+        old_ids, old_metadata = existing[rel_path]
         try:
             stats["deleted_chunks"] += _delete_ids(collection, old_ids)
         except Exception:  # noqa: BLE001 -- reconciliation errors are isolated per file.
@@ -766,7 +766,10 @@ def _sync_files_locked(
         _LOG.info("file_removed path=%s removed_reason=absent_or_excluded", rel_path)
         if lexical_index is not None:
             try:
-                lexical_index.delete_path(rel_path, source_kind=source_kind)
+                lexical_index.delete_path(
+                    rel_path,
+                    source_kind=_lexical_delete_source_kind(source_kind, old_metadata),
+                )
             except Exception:  # noqa: BLE001 -- Chroma remains authoritative.
                 stats["errors"] += 1
                 _LOG.exception("lexical_reconcile_remove_error path=%s", rel_path)
@@ -780,4 +783,309 @@ def _sync_files_locked(
         if checkpoint:
             checkpoint.mark_completed(f"removed:absent_or_excluded:{rel_path}")
 
+
+def _run_lexical_batch(
+    lexical_index: LexicalIndex | None,
+    action: Callable[[], None],
+    *,
+    section: str,
+    stats: dict[str, int],
+    errors: list[SyncError] | None,
+) -> None:
+    """Run sync mutations in a lexical batch transaction when supported."""
+    batch_factory = getattr(lexical_index, "batch_write", None)
+    if not callable(batch_factory):
+        action()
+        return
+    import sys
+
+    batch_cm = batch_factory()
+    batch_cm.__enter__()
+    try:
+        action()
+    except BaseException:
+        exc_type, exc_val, exc_tb = sys.exc_info()
+        with contextlib.suppress(Exception):
+            batch_cm.__exit__(exc_type, exc_val, exc_tb)
+        raise
+    try:
+        batch_cm.__exit__(None, None, None)
+    except Exception:  # noqa: BLE001 -- Chroma remains authoritative.
+        stats["errors"] += 1
+        _LOG.exception("lexical_batch_commit_error section=%s", section)
+        _record_sync_error(
+            errors,
+            code="lexical_publication_failed",
+            phase="publish_lexical",
+            path=str(getattr(lexical_index, "path", "")) or None,
+        )
+
+
+def _publish_single_file(
+    collection: Any,
+    rel_path: str,
+    chunks: list[dict[str, Any]],
+    old_ids: list[str],
+    old_metadata: list[dict[str, Any]],
+    *,
+    lexical_index: LexicalIndex | None,
+    checkpoint: SyncCheckpoint | None,
+    stats: dict[str, int],
+    errors: list[SyncError] | None,
+) -> None:
+    if _is_complete_current_version(chunks, old_ids, old_metadata):
+        stats["skipped_files"] += 1
+        return
+    try:
+        added, deleted = sync_file(collection, chunks, old_ids)
+    except Exception:  # noqa: BLE001 -- preserve old version on backend failure.
+        stats["errors"] += 1
+        _LOG.exception("file_publish_error path=%s", rel_path)
+        _record_sync_error(
+            errors,
+            code="chroma_publication_failed",
+            phase="publish_chroma",
+            path=rel_path,
+        )
+        return
+    stats["published_files"] += 1
+    stats["added_chunks"] += added
+    stats["deleted_chunks"] += deleted
+    if lexical_index is not None:
+        try:
+            lexical_index.replace_file(chunks)
+        except Exception:  # noqa: BLE001 -- Chroma remains authoritative.
+            stats["errors"] += 1
+            _LOG.exception("lexical_publish_error path=%s", rel_path)
+            _record_sync_error(
+                errors,
+                code="lexical_publication_failed",
+                phase="publish_lexical",
+                path=rel_path,
+            )
+            return
+    if checkpoint:
+        checkpoint.mark_completed(rel_path)
+
+
+def _remove_non_indexable_file(
+    collection: Any,
+    rel_path: str,
+    reason: str,
+    old_ids: list[str],
+    old_metadata: list[dict[str, Any]],
+    *,
+    source_kind: str | None,
+    lexical_index: LexicalIndex | None,
+    checkpoint: SyncCheckpoint | None,
+    stats: dict[str, int],
+    errors: list[SyncError] | None,
+) -> None:
+    stats["empty_files"] += 1
+    _LOG.info("file_not_indexable path=%s reason=%s", rel_path, reason)
+    if old_ids:
+        try:
+            stats["deleted_chunks"] += _delete_ids(collection, old_ids)
+        except Exception:  # noqa: BLE001 -- reconciliation errors are isolated.
+            stats["errors"] += 1
+            _LOG.exception("file_remove_error path=%s reason=%s", rel_path, reason)
+            _record_sync_error(
+                errors,
+                code="chroma_publication_failed",
+                phase="publish_chroma",
+                path=rel_path,
+            )
+            return
+        stats["removed_files"] += 1
+        _LOG.info("file_removed path=%s removed_reason=%s", rel_path, reason)
+        if lexical_index is not None:
+            try:
+                lexical_index.delete_path(
+                    rel_path,
+                    source_kind=_lexical_delete_source_kind(source_kind, old_metadata),
+                )
+            except Exception:  # noqa: BLE001 -- Chroma remains authoritative.
+                stats["errors"] += 1
+                _LOG.exception("lexical_remove_error path=%s", rel_path)
+                _record_sync_error(
+                    errors,
+                    code="lexical_publication_failed",
+                    phase="publish_lexical",
+                    path=rel_path,
+                )
+                return
+    else:
+        stats["skipped_files"] += 1
+    if checkpoint:
+        checkpoint.mark_completed(f"removed:{reason}:{rel_path}")
+
+
+def _sync_single_file(
+    collection: Any,
+    path: Path,
+    rel_path: str,
+    *,
+    section: str,
+    source_kind: str | None,
+    old_ids: list[str],
+    old_metadata: list[dict[str, Any]],
+    rebase_chunks: bool,
+    lexical_index: LexicalIndex | None,
+    checkpoint: SyncCheckpoint | None,
+    stats: dict[str, int],
+    errors: list[SyncError] | None,
+) -> None:
+    if _can_skip_before_chunking(
+        path, rel_path, section, source_kind, old_ids, old_metadata
+    ):
+        stats["skipped_files"] += 1
+        return
+    result = CHUNKERS[path.suffix.lower()](path)
+    if result.status == "ok":
+        try:
+            if rebase_chunks:
+                _rebase_chunks(result.chunks, rel_path=rel_path, section=section)
+            else:
+                for chunk in result.chunks:
+                    metadata = chunk.get("metadata")
+                    if isinstance(metadata, dict):
+                        metadata["section"] = section
+        except ValueError as exc:
+            result = ChunkResult(status="extraction_error", error=str(exc))
+
+    if result.status == "ok":
+        _publish_single_file(
+            collection,
+            rel_path,
+            result.chunks,
+            old_ids,
+            old_metadata,
+            lexical_index=lexical_index,
+            checkpoint=checkpoint,
+            stats=stats,
+            errors=errors,
+        )
+        return
+    if result.status in {"empty", "too_large"}:
+        _remove_non_indexable_file(
+            collection,
+            rel_path,
+            result.status,
+            old_ids,
+            old_metadata,
+            source_kind=source_kind,
+            lexical_index=lexical_index,
+            checkpoint=checkpoint,
+            stats=stats,
+            errors=errors,
+        )
+        return
+    stats["errors"] += 1
+    _LOG.error(
+        "file_chunk_error path=%s status=%s reason=%s",
+        rel_path,
+        result.status,
+        result.error or "unknown",
+    )
+    _record_sync_error(
+        errors,
+        code="extraction_failed",
+        phase="extract",
+        path=rel_path,
+    )
+
+
+def _sync_files_locked(
+    collection: Any,
+    *,
+    root: Path,
+    section: str,
+    files: list[Path],
+    source_kind: str | None,
+    checkpoint: SyncCheckpoint | None,
+    verbose: bool,
+    lexical_index: LexicalIndex | None,
+    rebase_chunks: bool,
+    apply_exclusions: bool,
+    generation_id: str | None = None,
+    errors: list[SyncError] | None = None,
+    progress: ProgressCallback | None = None,
+    logical_prefix: str | None = None,
+    preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
+) -> dict[str, int]:
+    """Reconcile an explicit immutable file set for one ownership domain.
+
+    Logical paths are relative to ``root``, under ``logical_prefix`` when set
+    (a mounted section).
+    """
+    stats = empty_sync_stats()
+    existing = (
+        preloaded_existing
+        if preloaded_existing is not None
+        else _existing_by_path(
+            collection,
+            section,
+            source_kind=source_kind,
+        )
+    )
+    eligible_paths: set[str] = set()
+
+    if verbose:
+        _LOG.info(
+            "section_scan section=%s files=%d indexed_paths=%d generation_id=%s",
+            section,
+            len(files),
+            len(existing),
+            generation_id,
+        )
+
+    def _sync_all() -> None:
+        total_files = len(files)
+        for index, path in enumerate(files, 1):
+            if progress is not None:
+                progress(index - 1, total_files)
+            relative = PurePosixPath(path.relative_to(root).as_posix())
+            if logical_prefix is not None:
+                relative = PurePosixPath(logical_prefix) / relative
+            rel_path = relative.as_posix()
+            if apply_exclusions and is_excluded_path(Path(relative)):
+                continue
+            eligible_paths.add(rel_path)
+            old_ids, old_metadata = existing.get(rel_path, ([], []))
+            _sync_single_file(
+                collection,
+                path,
+                rel_path,
+                section=section,
+                source_kind=source_kind,
+                old_ids=old_ids,
+                old_metadata=old_metadata,
+                rebase_chunks=rebase_chunks,
+                lexical_index=lexical_index,
+                checkpoint=checkpoint,
+                stats=stats,
+                errors=errors,
+            )
+
+        if progress is not None:
+            progress(total_files, total_files)
+
+        _reconcile_absent_paths(
+            collection,
+            existing,
+            eligible_paths,
+            source_kind=source_kind,
+            lexical_index=lexical_index,
+            checkpoint=checkpoint,
+            stats=stats,
+            errors=errors,
+        )
+
+    _run_lexical_batch(
+        lexical_index,
+        _sync_all,
+        section=section,
+        stats=stats,
+        errors=errors,
+    )
     return stats

@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Iterable, Sequence
 from typing import Any, Protocol
 
@@ -79,6 +80,8 @@ def rerank_fused_hits(
     if _model is None:
         return hits, _load_failure
     candidates = hits[:SEARCH_RERANK_CANDIDATES]
+    if not candidates:
+        return [], None
     try:
         scores = [
             float(score)
@@ -92,6 +95,8 @@ def rerank_fused_hits(
             raise ValueError(
                 f"reranker returned {len(scores)} scores for {len(candidates)} hits"
             )
+        if not all(math.isfinite(score) for score in scores):
+            raise ValueError("reranker returned a non-finite score")
     except Exception as exc:  # noqa: BLE001 -- query must degrade, never fail hard.
         reason = f"reranker query failed: {type(exc).__name__}: {exc}"
         log.warning("reranker_query_failed reason=%s", reason)
@@ -108,6 +113,7 @@ def rerank_fused_hits(
 
 def _reset_for_tests() -> None:
     """Reset process state for isolated unit tests."""
-    global _load_failure, _model
+    global _load_attempt_failed, _load_failure, _model
     _model = None
     _load_failure = "reranker is not warmed up"
+    _load_attempt_failed = False

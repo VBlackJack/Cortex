@@ -51,7 +51,6 @@ _RECORDED_LONG_FUNCTIONS = frozenset(
         "packaging/license_bundle.py::_verify_manifest_against_surface",
         "packaging/license_bundle.py::generate_license_bundle",
         "packaging/license_bundle.py::verify_license_bundle",
-        "sync_hash_aware.py::_sync_files_locked",
     }
 )
 
