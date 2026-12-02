@@ -231,6 +231,15 @@ def test_purge_is_exposed_as_a_machine_command() -> None:
     assert parsed.namespace.json is True
 
 
+def test_profile_subcommands_are_exposed_as_machine_commands() -> None:
+    parsed = cli_surface.parse_invocation(["profile", "apply", "team.toml", "--dry-run", "--json"])
+    assert parsed.command == "profile"
+    assert parsed.namespace.operation == "apply"
+    assert parsed.namespace.file == "team.toml"
+    assert parsed.namespace.dry_run is True
+    assert parsed.namespace.json is True
+
+
 @pytest.mark.parametrize(
     ("module", "entry_point", "arguments"),
     [

@@ -21,7 +21,7 @@ import math
 import os
 import re
 import tempfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -316,6 +316,95 @@ def write_server_settings_cas(
     )
 
 
+def _check_section_roots_compatibility(
+    section_roots: Mapping[str, str],
+    index_whole_folder: bool,
+    included_sections: frozenset[str],
+) -> None:
+    if not section_roots:
+        return
+    if index_whole_folder:
+        mounted = ", ".join(sorted(section_roots))
+        raise UserConfigValidationError(
+            "Profile sets index_whole_folder = true, which conflicts with mounted "
+            f"[section_roots]: {mounted}."
+        )
+    missing = sorted(sec for sec in section_roots if sec not in included_sections)
+    if missing:
+        raise UserConfigValidationError(
+            "Profile omits mounted [section_roots] section(s) from included_sections: "
+            + ", ".join(missing)
+        )
+
+
+def write_profile_user_settings_cas(
+    path: Path,
+    *,
+    index_whole_folder: bool | None = None,
+    included_sections: Sequence[str] | frozenset[str] | None = None,
+    excluded_dirs: Sequence[str] | frozenset[str] | None = None,
+    exclude_files: Sequence[str] | frozenset[str] | None = None,
+    server_mode: str | None = None,
+    server_idle_timeout_seconds: int | None = None,
+    expected_hash: str,
+    environ: Mapping[str, str] | None = None,
+    timeout_seconds: float = DEFAULT_CONFIG_MUTATION_LOCK_TIMEOUT_SECONDS,
+) -> UserConfigMutationResult:
+    """Atomically apply non-secret ``[knowledge_base]`` and ``[server]`` profile fields."""
+    if server_mode is not None and server_mode not in SERVER_MODES:
+        raise ValueError(f"server mode must be one of: {', '.join(SERVER_MODES)}")
+    if server_idle_timeout_seconds is not None and (
+        type(server_idle_timeout_seconds) is not int or server_idle_timeout_seconds < 0
+    ):
+        raise ValueError("idle_timeout_seconds must be an integer of zero or more")
+
+    def transform(base: CortexUserConfig) -> CortexUserConfig:
+        if base.kb_path is None:
+            raise UserConfigInvalidBaseError(
+                "User configuration records no kb_path; run `cortex setup` "
+                "before applying a profile."
+            )
+        next_whole = (
+            base.index_whole_folder if index_whole_folder is None else index_whole_folder
+        )
+        next_sections = (
+            base.included_sections
+            if included_sections is None
+            else frozenset(included_sections)
+        )
+        _check_section_roots_compatibility(base.section_roots, next_whole, next_sections)
+        next_excluded_dirs = (
+            base.excluded_dirs if excluded_dirs is None else frozenset(excluded_dirs)
+        )
+        next_exclude_files = (
+            base.exclude_files if exclude_files is None else frozenset(exclude_files)
+        )
+        next_mode = base.server_mode if server_mode is None else server_mode
+        next_idle = (
+            base.server_idle_timeout_seconds
+            if server_idle_timeout_seconds is None
+            else server_idle_timeout_seconds
+        )
+        return replace(
+            base,
+            index_whole_folder=next_whole,
+            included_sections=next_sections,
+            excluded_dirs=next_excluded_dirs,
+            exclude_files=next_exclude_files,
+            server_mode=next_mode,
+            server_idle_timeout_seconds=next_idle,
+        )
+
+    return _mutate_user_config_cas(
+        path,
+        transform,
+        expected_hash=expected_hash,
+        environ=environ,
+        timeout_seconds=timeout_seconds,
+        rebuild_invalid=False,
+    )
+
+
 def _mutate_user_config_cas(
     path: Path,
     transform: Callable[[CortexUserConfig], CortexUserConfig],
@@ -414,6 +503,7 @@ __all__ = [
     "read_user_config_snapshot",
     "user_config_backup_path",
     "user_config_mutation_lock_path",
+    "write_profile_user_settings_cas",
     "write_section_root_cas",
     "write_user_config_cas",
     "write_server_settings_cas",
