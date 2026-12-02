@@ -191,3 +191,45 @@ def test_reset_for_tests_clears_load_attempt_failed(
     reranker._reset_for_tests()
 
     assert reranker._load_attempt_failed is False
+
+
+def test_rerank_formats_title_and_header_without_duplicating_heading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = FakeCrossEncoder([0.4, 0.9, 0.1])
+    monkeypatch.setattr(reranker, "_model", model)
+    hits: list[dict[str, object]] = [
+        {
+            "id": "h0",
+            "text": "# Encrypted Backup\n\nVerify SHA-256.",
+            "metadata": {
+                "title": "Encrypted Backup",
+                "header": "# Encrypted Backup",
+            },
+        },
+        {
+            "id": "h1",
+            "text": "Run pgbackrest verify command.",
+            "metadata": {
+                "title": "PostgreSQL Runbook",
+                "header": "## Backup Verification",
+            },
+        },
+        {
+            "id": "h2",
+            "text": "Plain text without metadata",
+        },
+    ]
+
+    reranked, failure = reranker.rerank_fused_hits("backup verify", hits)
+
+    assert failure is None
+    assert [h["id"] for h in reranked] == ["h1", "h0", "h2"]
+    # Input hit text must never be mutated in place.
+    assert hits[0]["text"] == "# Encrypted Backup\n\nVerify SHA-256."
+    assert hits[1]["text"] == "Run pgbackrest verify command."
+    assert model.calls[0][1] == [
+        "# Encrypted Backup\n\nVerify SHA-256.",
+        "PostgreSQL Runbook - Backup Verification\nRun pgbackrest verify command.",
+        "Plain text without metadata",
+    ]

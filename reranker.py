@@ -17,7 +17,8 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Iterable, Sequence
+import re
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Protocol
 
 from config import RERANKER_MODEL, SEARCH_RERANK_CANDIDATES
@@ -72,6 +73,43 @@ def warmup_reranker() -> str | None:
     return None
 
 
+_HEADING_PREFIX_RE = re.compile(r"^#+\s*")
+_RERANK_HEADER_MAX_CHARS = 160
+
+
+def _strip_heading_markers(value: str) -> str:
+    return _HEADING_PREFIX_RE.sub("", value.strip()).strip()
+
+
+def _format_rerank_document(hit: Mapping[str, Any]) -> str:
+    """Include concise title and header context for cross-encoder scoring."""
+    text = str(hit.get("text", ""))
+    metadata = hit.get("metadata")
+    if not isinstance(metadata, Mapping):
+        return text
+    clean_title = _strip_heading_markers(str(metadata.get("title") or ""))
+    clean_header = _strip_heading_markers(str(metadata.get("header") or ""))
+    if len(clean_header) > _RERANK_HEADER_MAX_CHARS:
+        clean_header = clean_header[:_RERANK_HEADER_MAX_CHARS].rstrip()
+    first_line = ""
+    stripped_text = text.lstrip()
+    if stripped_text:
+        first_line = _strip_heading_markers(stripped_text.splitlines()[0]).lower()
+    prefix_parts: list[str] = []
+    if clean_title and clean_title.lower() != first_line:
+        prefix_parts.append(clean_title)
+    if (
+        clean_header
+        and clean_header.lower() != clean_title.lower()
+        and clean_header.lower() != first_line
+    ):
+        prefix_parts.append(clean_header)
+    if not prefix_parts:
+        return text
+    prefix = " - ".join(prefix_parts)
+    return f"{prefix}\n{text}" if text else prefix
+
+
 def rerank_fused_hits(
     query: str,
     hits: list[dict[str, Any]],
@@ -83,11 +121,12 @@ def rerank_fused_hits(
     if not candidates:
         return [], None
     try:
+        documents = [_format_rerank_document(hit) for hit in candidates]
         scores = [
             float(score)
             for score in _model.rerank(
                 query,
-                [str(hit.get("text", "")) for hit in candidates],
+                documents,
                 batch_size=SEARCH_RERANK_CANDIDATES,
             )
         ]
