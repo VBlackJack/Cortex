@@ -23,7 +23,9 @@ import pytest
 from config import LEXICAL_INDEX_CONTRACT_VERSION
 from lexical_index import (
     LexicalIndex,
+    build_fts5_queries,
     chroma_ids,
+    extract_search_tokens,
     prepare_lexical_index,
     sanitize_fts5_query,
 )
@@ -221,3 +223,138 @@ def test_batch_write_batches_commits_supports_reentrancy_and_savepoint_rollback(
     with index.batch_write():
         index.delete_path("knowledge/b.md")
     assert index.ids() == {"a0", "c0"}
+
+
+def test_bilingual_stopwords_and_two_phase_and_or_prevent_noise(
+    tmp_path: Path,
+) -> None:
+    index = LexicalIndex(tmp_path / "lexical.db")
+    index.rebuild(
+        Collection(
+            [
+                _chunk(
+                    "unrelated-fr",
+                    "Une procedure standard pour configurer la sauvegarde et les journaux.",
+                    path="knowledge/unrelated.md",
+                ),
+                _chunk(
+                    "partial",
+                    "Monitoring Zabbix des disques.",
+                    path="knowledge/partial.md",
+                ),
+                _chunk(
+                    "exact",
+                    "Configuration du proxy Zabbix et rotation TLS.",
+                    path="knowledge/exact.md",
+                ),
+            ]
+        )
+    )
+
+    assert extract_search_tokens("Comment configurer le proxy Zabbix ?") == [
+        "configurer",
+        "proxy",
+        "Zabbix",
+    ]
+    strict_q, relaxed_q, folded = build_fts5_queries("Comment configurer le proxy Zabbix ?")
+    assert strict_q == '"configurer" AND "proxy" AND "Zabbix"'
+    assert relaxed_q == '"configurer" OR "proxy" OR "Zabbix"'
+    assert folded == frozenset({"configurer", "proxy", "zabbix"})
+
+    # All-stopword query retains fallback tokens instead of returning nothing.
+    assert extract_search_tokens("le de la") == ["le", "de", "la"]
+
+    hits = index.search("Comment configurer le proxy Zabbix ?", limit=5)
+    ids = [hit["id"] for hit in hits]
+    assert ids[0] == "exact"
+    assert "unrelated-fr" not in ids
+
+
+def test_title_and_header_bm25_weighting_outranks_body_mentions(
+    tmp_path: Path,
+) -> None:
+    index = LexicalIndex(tmp_path / "lexical.db")
+    index.rebuild(
+        Collection(
+            [
+                {
+                    "id": "body-only",
+                    "text": "See certificate details below in appendix.",
+                    "metadata": {
+                        "path": "knowledge/body.md",
+                        "section": "knowledge",
+                        "title": "General Operations",
+                        "header": "# Overview",
+                    },
+                },
+                {
+                    "id": "title-hit",
+                    "text": "Step-by-step operator verification checklist.",
+                    "metadata": {
+                        "path": "knowledge/title.md",
+                        "section": "knowledge",
+                        "title": "Certificate Renewal Checklist",
+                        "header": "## Renewal Verification",
+                    },
+                },
+            ]
+        )
+    )
+
+    hits = index.search("certificate renewal checklist", limit=5)
+    assert [hit["id"] for hit in hits] == ["title-hit"]
+    assert hits[0]["metadata"]["title"] == "Certificate Renewal Checklist"
+
+
+def test_underscore_tokens_and_elisions_match_consistently_in_phase2(
+    tmp_path: Path,
+) -> None:
+    index = LexicalIndex(tmp_path / "lexical.db")
+    index.rebuild(
+        Collection(
+            [
+                _chunk(
+                    "underscore-doc",
+                    "Configure foo_bar_service during approbation workflow.",
+                    path="knowledge/u.md",
+                ),
+                _chunk(
+                    "noise-doc",
+                    "Completely different topic about workflows.",
+                    path="knowledge/n.md",
+                ),
+            ]
+        )
+    )
+
+    # Extra unindexed word ("manquante") pushes search into Phase 2 OR coverage.
+    hits = index.search("d'approbation foo_bar_service manquante", limit=5)
+    assert [hit["id"] for hit in hits] == ["underscore-doc"]
+
+
+def test_chunk_paths_stays_synchronized_across_replace_delete_and_rollback(
+    tmp_path: Path,
+) -> None:
+    index = LexicalIndex(tmp_path / "lexical.db")
+    doc_chunk = _chunk("d0", "document token", path="sources/a.md", section="sources")
+    doc_chunk["metadata"]["source_kind"] = "doc"
+    note_chunk = _chunk("n0", "legacy note token", path="sources/a.md", section="sources")
+    index.rebuild(Collection([doc_chunk, note_chunk]))
+
+    replacement = _chunk("d1", "updated token", path="sources/a.md", section="sources")
+    replacement["metadata"]["source_kind"] = "doc"
+    index.replace_file([replacement])
+
+    with index.batch_write():
+        with pytest.raises(ValueError, match="no chunks"):
+            index.replace_file([])
+        index.delete_path("sources/a.md")  # legacy note domain only
+
+    with index._read() as conn:
+        path_rows = conn.execute(
+            "SELECT chunk_rowid, path, source_kind FROM chunk_paths"
+        ).fetchall()
+        chunk_count = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+    assert chunk_count == 1
+    assert len(path_rows) == 1
+    assert path_rows[0][1:] == ("sources/a.md", "doc")

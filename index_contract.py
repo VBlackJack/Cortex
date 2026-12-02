@@ -37,7 +37,7 @@ ATTESTED_EQUIVALENT_FASTEMBED_MIGRATIONS: Final[frozenset[tuple[str, str]]] = fr
 
 CHUNKING_CONTRACT_VERSION = "v3"
 METADATA_SCHEMA_VERSION = 2
-LEXICAL_INDEX_CONTRACT_VERSION = "v2"
+LEXICAL_INDEX_CONTRACT_VERSION = "v3"
 
 # The synthetic section that stands for the whole knowledge-base folder. It
 # lives here so the configuration commands can name it without loading the
