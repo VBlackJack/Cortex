@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "fastembed_version": "0.8.0",
+  "fastembed_version": "0.9.1",
   "huggingface_hub_version": "1.9.2",
   "models": [
     {

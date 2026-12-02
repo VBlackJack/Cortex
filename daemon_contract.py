@@ -130,10 +130,10 @@ RELAY_FAILURE_WINDOW_SECONDS: Final = 300.0
 """After this many lost connections within the window, the relay serves in-process."""
 
 DRAIN_TIMEOUT_SECONDS: Final = 30.0
-"""How long a draining daemon waits for in-flight read requests before closing sessions.
+"""How long a draining daemon waits for in-flight read requests before closing sessions."""
 
-A running sync is always waited for: a write is never cut off mid-flight.
-"""
+SYNC_DRAIN_TIMEOUT_SECONDS: Final = 300.0
+"""Upper bound on waiting for an active sync during daemon drain."""
 
 CONFIG_POLL_INTERVAL_SECONDS: Final = 2.0
 MONITOR_INTERVAL_SECONDS: Final = 0.5

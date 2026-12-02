@@ -28,7 +28,7 @@ from config import (
     LEGACY_INDEX_EMBEDDING_POOLING,
     LEGACY_INDEX_FASTEMBED_VERSION,
 )
-from index_contract import build_embedding_fingerprint
+from index_contract import build_embedding_fingerprint, is_attested_fastembed_migration
 from write_lock import chroma_write_lock
 
 _LOG = logging.getLogger("cortex.embedding_fingerprint")
@@ -58,8 +58,9 @@ class EmbeddingFingerprintMismatchError(RuntimeError):
         super().__init__(
             "Cortex embedding fingerprint mismatch. "
             f"{details}. Refusing search and writes because the vector spaces "
-            "are incompatible. Rebuild procedure: quit Claude Desktop, delete "
-            f"'{CHROMA_PATH}', then run sync.bat."
+            "are incompatible. Rebuild procedure: stop Cortex and any connected "
+            f"MCP clients, delete '{CHROMA_PATH}', then run 'cortex sync' "
+            "(or synchronize in Cortex Companion)."
         )
 
 
@@ -82,13 +83,29 @@ def _stored_fingerprint(collection: Any) -> dict[str, object]:
     return {key: metadata[key] for key in _FINGERPRINT_KEYS if key in metadata}
 
 
+def _is_attested_upgrade(
+    stored: dict[str, object],
+    expected: dict[str, str],
+) -> bool:
+    return (
+        stored.get("embedding_model") == expected["embedding_model"]
+        and stored.get("pooling") == expected["pooling"]
+        and is_attested_fastembed_migration(
+            stored.get("fastembed_version"),
+            expected["fastembed_version"],
+        )
+    )
+
+
 def _validate_fingerprint(collection: Any) -> bool:
-    """Validate a complete fingerprint; return False when entirely absent."""
+    """Validate a complete fingerprint; return False when absent or upgradeable."""
     expected = current_embedding_fingerprint()
     stored = _stored_fingerprint(collection)
     if not stored:
         return False
     if stored != expected:
+        if _is_attested_upgrade(stored, expected):
+            return False
         _LOG.error(
             "embedding_fingerprint_mismatch collection=%s stored=%s runtime=%s",
             COLLECTION_NAME,
@@ -101,16 +118,25 @@ def _validate_fingerprint(collection: Any) -> bool:
 
 def _stamp_legacy_collection(collection: Any) -> None:
     expected = current_embedding_fingerprint()
-    attested = legacy_index_fingerprint()
-    if expected != attested:
-        _LOG.error(
-            "embedding_fingerprint_migration_refused collection=%s "
-            "attested=%s runtime=%s",
-            COLLECTION_NAME,
-            attested,
-            expected,
-        )
-        raise EmbeddingFingerprintMismatchError(expected, dict(attested))
+    stored = _stored_fingerprint(collection)
+    if stored:
+        if not _is_attested_upgrade(stored, expected):
+            raise EmbeddingFingerprintMismatchError(expected, stored)
+        target = expected
+        attestation_date = "2026-12-02"
+    else:
+        attested = legacy_index_fingerprint()
+        if expected != attested and not _is_attested_upgrade(dict(attested), expected):
+            _LOG.error(
+                "embedding_fingerprint_migration_refused collection=%s "
+                "attested=%s runtime=%s",
+                COLLECTION_NAME,
+                attested,
+                expected,
+            )
+            raise EmbeddingFingerprintMismatchError(expected, dict(attested))
+        target = expected
+        attestation_date = "2026-07-12" if expected == attested else "2026-12-02"
     # Chroma forbids passing hnsw:space to modify(); the actual distance
     # configuration remains immutable in the collection schema.
     metadata = {
@@ -118,13 +144,14 @@ def _stamp_legacy_collection(collection: Any) -> None:
         for key, value in (collection.metadata or {}).items()
         if key not in _IMMUTABLE_COLLECTION_METADATA_KEYS
     }
-    metadata.update(attested)
+    metadata.update(target)
     collection.modify(metadata=metadata)
     _LOG.warning(
         "embedding_fingerprint_migrated collection=%s fingerprint=%s "
-        "attestation_date=2026-07-12",
+        "attestation_date=%s",
         COLLECTION_NAME,
-        attested,
+        target,
+        attestation_date,
     )
 
 

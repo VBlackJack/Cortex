@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Final, Literal
 
 COLLECTION_NAME = "cortex"
 EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
@@ -24,6 +24,16 @@ EMBEDDING_POOLING = "mean"
 LEGACY_INDEX_EMBEDDING_MODEL = EMBEDDING_MODEL
 LEGACY_INDEX_FASTEMBED_VERSION = "0.8.0"
 LEGACY_INDEX_EMBEDDING_POOLING = "mean"
+
+# FastEmbed version upgrades attested as producing bit-identical vectors and
+# reranker scores on the pinned ONNX model revisions (2026-12-02 probe:
+# max_abs_diff=0.0, cosine=1.0). Stored indexes from the source version can
+# upgrade their fingerprint metadata in place without rebuilding.
+ATTESTED_EQUIVALENT_FASTEMBED_MIGRATIONS: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        ("0.8.0", "0.9.1"),
+    }
+)
 
 CHUNKING_CONTRACT_VERSION = "v3"
 METADATA_SCHEMA_VERSION = 2
@@ -55,7 +65,16 @@ def build_embedding_fingerprint(fastembed_version: str) -> dict[str, str]:
     }
 
 
+def is_attested_fastembed_migration(stored_version: object, runtime_version: str) -> bool:
+    """Return True when upgrading stored -> runtime fastembed is attested equivalent."""
+    return (
+        isinstance(stored_version, str)
+        and (stored_version, runtime_version) in ATTESTED_EQUIVALENT_FASTEMBED_MIGRATIONS
+    )
+
+
 __all__ = [
+    "ATTESTED_EQUIVALENT_FASTEMBED_MIGRATIONS",
     "CHUNKING_CONTRACT_VERSION",
     "COLLECTION_NAME",
     "DEFAULT_RETRIEVAL_MODE",
@@ -71,4 +90,5 @@ __all__ = [
     "RetrievalMode",
     "SOURCE_KINDS",
     "build_embedding_fingerprint",
+    "is_attested_fastembed_migration",
 ]

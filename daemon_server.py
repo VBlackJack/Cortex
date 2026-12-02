@@ -71,6 +71,7 @@ from daemon_contract import (
     REJECT_MALFORMED,
     REJECT_PROTOCOL,
     REJECT_TOKEN,
+    SYNC_DRAIN_TIMEOUT_SECONDS,
     DaemonFrameError,
     RejectReason,
     config_fingerprint,
@@ -383,11 +384,16 @@ class DaemonRuntime:
 
     async def _drain(self, listener: Listener) -> None:
         await listener.aclose()
-        deadline = time.monotonic() + DRAIN_TIMEOUT_SECONDS
+        now = time.monotonic()
+        deadline = now + DRAIN_TIMEOUT_SECONDS
+        sync_deadline = now + SYNC_DRAIN_TIMEOUT_SECONDS
         while self.in_flight > 0 and (
-            time.monotonic() < deadline or self.sync_lock.locked()
+            time.monotonic() < deadline
+            or (self.sync_lock.locked() and time.monotonic() < sync_deadline)
         ):
             await asyncio.sleep(MONITOR_INTERVAL_SECONDS)
+        if self.in_flight > 0 and self.sync_lock.locked():
+            _LOG.warning("daemon_drain_sync_timeout timeout_s=%s", SYNC_DRAIN_TIMEOUT_SECONDS)
         for scope in list(self._session_scopes):
             scope.cancel()
         pending = list(listener.connections)

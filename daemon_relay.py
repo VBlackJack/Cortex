@@ -137,6 +137,12 @@ class InProcessBackend:
 
     async def start(self) -> None:
         def load() -> Any:
+            try:
+                import truststore
+
+                truststore.inject_into_ssl()
+            except Exception as exc:  # noqa: BLE001 -- bootstrap failure must not block fallback.
+                _LOG.warning("relay_in_process_truststore_failed error=%s", exc)
             from offline_models import activate_if_embedded
 
             activate_if_embedded()
@@ -446,6 +452,9 @@ class Relay:
             if client_closed:
                 return
             await self._fail_in_flight()
+            if self.in_process:
+                _LOG.error("relay_in_process_backend_closed")
+                return
             backend = await self._next_backend()
 
 

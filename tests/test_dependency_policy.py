@@ -14,12 +14,11 @@
 """Bind the audited pins to the advisories the CI scan suppresses.
 
 The four chromadb advisories were assessed against one exact chromadb release:
-they all need the ChromaDB HTTP server, which Cortex never starts. The eight
-Pillow advisories were assessed against one exact Pillow release: they all sit
-in image decoders that Cortex never reaches. Each assessment is only valid for
-the version it was made against, so bumping a pin must fail here and force the
-ignore list to be re-derived. The release workflow replays the CI scan, so both
-workflows must suppress the same advisories for the same lock file.
+they all need the ChromaDB HTTP server, which Cortex never starts. Each
+assessment is only valid for the version it was made against, so bumping a pin
+must fail here and force the ignore list to be re-derived. The release workflow
+replays the CI scan, so both workflows must suppress the same advisories for
+the same lock file.
 """
 
 from __future__ import annotations
@@ -27,10 +26,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from packaging.version import Version
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _WORKFLOWS = _REPO_ROOT / ".github" / "workflows"
 _AUDITED_CHROMADB_PIN = "chromadb==1.5.7"
-_AUDITED_PILLOW_PIN = "pillow==12.3.0"
+_MINIMUM_PILLOW_VERSION = Version("13.0.0")
 _LOCK_FILES = ("requirements.lock", "requirements-dev.lock", "requirements-model.lock")
 _CHROMADB_ADVISORIES = frozenset(
     {
@@ -40,19 +41,7 @@ _CHROMADB_ADVISORIES = frozenset(
         "CVE-2026-45833",
     }
 )
-_PILLOW_ADVISORIES = frozenset(
-    {
-        "CVE-2026-112395",
-        "CVE-2026-112397",
-        "CVE-2026-112400",
-        "CVE-2026-112404",
-        "CVE-2026-112895",
-        "CVE-2026-112896",
-        "CVE-2026-112897",
-        "CVE-2026-112899",
-    }
-)
-_ASSESSED_ADVISORIES = _CHROMADB_ADVISORIES | _PILLOW_ADVISORIES
+_ASSESSED_ADVISORIES = _CHROMADB_ADVISORIES
 _AUDIT_INVOCATION_RE = re.compile(
     r"pip_audit -r (?P<lock>\S+)(?P<ignores>(?:\s*\\\s*--ignore-vuln\s+\S+)*)"
 )
@@ -83,13 +72,14 @@ def test_chromadb_pin_matches_the_assessed_release() -> None:
     )
 
 
-def test_pillow_pin_matches_the_assessed_release_in_every_lock() -> None:
+def test_pillow_is_at_least_v13_in_every_lock() -> None:
     for lock in _LOCK_FILES:
         lines = (_REPO_ROOT / lock).read_text(encoding="utf-8").splitlines()
         pins = [line.split()[0] for line in lines if line.startswith("pillow==")]
-        assert pins == [_AUDITED_PILLOW_PIN], (
-            f"The Pillow pin in {lock} changed. Re-audit the suppressed Pillow "
-            f"advisories in ci.yml before updating {_AUDITED_PILLOW_PIN!r} here."
+        assert len(pins) == 1, f"Expected one Pillow pin in {lock}, found {pins!r}."
+        version = Version(pins[0].split("==", 1)[1])
+        assert version >= _MINIMUM_PILLOW_VERSION, (
+            f"Pillow in {lock} ({version}) must stay >= {_MINIMUM_PILLOW_VERSION}."
         )
 
 
@@ -125,7 +115,7 @@ def test_ci_audits_every_lock_with_its_assessed_ignores() -> None:
     expected = {
         "requirements.lock": _ASSESSED_ADVISORIES,
         "requirements-dev.lock": _ASSESSED_ADVISORIES,
-        "requirements-model.lock": _PILLOW_ADVISORIES,
+        "requirements-model.lock": frozenset(),
     }
     assert _ignores_by_lock(_workflow()) == expected
 

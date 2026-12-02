@@ -52,10 +52,18 @@ def test_config_reexports_the_complete_index_contract() -> None:
         "LEGACY_INDEX_EMBEDDING_MODEL",
         "LEGACY_INDEX_FASTEMBED_VERSION",
         "LEGACY_INDEX_EMBEDDING_POOLING",
+        "ATTESTED_EQUIVALENT_FASTEMBED_MIGRATIONS",
     )
     assert {name: getattr(config, name) for name in names} == {
         name: getattr(index_contract, name) for name in names
     }
+
+
+def test_attested_fastembed_migration_allows_verified_upgrade_only() -> None:
+    assert index_contract.is_attested_fastembed_migration("0.8.0", "0.9.1") is True
+    assert index_contract.is_attested_fastembed_migration("0.8.0", "0.9.0") is False
+    assert index_contract.is_attested_fastembed_migration("0.5.1", "0.9.1") is False
+    assert index_contract.is_attested_fastembed_migration(None, "0.9.1") is False
 
 
 def test_embedding_fingerprint_delegates_with_patchable_runtime_version(

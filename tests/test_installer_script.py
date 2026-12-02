@@ -132,9 +132,25 @@ def test_uninstaller_cleans_only_the_companion_owned_task_before_unregistering()
     assert uninstall.index("RunCompanionUninstallCleanup;") < uninstall.index(
         "unregister --yes --clients all"
     )
+    assert uninstall.index("StopCortexDaemon;") < uninstall.index(
+        "unregister --yes --clients all"
+    )
     assert uninstall.index("unregister --yes --clients all") < uninstall.index(
         "RemoveAppFromUserPath"
     )
+
+
+def test_installer_stops_daemon_on_upgrade_and_deletes_daemon_state_on_uninstall() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+
+    assert "procedure StopCortexDaemon;" in script
+    assert "'daemon stop'" in script
+    assert "[UninstallDelete]" in script
+    assert 'Type: filesandordirs; Name: "{localappdata}\\Cortex\\daemon"' in script
+    prepare = script[
+        script.index("function PrepareToInstall") : script.index("function NormalizePathEntry")
+    ]
+    assert prepare.count("StopCortexDaemon;") == 2
 
 
 def test_release_builds_and_attaches_windows_installer() -> None:

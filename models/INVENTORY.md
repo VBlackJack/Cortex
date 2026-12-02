@@ -1,7 +1,7 @@
 # Cortex embedded model inventory
 
 This attestation is generated once from the revisions pinned in `models.lock`.
-It contains only the runtime files proven with FastEmbed 0.8.0.
+It contains only the runtime files proven with FastEmbed 0.9.1.
 Release builds verify a fresh fetch against the committed `manifest.json`; they
 do not regenerate the attestation.
 

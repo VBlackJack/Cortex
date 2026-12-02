@@ -121,7 +121,7 @@ def _complete_snapshot(root: Path, lock_path: Path) -> None:
 def test_repository_model_lock_pins_exact_sources() -> None:
     lock = load_lock()
 
-    assert lock.fastembed_version == "0.8.0"
+    assert lock.fastembed_version == "0.9.1"
     assert lock.huggingface_hub_version == "1.9.2"
     assert [(pin.repository, pin.revision, pin.license_id) for pin in lock.models] == [
         (
