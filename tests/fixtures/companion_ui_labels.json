@@ -1028,6 +1028,16 @@
       "en": "Open Local database to synchronize"
     },
     {
+      "key": "SearchModeAuto",
+      "fr": "Auto (par défaut)",
+      "en": "Auto (Default)"
+    },
+    {
+      "key": "SearchModeRerank",
+      "fr": "Hybride + Rerank",
+      "en": "Hybrid + Rerank"
+    },
+    {
       "key": "SearchNotes",
       "fr": "Documents locaux",
       "en": "Local documents"
@@ -1056,6 +1066,11 @@
       "key": "SearchResults",
       "fr": "Résultats de recherche",
       "en": "Search results"
+    },
+    {
+      "key": "SearchRetrievalMode",
+      "fr": "Mode de recherche",
+      "en": "Retrieval mode"
     },
     {
       "key": "SearchSection",
