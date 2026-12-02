@@ -380,3 +380,26 @@ def test_installer_setup_command_never_calls_indexer(
     monkeypatch.setattr(setup_wizard, "run_setup", run)
     assert setup_wizard.main(arguments) == 0
     assert calls == (["reset", "register"] if reset else ["register"])
+
+
+def test_installer_supports_validated_profile_switch_and_apply_step() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+
+    assert "CommandLineValue('PROFILE')" in script
+    assert "ProfilePath := ExpandFileName(ProfilePath);" in script
+    assert "Pos('\"', ProfilePath) > 0" in script
+    assert "FileExists(ProfilePath)" in script
+    assert "procedure RunProfileApply;" in script
+    assert "'profile apply \"' + ProfilePath + '\"'" in script
+    prepare = script[
+        script.index("function PrepareToInstall") : script.index("function NormalizePathEntry")
+    ]
+    assert prepare.index("CommandLineValue('PROFILE')") < prepare.index(
+        "if KeepExistingConfiguration then"
+    )
+    cur_step = script[
+        script.index("procedure CurStepChanged") : script.index("procedure CurPageChanged")
+    ]
+    assert "RunCortexSetup;" in cur_step
+    assert "RunProfileApply;" in cur_step
+    assert cur_step.index("RunCortexSetup;") < cur_step.index("RunProfileApply;")

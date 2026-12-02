@@ -109,6 +109,9 @@ english.DirectoryFailed=Cortex could not create the selected knowledge base fold
 english.ResetFailed=Cortex could not reset its configuration and generated index. Close every AI application using Cortex, then run the installer again.
 english.UnregisterFailed=Cortex could not remove every MCP client entry. The uninstall will continue; review the client configurations manually.
 english.CompanionCleanupFailed=Cortex Companion could not safely remove its owned ingestion task. The uninstall will continue; review Task Scheduler manually.
+english.ProfileInvalid=The /PROFILE path must not contain double quotes.
+english.ProfileNotFound=The profile file passed to /PROFILE was not found:
+english.ProfileApplyFailed=Applying the team profile passed to /PROFILE failed
 french.ReinstallCaption=Configuration Cortex existante
 french.ReinstallDescription=Choisissez ce que cette installation doit faire de votre configuration actuelle.
 french.ReinstallSubCaption=Garder conserve la configuration et l'index. Réinitialiser efface les données Cortex générées, puis applique le dossier et le mode choisis aux pages suivantes.
@@ -138,6 +141,9 @@ french.DirectoryFailed=Cortex n'a pas pu créer le dossier de base de connaissan
 french.ResetFailed=Cortex n'a pas pu réinitialiser sa configuration et son index généré. Fermez toutes les applications IA utilisant Cortex, puis relancez l'installeur.
 french.UnregisterFailed=Cortex n'a pas pu retirer toutes les entrées des clients MCP. La désinstallation continue ; vérifiez manuellement les configurations clientes.
 french.CompanionCleanupFailed=Cortex Companion n'a pas pu retirer de façon sûre sa tâche d'ingestion détenue. La désinstallation continue ; vérifiez manuellement le Planificateur de tâches.
+french.ProfileInvalid=Le chemin /PROFILE ne doit pas contenir de guillemets doubles.
+french.ProfileNotFound=Le fichier de profil passé à /PROFILE est introuvable :
+french.ProfileApplyFailed=L'application du profil d'équipe passé à /PROFILE a échoué
 
 [InstallDelete]
 ; Drop the runtime of a previous directory build so no stale module survives an upgrade.
@@ -170,6 +176,7 @@ var
   IndexModePage: TInputOptionWizardPage;
   SectionsPage: TInputQueryWizardPage;
   KnowledgeBasePath: String;
+  ProfilePath: String;
   ExistingConfigDetected: Boolean;
   SetupFailed: Boolean;
 
@@ -357,6 +364,21 @@ begin
   begin
     Result := CustomMessage('IndexSwitchUnsupported');
     Exit;
+  end;
+  ProfilePath := CommandLineValue('PROFILE');
+  if ProfilePath <> '' then
+  begin
+    if Pos('"', ProfilePath) > 0 then
+    begin
+      Result := CustomMessage('ProfileInvalid');
+      Exit;
+    end;
+    ProfilePath := ExpandFileName(ProfilePath);
+    if not FileExists(ProfilePath) then
+    begin
+      Result := CustomMessage('ProfileNotFound') + #13#10 + ProfilePath;
+      Exit;
+    end;
   end;
   if KeepExistingConfiguration then
   begin
@@ -584,10 +606,38 @@ begin
   end;
 end;
 
+procedure RunProfileApply;
+var
+  Parameters: String;
+  ResultCode: Integer;
+begin
+  if ProfilePath = '' then
+    Exit;
+
+  Parameters := 'profile apply "' + ProfilePath + '"';
+  if not Exec(
+    ExpandConstant('{app}\cortex.exe'),
+    Parameters,
+    ExpandConstant('{app}'),
+    SW_HIDE,
+    ewWaitUntilTerminated,
+    ResultCode
+  ) then
+    MarkSetupFailure('Could not start cortex.exe to apply profile.')
+  else if ResultCode <> 0 then
+    MarkSetupFailure(
+      CustomMessage('ProfileApplyFailed') + ' (' + IntToStr(ResultCode) + ').'
+    );
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
     RunCortexSetup;
+    if not SetupFailed then
+      RunProfileApply;
+  end;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
