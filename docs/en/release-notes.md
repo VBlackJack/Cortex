@@ -10,8 +10,10 @@ This page summarizes user-visible changes. See the
 Interface controls are named as the current version shows them, including in entries
 about earlier versions, so a control quoted here can be found on screen today.
 
-<!-- release:2026-1202-00 -->
-## 2026.1202.00 - 2026-12-02
+<!-- release:2026-1202-01 -->
+## 2026.1202.01 - 2026-12-02
+
+The 2026.1202.00 build stopped in the Windows release workflow before anything was published, when `.NET SDK 10.0.404` rejected generating the Confluence converter solution file with `dotnet sln add`. The published version is 2026.1202.01, with the same content plus that workflow fix.
 
 - Excerpts returned by `cortex_search` are now explicitly framed with prompt-injection boundary delimiters so AI clients can distinguish retrieved knowledge-base text from tool instructions, accompanied by an enterprise security brief.
 - `cortex purge` cleanly removes local index files, configuration, runtime state, and stored Windows credentials with verifiable reporting.
@@ -23,13 +25,13 @@ about earlier versions, so a control quoted here can be found on screen today.
 - Lexical search moves to `v3` (`title` and `header` BM25 weights, bilingual English/French stopwords with accent folding, two-phase query matching, and heading deduplication before reranking), improving bilingual hybrid retrieval quality.
 - Markdown chunking moves to `v4` with lossless CommonMark code-fence-aware splitting, alongside PDF ligature normalization and per-page cache cleanup. The next `cortex sync` automatically upgrades your local lexical database to `v3` and re-chunks documents to `v4`.
 
-Paired Companion 2026.1202.00:
+Paired Companion 2026.1202.01:
 
 - Search requests route through the shared Cortex daemon named pipe (`CortexDaemonClient`) when available, falling back automatically to the CLI process runner.
 - Search adds a `Retrieval mode` selector (`Auto (Default)`, `Vector`, `Hybrid`, `Hybrid + Rerank`) and displays a localized latency summary after each search.
 - Catalog progress lines stream into the source selection dialog with localized 5-minute timeout guidance.
 
-Upgrade Cortex and Companion together with the combined installer: Companion 2026.1202.00 requires Cortex 2026.1202.00 or newer.
+Upgrade Cortex and Companion together with the combined installer: Companion 2026.1202.01 requires Cortex 2026.1202.01 or newer.
 
 <!-- release:2026-1021-03 -->
 ## 2026.1021.03 - 2026-10-21
