@@ -21,6 +21,7 @@ from untrusted_content import (
     escape_tag_breakouts,
     escape_xml_attribute,
     frame_untrusted_excerpt,
+    is_safe_markdown_uri,
     sanitize_inline_metadata,
     sanitize_markdown_link,
     strip_stealth_controls,
@@ -28,7 +29,10 @@ from untrusted_content import (
 
 
 def test_strip_stealth_controls_removes_c0_bidi_and_unicode_tags() -> None:
-    payload = "abc\x00\x07\x7f\u202eignored\u2066\U000e0041\nline2\tcol2"
+    payload = (
+        "abc\x00\x07\x7f\u200b\u200c\u200d\u2060\ufeff"
+        "\u202eignored\u2066\U000e0041\nline2\tcol2"
+    )
 
     preserved = strip_stealth_controls(payload, preserve_newlines=True)
     collapsed = strip_stealth_controls(payload, preserve_newlines=False)
@@ -95,3 +99,13 @@ def test_frame_untrusted_excerpt_wraps_payload_with_warning_and_escaped_breakout
     assert lines[-1] == f"</{EXCERPT_TAG_NAME}>"
     # Only the outer opening and closing boundary tags exist.
     assert framed.count(f"</{EXCERPT_TAG_NAME}>") == 1
+
+
+def test_is_safe_markdown_uri_allows_only_http_https_without_userinfo() -> None:
+    assert is_safe_markdown_uri("https://wiki.test/pages/viewpage.action?pageId=1") is True
+    assert is_safe_markdown_uri("http://localhost:8080/docs") is True
+    assert is_safe_markdown_uri("javascript:alert(1)") is False
+    assert is_safe_markdown_uri("file:///C:/secret.txt") is False
+    assert is_safe_markdown_uri("https://user:pass@wiki.test/x") is False
+    assert is_safe_markdown_uri("https://@wiki.test/x") is False
+    assert is_safe_markdown_uri("") is False

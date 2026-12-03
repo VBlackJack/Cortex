@@ -39,7 +39,7 @@ from confluence_writer.constants import (
     EXIT_LOCKED,
     EXIT_OK,
 )
-from daemon_client import DaemonPaths, open_daemon, wait_for_daemon_exit
+from daemon_client import DaemonPaths, DaemonRejectedError, open_daemon, wait_for_daemon_exit
 from daemon_contract import FRAME_KIND_STOP, STOP_WAIT_TIMEOUT_SECONDS, DaemonFrameError
 from daemon_transport import EndpointForeignError, EndpointUnavailableError
 from ingestion.credentials import (
@@ -381,6 +381,7 @@ def _build_purge_plan(
             write_lock,
             effective_ingestion / "doc" / "sync.lock",
             data_home / "metrics" / "usage.jsonl.lock",
+            DaemonPaths.from_environ(environ).lock,
             cfg_file.with_name(cfg_file.name + ".mutation.lock"),
             confluence_file.with_name(confluence_file.name + ".mutation.lock"),
         ]
@@ -497,7 +498,7 @@ def _default_stop_daemon(environ: Mapping[str, str]) -> str:
             connection, _reply = await open_daemon(FRAME_KIND_STOP, environ)
         except EndpointUnavailableError:
             return "not_running"
-        except (EndpointForeignError, DaemonFrameError, OSError):
+        except (EndpointForeignError, DaemonRejectedError, DaemonFrameError, OSError):
             return "unavailable"
         await connection.close()
         return "stopping"

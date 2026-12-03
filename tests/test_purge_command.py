@@ -364,3 +364,38 @@ def test_purge_removes_metrics_and_blocks_on_held_metrics_lock(
     assert report is not None
     assert report.verified_clean is True
     assert not usage_file.exists()
+
+
+def test_default_stop_daemon_handles_daemon_rejected_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from daemon_client import DaemonRejectedError
+
+    async def _reject(_kind: object, _env: object) -> tuple[object, object]:
+        raise DaemonRejectedError("bad_token", {"status": "rejected", "reason": "bad_token"})
+
+    monkeypatch.setattr(purge_command, "open_daemon", _reject)
+    env, _paths = _seed_environment(tmp_path)
+
+    assert purge_command._default_stop_daemon(env) == "unavailable"
+
+
+def test_purge_blocks_on_held_daemon_lock_when_daemon_stop_unavailable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env, paths = _seed_environment(tmp_path)
+    daemon_dir = paths["data_home"] / "daemon"
+    daemon_dir.mkdir(parents=True, exist_ok=True)
+    daemon_lock = daemon_dir / "daemon.lock"
+
+    held = filelock.FileLock(str(daemon_lock), timeout=0)
+    with held.acquire(timeout=0):
+        exit_locked, report = purge_command.run_purge(
+            ["--yes", "--json"],
+            environ=env,
+            stop_daemon_fn=lambda _env: "unavailable",
+            credential_deleter=_RecordingDeleter(),
+        )
+    assert exit_locked == EXIT_LOCKED
+    assert report is None
+    assert "daemon.lock" in capsys.readouterr().err

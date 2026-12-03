@@ -61,6 +61,7 @@ from untrusted_content import (
     CONTENT_TRUST_UNTRUSTED,
     UNTRUSTED_CONTENT_NOTICE,
     frame_untrusted_excerpt,
+    is_safe_markdown_uri,
     sanitize_inline_metadata,
     sanitize_markdown_link,
 )
@@ -177,7 +178,7 @@ def _render_hit(rank: int, hit: dict[str, Any]) -> tuple[list[str], dict[str, An
     lines.append(f"**Occurred:** {contract.get('occurred_at') or 'unknown'}")
     lines.append(f"**Updated:** {contract.get('updated_at') or 'unknown'}")
     if citation:
-        if contract.get("canonical_uri"):
+        if contract.get("canonical_uri") and is_safe_markdown_uri(str(citation)):
             link_label, link_uri = sanitize_markdown_link(safe_title, str(citation))
             lines.append(f"**Citation:** [{link_label}]({link_uri})")
         else:
@@ -190,12 +191,19 @@ def _render_hit(rank: int, hit: dict[str, Any]) -> tuple[list[str], dict[str, An
         header=safe_header or None,
     )
     lines.extend([f"**Freshness:** {freshness}", "", framed, ""])
+    safe_metadata = {
+        key: sanitize_inline_metadata(value) if isinstance(value, str) else value
+        for key, value in contract.items()
+    }
+    safe_citation = (
+        sanitize_inline_metadata(str(citation)) if citation is not None else None
+    )
     structured = {
         "id": hit.get("id"),
         "text": framed,
         "content_trust": CONTENT_TRUST_UNTRUSTED,
-        "metadata": contract,
-        "citation": citation,
+        "metadata": safe_metadata,
+        "citation": safe_citation,
         "relevance": relevance,
         "freshness": freshness,
     }
