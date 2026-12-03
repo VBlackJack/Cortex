@@ -35,6 +35,7 @@ class RemotePage:
     author: str | None
     occurred_at: datetime | None
     canonical_uri: str
+    parent_id: str | None = None
 
     @property
     def updated_at(self) -> datetime | None:

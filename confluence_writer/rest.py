@@ -480,48 +480,11 @@ class ConfluenceRestClient:
         )
         return count
 
-    def enumerate_pages(self, space_key: str) -> tuple[RemotePage, ...]:
-        """Follow every `_links.next` page at the fixed measured cadence."""
-        uri: str | None = self._api_uri(
-            "rest/api/content"
-            f"?spaceKey={quote(space_key, safe='')}"
-            "&type=page&status=current"
-            "&expand=version,history.lastUpdated,history.createdBy"
-            f"&limit={PAGE_LIMIT}"
-        )
-        visited: set[str] = set()
-        pages: list[RemotePage] = []
-        while uri is not None:
-            if uri in visited:
-                raise ConfluenceRestError("Confluence pagination returned a cycle.")
-            visited.add(uri)
-            payload = self._transport.get_json(uri, self._headers)
-            for raw in _list(payload.get("results"), "results"):
-                pages.append(self._parse_page(_object(raw, "results[]"), space_key))
-            links = _object(payload.get("_links", {}), "_links")
-            next_link = _optional_string(links.get("next"))
-            uri = None if next_link is None else self._resolve(next_link, current=uri)
-        _LOG.info(
-            "confluence_space_enumerated space_key=%s pages=%d requests=%d",
-            space_key,
-            len(pages),
-            len(visited),
-        )
-        return tuple(pages)
-
-    def enumerate_subtree(self, root_id: str, expected_space: str) -> tuple[RemotePage, ...]:
-        """Enumerate every current descendant page of one root at the fixed cadence.
-
-        Kazan answers `content/{id}/descendant/page` with HTTP 500 on the measured
-        deployment, so the subtree is read through the CQL ancestor search instead.
-        """
-        cql = f"ancestor={self._cql_page_id(root_id)} and type=page"
-        uri: str | None = self._api_uri(
-            "rest/api/content/search"
-            f"?cql={quote(cql, safe='')}"
-            "&expand=space,version,history.lastUpdated,history.createdBy"
-            f"&limit={PAGE_LIMIT}"
-        )
+    def _collect_paginated_pages(
+        self, initial_uri: str, expected_space: str | None
+    ) -> tuple[tuple[RemotePage, ...], int]:
+        """Follow every `_links.next` cursor once and return ``(pages, request_count)``."""
+        uri: str | None = initial_uri
         visited: set[str] = set()
         pages: list[RemotePage] = []
         while uri is not None:
@@ -534,14 +497,58 @@ class ConfluenceRestClient:
             links = _object(payload.get("_links", {}), "_links")
             next_link = _optional_string(links.get("next"))
             uri = None if next_link is None else self._resolve(next_link, current=uri)
+        return tuple(pages), len(visited)
+
+    def enumerate_pages(self, space_key: str) -> tuple[RemotePage, ...]:
+        """Follow every `_links.next` page at the fixed measured cadence."""
+        uri = self._api_uri(
+            "rest/api/content"
+            f"?spaceKey={quote(space_key, safe='')}"
+            "&type=page&status=current"
+            "&expand=version,history.lastUpdated,history.createdBy,ancestors"
+            f"&limit={PAGE_LIMIT}"
+        )
+        pages, requests = self._collect_paginated_pages(uri, space_key)
+        _LOG.info(
+            "confluence_space_enumerated space_key=%s pages=%d requests=%d",
+            space_key,
+            len(pages),
+            requests,
+        )
+        return pages
+
+    def enumerate_subtree(self, root_id: str, expected_space: str) -> tuple[RemotePage, ...]:
+        """Enumerate every current descendant page of one root at the fixed cadence.
+
+        Kazan answers `content/{id}/descendant/page` with HTTP 500 on the measured
+        deployment, so the subtree is read through the CQL ancestor search instead.
+        """
+        cql = f"ancestor={self._cql_page_id(root_id)} and type=page"
+        uri = self._api_uri(
+            "rest/api/content/search"
+            f"?cql={quote(cql, safe='')}"
+            "&expand=space,version,history.lastUpdated,history.createdBy,ancestors"
+            f"&limit={PAGE_LIMIT}"
+        )
+        pages, requests = self._collect_paginated_pages(uri, expected_space)
         _LOG.info(
             "confluence_subtree_enumerated root_id=%s space_key=%s pages=%d requests=%d",
             root_id,
             expected_space,
             len(pages),
-            len(visited),
+            requests,
         )
-        return tuple(pages)
+        return pages
+
+    def child_pages(self, page_id: str, expected_space: str) -> tuple[RemotePage, ...]:
+        """Return direct child pages of one page."""
+        uri = self._api_uri(
+            f"rest/api/content/{quote(page_id, safe='')}/child/page"
+            "?expand=space,version,history.lastUpdated,history.createdBy,ancestors"
+            f"&limit={PAGE_LIMIT}"
+        )
+        pages, _ = self._collect_paginated_pages(uri, expected_space)
+        return pages
 
     def get_page_by_id(self, page_id: str) -> RemotePage:
         """Fetch one page by numeric ID and retain its declared space."""
@@ -635,6 +642,12 @@ class ConfluenceRestClient:
         canonical = self._api_uri(f"pages/{quote(page_id, safe='')}")
         if webui is not None:
             canonical = self._resolve(webui)
+        ancestors = value.get("ancestors")
+        parent_id: str | None = None
+        if isinstance(ancestors, list) and ancestors:
+            last_ancestor = ancestors[-1]
+            if isinstance(last_ancestor, dict):
+                parent_id = _optional_string(last_ancestor.get("id"))
         return RemotePage(
             page_id=page_id,
             title=title,
@@ -645,6 +658,7 @@ class ConfluenceRestClient:
             author=author,
             occurred_at=_datetime(history.get("createdDate"), "history.createdDate"),
             canonical_uri=canonical,
+            parent_id=parent_id,
         )
 
     def page_content(self, page_id: str) -> RemotePageContent:

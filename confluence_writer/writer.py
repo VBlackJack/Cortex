@@ -28,6 +28,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
+from confluence_writer.children_macro import expand_children_macros, has_children_macro
 from confluence_writer.config import ConfluenceSettings, SpaceMapping, require_sync_settings
 from confluence_writer.converter import ConsoleConverter, Runner
 from confluence_writer.frontmatter import previous_updated_at, render_document
@@ -77,6 +78,43 @@ class ConfluenceWriterError(RuntimeError):
 
 
 ClientFactory = Callable[[SecretValue], ConfluenceRestClient]
+
+
+def _build_children_by_parent(pages: Sequence[RemotePage]) -> dict[str, tuple[RemotePage, ...]]:
+    grouped: dict[str, list[RemotePage]] = {}
+    for page in pages:
+        if page.parent_id:
+            grouped.setdefault(page.parent_id, []).append(page)
+    return {
+        parent_id: tuple(
+            sorted(children, key=lambda item: (item.title.casefold(), item.page_id))
+        )
+        for parent_id, children in grouped.items()
+    }
+
+
+def _resolve_direct_children(
+    client: ConfluenceRestClient,
+    page: RemotePage,
+    xhtml: str,
+    children_by_parent: dict[str, tuple[RemotePage, ...]],
+) -> tuple[RemotePage, ...]:
+    direct_children = children_by_parent.get(page.page_id, ())
+    if direct_children or not has_children_macro(xhtml):
+        return direct_children
+    fetch_children = getattr(client, "child_pages", None)
+    if not callable(fetch_children):
+        return ()
+    try:
+        fetched = fetch_children(page.page_id, page.space_key)
+    except ConfluenceRestError as exc:
+        _LOG.warning(
+            "confluence_child_pages_fallback_failed page_id=%s error=%s",
+            page.page_id,
+            exc,
+        )
+        return ()
+    return tuple(sorted(fetched, key=lambda item: (item.title.casefold(), item.page_id)))
 
 
 def _utc_now() -> datetime:
@@ -371,13 +409,16 @@ class ConfluenceWriter:
         ):
             raise ConfluenceWriterError("Confluence enumeration returned an unsafe page identity.")
 
+        children_by_parent = _build_children_by_parent(pages)
         previous_revisions, current_ids = self._previous_state()
         changed = [
             page
             for page in pages
             if page.page_id not in previous_revisions
             or previous_revisions[page.page_id] != self._materialization_revision(
-                mappings[page.space_key], page
+                mappings[page.space_key],
+                page,
+                children_by_parent.get(page.page_id, ()),
             )
         ]
         remote_seen = set(by_id) | {failure.source_uid for failure in failures}
@@ -398,6 +439,7 @@ class ConfluenceWriter:
                 changed,
                 mappings,
                 observed_at,
+                children_by_parent=children_by_parent,
             )
             documents.extend(converted_documents)
             failures.extend(conversion_failures)
@@ -468,11 +510,14 @@ class ConfluenceWriter:
         pages: list[RemotePage],
         mappings: dict[str, SpaceMapping],
         observed_at: datetime,
+        *,
+        children_by_parent: dict[str, tuple[RemotePage, ...]] | None = None,
     ) -> tuple[list[CollectedDocument], list[DocumentFailure]]:
         console_path = self._settings.console_path
         if console_path is None:  # narrowed by require_sync_settings
             raise ConfluenceWriterError("console_path is required")
         maximum_bytes = self._settings.max_attachment_size_mb * 1024 * 1024
+        resolved_children = children_by_parent or {}
         failures: list[DocumentFailure] = []
         staged_pages: list[RemotePage] = []
         with _temporary_workspace() as root:
@@ -482,8 +527,18 @@ class ConfluenceWriter:
             for page_index, page in enumerate(pages, start=1):
                 try:
                     content = client.page_content(page.page_id)
+                    direct_children = _resolve_direct_children(
+                        client, page, content.xhtml, resolved_children
+                    )
                     job_pages.append(
-                        self._stage_page(staging_root, client, page, content, maximum_bytes)
+                        self._stage_page(
+                            staging_root,
+                            client,
+                            page,
+                            content,
+                            maximum_bytes,
+                            direct_children=direct_children,
+                        )
                     )
                     staged_pages.append(page)
                 except (
@@ -549,7 +604,9 @@ class ConfluenceWriter:
                                 captured_at=observed_at,
                             ),
                             artifacts=artifacts,
-                            source_revision=self._materialization_revision(mapping, page),
+                            source_revision=self._materialization_revision(
+                                mapping, page, resolved_children.get(page.page_id, ())
+                            ),
                         )
                     )
                 failures.extend(
@@ -587,12 +644,18 @@ class ConfluenceWriter:
         page: RemotePage,
         content: RemotePageContent,
         maximum_bytes: int,
+        *,
+        direct_children: Sequence[RemotePage] = (),
     ) -> dict[str, object]:
         if page.updated_at is None:
             raise ConfluenceWriterError("Confluence page has no incremental timestamp.")
         xhtml_path = root / "input" / "pages" / f"{page.page_id}.xhtml"
         xhtml_path.parent.mkdir(parents=True, exist_ok=True)
-        xhtml_path.write_text(content.xhtml, encoding="utf-8", newline="\n")
+        xhtml_path.write_text(
+            expand_children_macros(content.xhtml, direct_children),
+            encoding="utf-8",
+            newline="\n",
+        )
         attachments: list[dict[str, object]] = []
         seen_names: set[str] = set()
         for attachment in content.attachments:
@@ -639,16 +702,26 @@ class ConfluenceWriter:
         return _ZONE_UID_PREFIX + mapping.space_key
 
     def _materialization_revision(
-        self, mapping: SpaceMapping, page: RemotePage | None = None,
+        self,
+        mapping: SpaceMapping,
+        page: RemotePage | None = None,
+        direct_children: Sequence[RemotePage] = (),
     ) -> str:
         """Invalidate generated bytes when remote content or local mapping changes."""
-        payload = {
+        payload: dict[str, object] = {
             "base_url": self._settings.base_url,
             "space_key": mapping.space_key,
             "target": mapping.target,
             "classification": mapping.classification,
             "remote_revision": None if page is None else _source_revision(page),
         }
+        if direct_children:
+            payload["child_revisions"] = [
+                [child.page_id, child.title, child.canonical_uri]
+                for child in sorted(
+                    direct_children, key=lambda item: (item.title.casefold(), item.page_id)
+                )
+            ]
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
         return "materialization-v1:" + hashlib.sha256(encoded).hexdigest()
 
