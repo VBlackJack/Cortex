@@ -468,6 +468,71 @@
       "en": "Scheduled collection"
     },
     {
+      "key": "HistoryStatsLatencyUnavailable",
+      "fr": "Latence de recherche : pas encore mesurée.",
+      "en": "Search latency: not measured yet."
+    },
+    {
+      "key": "HistoryStatsLoading",
+      "fr": "Chargement des statistiques locales...",
+      "en": "Loading local usage statistics..."
+    },
+    {
+      "key": "HistoryStatsNoBreakdown",
+      "fr": "Aucun enregistrement",
+      "en": "None recorded"
+    },
+    {
+      "key": "HistoryStatsRefresh",
+      "fr": "Actualiser les statistiques",
+      "en": "Refresh statistics"
+    },
+    {
+      "key": "HistoryStatsReset",
+      "fr": "Réinitialiser les statistiques",
+      "en": "Reset statistics"
+    },
+    {
+      "key": "HistoryStatsResetAbsent",
+      "fr": "Aucun fichier de statistiques locales n'était présent.",
+      "en": "No local usage statistics file was present."
+    },
+    {
+      "key": "HistoryStatsResetCancelled",
+      "fr": "Les statistiques locales ont été conservées.",
+      "en": "Local usage statistics were kept."
+    },
+    {
+      "key": "HistoryStatsResetConfirmTitle",
+      "fr": "Réinitialiser les statistiques locales",
+      "en": "Reset local usage statistics"
+    },
+    {
+      "key": "HistoryStatsResetDone",
+      "fr": "Les statistiques d'utilisation locales ont été supprimées.",
+      "en": "Local usage statistics were deleted."
+    },
+    {
+      "key": "HistoryStatsResetFailed",
+      "fr": "Les statistiques locales n'ont pas pu être supprimées.",
+      "en": "Local usage statistics could not be deleted."
+    },
+    {
+      "key": "HistoryStatsTitle",
+      "fr": "Statistiques d'utilisation locales",
+      "en": "Local usage statistics"
+    },
+    {
+      "key": "HistoryStatsWindow30Days",
+      "fr": "30 derniers jours",
+      "en": "Last 30 days"
+    },
+    {
+      "key": "HistoryStatsWindowAllTime",
+      "fr": "Tout l'historique",
+      "en": "All recorded history"
+    },
+    {
       "key": "HistoryUnreadable",
       "fr": "Données illisibles",
       "en": "Unreadable data"
@@ -846,6 +911,16 @@
       "key": "PatUnknown",
       "fr": "Inconnue : aucune échéance configurée.",
       "en": "Unknown: no expiry date configured."
+    },
+    {
+      "key": "ProfileOpenDialogTitle",
+      "fr": "Sélectionner un profil d'équipe Cortex à importer",
+      "en": "Select a Cortex team profile to import"
+    },
+    {
+      "key": "ProfileSaveDialogTitle",
+      "fr": "Exporter le profil d'équipe Cortex",
+      "en": "Export Cortex team profile"
     },
     {
       "key": "ProgressPublication",
@@ -1271,6 +1346,46 @@
       "key": "SettingsLoading",
       "fr": "Initialisation de Cortex Companion en cours...",
       "en": "Initializing Cortex Companion..."
+    },
+    {
+      "key": "SettingsProfilesApplyCancelled",
+      "fr": "Le profil d'équipe n'a pas été appliqué.",
+      "en": "The team profile was not applied."
+    },
+    {
+      "key": "SettingsProfilesApplyConfirmTitle",
+      "fr": "Appliquer le profil d'équipe",
+      "en": "Apply team profile"
+    },
+    {
+      "key": "SettingsProfilesApplying",
+      "fr": "Application du profil d'équipe...",
+      "en": "Applying team profile..."
+    },
+    {
+      "key": "SettingsProfilesExport",
+      "fr": "Exporter un profil d'équipe...",
+      "en": "Export team profile..."
+    },
+    {
+      "key": "SettingsProfilesExporting",
+      "fr": "Exportation du profil d'équipe actuel...",
+      "en": "Exporting current team profile..."
+    },
+    {
+      "key": "SettingsProfilesImport",
+      "fr": "Importer un profil d'équipe...",
+      "en": "Import team profile..."
+    },
+    {
+      "key": "SettingsProfilesTitle",
+      "fr": "Profils d'équipe",
+      "en": "Team profiles"
+    },
+    {
+      "key": "SettingsProfilesValidating",
+      "fr": "Validation et prévisualisation du profil d'équipe...",
+      "en": "Validating and previewing team profile..."
     },
     {
       "key": "SettingsRefreshAccessibleName",
