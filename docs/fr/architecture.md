@@ -123,7 +123,6 @@ relais en lancent alors un nouveau.
 |-- server.py           <- Serveur MCP FastMCP (4 outils Cortex)
 |-- daemon_*.py         <- Mode partage : demon, relais, point d'acces, trames
 |-- sync.bat            <- Developpement : sync section par section (%~dp0)
-|-- install.bat         <- Developpement : installation depuis le clone (%~dp0)
 |-- setup_config.py     <- Enregistrement multi-client sur + validation
 |-- cli.py              <- Dispatcher des sous-commandes cortex
 |-- pyproject.toml      <- Packaging et configuration des outils qualite
@@ -197,14 +196,15 @@ machine n'est codée dans les sources :
 
 - `config.py` résout `CHROMA_PATH` vers `%LOCALAPPDATA%\Cortex\chroma_db` ou la
   surcharge utilisateur.
-- Les scripts de développement `install.bat` et `sync.bat` utilisent `%~dp0` :
-  ils trouvent eux-mêmes leur dossier d'exécution.
+- Le script de développement `sync.bat` utilise `%~dp0` : il trouve lui-même
+  son dossier d'exécution.
 - `setup_config.py` détecte sa propre localisation pour enregistrer le serveur
   dans chaque client.
 - `%APPDATA%\Cortex\config.toml` sépare les choix roaming du code livré ;
   `%LOCALAPPDATA%\Cortex` contient les données propres au poste.
 
 Conséquence : un développeur peut cloner Cortex dans n'importe quel dossier sur
-n'importe quelle machine, lancer `install.bat` et travailler depuis ce clone.
-L'utilisateur final ne clone rien : `Cortex-Setup.exe` ou une archive autonome
-installe le même code sous forme de dossier d'exécutable autonome.
+n'importe quelle machine, lancer `python -m pip install -e .` et `cortex setup`,
+et travailler depuis ce clone. L'utilisateur final ne clone rien :
+`Cortex-Setup.exe` ou une archive autonome installe le même code sous forme de
+dossier d'exécutable autonome.

@@ -20,11 +20,11 @@ C'est la voie recommandée pour un poste utilisateur.
 
 L'installation depuis les sources demande Python 3.11 à 3.13. Choisis-la
 seulement pour développer Cortex, modifier le code ou tester une révision qui
-n'est pas encore publiée. `install.bat` installe les dépendances non
-verrouillées, initialise la configuration et propose l'enregistrement des
-clients ; c'est un chemin de développement, pas l'installation prise en charge
-pour l'utilisateur final. Les binaires autonomes macOS et Linux
-n'exigent pas Python non plus.
+n'est pas encore publiée. Lancer `py -m pip install -e .` puis `cortex setup`
+installe les dépendances en mode éditable, initialise la configuration et
+enregistre les clients MCP ; c'est un chemin de développement, pas
+l'installation prise en charge pour l'utilisateur final. Les binaires autonomes
+macOS et Linux n'exigent pas Python non plus.
 
 <!-- faq:data-locations -->
 ## Où vivent la configuration, l'index, les modèles et les logs, et quelle place prévoir ?

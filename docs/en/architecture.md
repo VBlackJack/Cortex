@@ -114,7 +114,6 @@ daemon its relay started when it closes; the other relays then start a new one.
 |-- server.py           <- FastMCP MCP server (4 Cortex tools)
 |-- daemon_*.py         <- Shared mode: daemon, relay, endpoint, frames
 |-- sync.bat            <- Development: sync section by section (%~dp0)
-|-- install.bat         <- Development: install from the clone (%~dp0)
 |-- setup_config.py     <- Safe multi-client registration + validation
 |-- cli.py              <- Dispatcher for the cortex subcommands
 |-- pyproject.toml      <- Packaging and quality tool configuration
@@ -185,14 +184,13 @@ Installation paths are portable. `kb_path` comes from the user configuration or
 
 - `config.py` resolves `CHROMA_PATH` to `%LOCALAPPDATA%\Cortex\chroma_db` or the
   user override.
-- The development scripts `install.bat` and `sync.bat` use `%~dp0`: they find
-  their own run folder.
+- The development script `sync.bat` uses `%~dp0`: it finds its own run folder.
 - `setup_config.py` detects its own location to register the server in each
   client.
 - `%APPDATA%\Cortex\config.toml` separates roaming choices from the shipped
   code; `%LOCALAPPDATA%\Cortex` holds the machine-specific data.
 
 Result: a developer can clone Cortex into any folder on any machine, run
-`install.bat`, and work from that checkout. End users do not clone anything:
-`Cortex-Setup.exe` or a standalone archive installs the same code as a
-self-contained executable folder.
+`python -m pip install -e .` and `cortex setup`, and work from that checkout.
+End users do not clone anything: `Cortex-Setup.exe` or a standalone archive
+installs the same code as a self-contained executable folder.
