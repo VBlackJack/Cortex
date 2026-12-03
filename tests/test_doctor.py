@@ -981,3 +981,10 @@ def test_doctor_network_tls_proxy_passes_with_valid_ca_bundle(tmp_path: Path) ->
     assert check["status"] == "OK"
     assert check["details"]["proxies"] == {}
     assert check["details"]["ca_bundles"]["SSL_CERT_FILE"]["valid_file"] is True
+
+
+def test_doctor_build_parser_parses_json_and_python_flags() -> None:
+    parsed = doctor.build_parser().parse_args(["--json", "--python", "python.exe"])
+
+    assert parsed.json is True
+    assert parsed.python == "python.exe"

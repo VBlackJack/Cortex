@@ -105,6 +105,18 @@ def _stats_parser() -> argparse.ArgumentParser:
     return build_parser()
 
 
+def _doctor_parser() -> argparse.ArgumentParser:
+    from doctor import build_parser
+
+    return build_parser()
+
+
+def _register_parser() -> argparse.ArgumentParser:
+    from setup_config import build_parser
+
+    return build_parser()
+
+
 # The commands a desktop client builds, each with the parser that actually runs it.
 _MACHINE_PARSERS: dict[str, Callable[[], argparse.ArgumentParser]] = {
     "sync": _sync_parser,
@@ -113,8 +125,10 @@ _MACHINE_PARSERS: dict[str, Callable[[], argparse.ArgumentParser]] = {
     "confluence": _confluence_parser,
     "config": _config_parser,
     "daemon": _daemon_parser,
+    "doctor": _doctor_parser,
     "profile": _profile_parser,
     "purge": _purge_parser,
+    "register": _register_parser,
     "stats": _stats_parser,
 }
 

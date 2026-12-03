@@ -798,20 +798,24 @@ def register_clients(
     home: Path | None = None,
     which: Callable[[str], str | None] = shutil.which,
     runner: Runner = subprocess.run,
+    quiet: bool = False,
 ) -> list[ClientResult]:
     """Register Cortex after fail-closed preflight of all selected files."""
     registry = client_registry(
         python_exe, environ=environ, home=home, which=which
     )
     selected = parse_client_selection(clients, registry)
-    print("\n=== Cortex client registration ===")
+    if not quiet:
+        print("\n=== Cortex client registration ===")
     if not selected:
-        print("[SKIP not installed] No supported clients detected.")
+        if not quiet:
+            print("[SKIP not installed] No supported clients detected.")
         return []
-    for name in selected:
-        target = registry[name]
-        destination = target.config_path or "Claude CLI user scope"
-        print(f"  - {name}: {destination}")
+    if not quiet:
+        for name in selected:
+            target = registry[name]
+            destination = target.config_path or "Claude CLI user scope"
+            print(f"  - {name}: {destination}")
 
     prepared: dict[str, bytes | None] = {}
     results: list[ClientResult] = []
@@ -824,8 +828,9 @@ def register_clients(
                 prepared[name] = _prepare_file_target(target)
     except ClientConfigError as exc:
         failure = ClientResult(name, "FAIL", str(exc))
-        print(_format_result(failure))
-        print("[FAIL] Registration aborted before any client configuration was written.")
+        if not quiet:
+            print(_format_result(failure))
+            print("[FAIL] Registration aborted before any client configuration was written.")
         return [failure]
 
     for name in selected:
@@ -841,9 +846,35 @@ def register_clients(
         except (ClientConfigError, OSError, subprocess.SubprocessError) as exc:
             result = ClientResult(name, "FAIL", str(exc))
         results.append(result)
-    for result in results:
-        print(_format_result(result))
+    if not quiet:
+        for result in results:
+            print(_format_result(result))
     return results
+
+
+def render_register_json(results: Sequence[ClientResult]) -> str:
+    """Render structured schema v1 JSON for client registration outcomes."""
+    registered_count = sum(1 for result in results if result.status == "OK")
+    failed_count = sum(1 for result in results if result.status == "FAIL")
+    skipped_count = len(results) - registered_count - failed_count
+    payload = {
+        "schema_version": 1,
+        "action": "register",
+        "all_successful": all(result.successful for result in results),
+        "registered_count": registered_count,
+        "failed_count": failed_count,
+        "skipped_count": skipped_count,
+        "clients": [
+            {
+                "name": result.client,
+                "status": result.status,
+                "message": result.message,
+                "successful": result.successful,
+            }
+            for result in results
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
 def unregister_clients(
@@ -1252,13 +1283,8 @@ def run_check(
     return 1
 
 
-def main(
-    argv: Sequence[str] | None = None,
-    *,
-    input_fn: Callable[[str], str] = input,
-    output_fn: OutputFn = print,
-    prog: str = "cortex setup",
-) -> None:
+def build_parser(prog: str = "cortex register") -> argparse.ArgumentParser:
+    """Build the client setup and registration parser shared with surface proofs."""
     parser = argparse.ArgumentParser(prog=prog, description="Cortex MCP setup helper")
     parser.add_argument(
         "--python", default=None, help="Python executable (default: current interpreter)"
@@ -1292,7 +1318,7 @@ def main(
     parser.add_argument(
         "--json",
         action="store_true",
-        help="Emit the doctor report as stable JSON",
+        help="Emit the doctor or register report as stable JSON",
     )
     parser.add_argument(
         "--yes",
@@ -1302,12 +1328,32 @@ def main(
             "never moves a legacy index (use --migrate-data explicitly)."
         ),
     )
+    return parser
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    input_fn: Callable[[str], str] = input,
+    output_fn: OutputFn = print,
+    prog: str = "cortex setup",
+) -> None:
+    parser = build_parser(prog=prog)
     args = parser.parse_args(argv)
     python_exe = args.python or detect_python()
+    register_json = (
+        args.json
+        and args.yes
+        and not args.doctor
+        and not args.init
+        and not args.migrate_data
+        and not args.unregister
+        and not args.check
+    )
 
     try:
-        if args.json and not args.doctor:
-            parser.error("--json requires --doctor")
+        if args.json and not args.doctor and not register_json:
+            parser.error("--json requires --doctor or --yes during register")
         if args.doctor:
             from doctor import main as doctor_main
 
@@ -1339,10 +1385,15 @@ def main(
             input_fn=input_fn,
             output_fn=output_fn,
         )
-        results = register_clients(python_exe, clients=clients)
+        results = register_clients(python_exe, clients=clients, quiet=register_json)
+        if register_json:
+            print(render_register_json(results))
         raise SystemExit(0 if all(result.successful for result in results) else 1)
     except (ClientConfigError, CortexConfigError, CortexDataHomeError) as exc:
-        print(f"[FAIL] {exc}")
+        if register_json:
+            sys.stderr.write(f"[FAIL] {exc}\n")
+        else:
+            print(f"[FAIL] {exc}")
         raise SystemExit(1) from exc
 
 

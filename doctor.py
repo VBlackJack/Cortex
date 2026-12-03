@@ -1546,12 +1546,17 @@ def render_json(report: Mapping[str, Any]) -> str:
     return json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """Run the standalone doctor command and return its support exit code."""
-    parser = argparse.ArgumentParser(prog="cortex doctor")
+def build_parser(prog: str = "cortex doctor") -> argparse.ArgumentParser:
+    """Build the doctor command-line parser shared with machine surface checks."""
+    parser = argparse.ArgumentParser(prog=prog)
     parser.add_argument("--json", action="store_true", help="Emit stable JSON")
     parser.add_argument("--python", default=None, help="Python executable to inspect")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the standalone doctor command and return its support exit code."""
+    args = build_parser().parse_args(argv)
     report = run_doctor(default_context(python_exe=args.python))
     print(render_json(report) if args.json else render_text(report))
     return int(report["summary"]["exit_code"])
