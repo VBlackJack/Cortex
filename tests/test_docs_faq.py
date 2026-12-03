@@ -240,15 +240,17 @@ def test_novice_local_sync_docs_use_the_exact_companion_labels() -> None:
     than no label at all: the reader searches the interface for a control that, for them,
     does not exist under that name.
     """
-    french = ("`Base locale`", "`Synchroniser les documents locaux`")
-    english = ("`Local database`", "`Synchronize local documents`")
+    french = ("`Synchronisation`", "`Synchroniser les documents locaux`")
+    english = ("`Synchronization`", "`Synchronize local documents`")
+    french_historical = ("`Base locale`", "`Synchroniser les documents locaux`")
+    english_historical = ("`Local database`", "`Synchronize local documents`")
     documents = {
-        ROOT / "README.fr.md": (french, english),
-        ROOT / "README.md": (english, french),
-        FR_WINDOWS_INSTALL: (french, english),
-        EN_WINDOWS_INSTALL: (english, french),
-        FR_RELEASE_NOTES: (french, english),
-        EN_RELEASE_NOTES: (english, french),
+        ROOT / "README.fr.md": (french, english + ("`Base locale`",)),
+        ROOT / "README.md": (english, french + ("`Local database`",)),
+        FR_WINDOWS_INSTALL: (french, english + ("`Base locale`",)),
+        EN_WINDOWS_INSTALL: (english, french + ("`Local database`",)),
+        FR_RELEASE_NOTES: (french_historical, english_historical),
+        EN_RELEASE_NOTES: (english_historical, french_historical),
     }
 
     for path, (expected, foreign) in documents.items():

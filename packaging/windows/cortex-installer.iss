@@ -88,7 +88,8 @@ english.ResetConfig=Reset configuration and clear the generated index
 english.KBPageCaption=Knowledge base folder
 english.KBPageDescription=Choose where Cortex will read your documents.
 english.KBPageSubCaption=You can start with an empty folder and add documents later.
-english.IndexAfterInstall=Cortex is installed. To index your documents, finish this wizard, then select Local database > Synchronize local documents in Cortex Companion. Duration depends on your documents.
+english.IndexAfterInstall=Cortex is installed. To index your documents, finish this wizard, then click Update my documents on the Home screen in Cortex Companion. Duration depends on your documents.
+english.AdvancedOptionsCheckbox=Customize advanced options (sections, startup mode)
 english.IndexSwitchUnsupported=The /INDEX option is no longer supported. Finish installation, then run cortex sync separately.
 english.Configuring=Configuring Cortex and registering clients...
 english.IndexModeCaption=Indexing mode
@@ -130,7 +131,8 @@ french.ResetConfig=Réinitialiser la configuration et effacer l'index généré
 french.KBPageCaption=Dossier de base de connaissances
 french.KBPageDescription=Choisissez le dossier dans lequel Cortex lira vos documents.
 french.KBPageSubCaption=Vous pouvez commencer avec un dossier vide et ajouter des documents plus tard.
-french.IndexAfterInstall=Cortex est installé. Pour indexer vos documents, terminez cet assistant, puis choisissez Base locale > Synchroniser les documents locaux dans Cortex Companion. La durée dépend de vos documents.
+french.IndexAfterInstall=Cortex est installé. Pour indexer vos documents, terminez cet assistant, puis cliquez sur Mettre à jour mes documents depuis l'écran Accueil de Cortex Companion. La durée dépend de vos documents.
+french.AdvancedOptionsCheckbox=Personnaliser les options avancées (sections, mode de démarrage)
 french.IndexSwitchUnsupported=L'option /INDEX n'est plus prise en charge. Terminez l'installation, puis lancez cortex sync séparément.
 french.Configuring=Configuration de Cortex et enregistrement des clients...
 french.IndexModeCaption=Mode d'indexation
@@ -193,6 +195,7 @@ Filename: "{app}\Companion\CortexCompanion.exe"; Description: "{cm:LaunchProgram
 var
   ReinstallPage: TInputOptionWizardPage;
   KnowledgeBasePage: TInputDirWizardPage;
+  AdvancedOptionsCheckBox: TNewCheckBox;
   IndexModePage: TInputOptionWizardPage;
   SectionsPage: TInputQueryWizardPage;
   ServerModePage: TInputOptionWizardPage;
@@ -323,6 +326,18 @@ begin
     InitialPath := ExpandConstant('{userdocs}\Cortex-KB');
   KnowledgeBasePage.Values[0] := InitialPath;
 
+  AdvancedOptionsCheckBox := TNewCheckBox.Create(KnowledgeBasePage);
+  AdvancedOptionsCheckBox.Parent := KnowledgeBasePage.Surface;
+  AdvancedOptionsCheckBox.Left := KnowledgeBasePage.Edits[0].Left;
+  AdvancedOptionsCheckBox.Top :=
+    KnowledgeBasePage.Edits[0].Top + KnowledgeBasePage.Edits[0].Height + ScaleY(12);
+  AdvancedOptionsCheckBox.Width :=
+    KnowledgeBasePage.SurfaceWidth - AdvancedOptionsCheckBox.Left;
+  AdvancedOptionsCheckBox.Caption := CustomMessage('AdvancedOptionsCheckbox');
+  AdvancedOptionsCheckBox.Checked :=
+    (Lowercase(CommandLineValue('INDEXMODE')) = 'sections') or
+    (Lowercase(CommandLineValue('SERVERMODE')) = 'per-client');
+
   IndexModePage := CreateInputOptionPage(
     KnowledgeBasePage.ID,
     CustomMessage('IndexModeCaption'),
@@ -395,8 +410,11 @@ begin
       (PageID = ProfilePage.ID)
   else
     Result :=
-      (PageID = SectionsPage.ID) and
-      (IndexModePage.SelectedValueIndex = 0);
+      ((PageID = IndexModePage.ID) or
+       (PageID = ServerModePage.ID) or
+       (PageID = SectionsPage.ID)) and
+      ((not AdvancedOptionsCheckBox.Checked) or
+       ((PageID = SectionsPage.ID) and (IndexModePage.SelectedValueIndex = 0)));
 end;
 
 procedure StopCortexDaemon;
