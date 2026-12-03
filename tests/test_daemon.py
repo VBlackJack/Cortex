@@ -511,3 +511,33 @@ def test_status_counters_are_complete(tmp_path: Path) -> None:
         "idle_timeout_seconds",
     }
     assert SimpleNamespace(**status).pid == os.getpid()
+
+
+def test_wake_gap_refreshes_active_sessions_and_drains_idle_sessions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import daemon_server
+
+    clock = {"now": 100.0}
+    monkeypatch.setattr(daemon_server.time, "monotonic", lambda: clock["now"])
+    runtime = _bare_runtime(tmp_path)
+    runtime.idle_timeout_seconds = 300
+    runtime.last_activity = 100.0
+    runtime.sessions = 1
+
+    clock["now"] = 100.0 + daemon_contract.WAKE_GAP_THRESHOLD_SECONDS + 10.0
+    with caplog.at_level("INFO", logger="cortex.daemon"):
+        tick = runtime._check_monitor_tick(100.0)
+
+    assert tick == clock["now"]
+    assert runtime.last_activity == clock["now"]
+    assert runtime.draining is False
+    assert "daemon_wake_detected" in caplog.text
+
+    runtime.sessions = 0
+    clock["now"] += 301.0
+    runtime._check_monitor_tick(tick)
+    assert runtime.draining is True
+    assert runtime.stop_reason == "idle"

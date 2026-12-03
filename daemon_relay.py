@@ -72,6 +72,7 @@ from daemon_contract import (
     RELAY_RETRY_MAX_DELAY_SECONDS,
     RELAY_SPAWN_INTERVAL_SECONDS,
     RELAY_START_BUDGET_SECONDS,
+    WAKE_GAP_THRESHOLD_SECONDS,
     DaemonFrameError,
     environment_fingerprint,
     parse_product_version,
@@ -224,6 +225,7 @@ class Relay:
         self._initialized: bytes | None = None
         self._in_flight: dict[str, bytes] = {}
         self._failures: collections.deque[float] = collections.deque()
+        self._last_activity = time.monotonic()
         self._lines: asyncio.Queue[bytes | None] = asyncio.Queue()
         self.in_process = False
 
@@ -283,6 +285,7 @@ class Relay:
                     return None
                 theirs = parse_product_version(str(reply.get("product_version")))
                 if theirs == mine:
+                    self._last_activity = time.monotonic()
                     return connection
                 await connection.close()
                 if mine is None or (theirs is not None and theirs > mine):
@@ -360,6 +363,7 @@ class Relay:
                 line = await self._lines.get()
                 if line is None:
                     return True
+                self._last_activity = time.monotonic()
                 self._track_client(line)
                 if not await backend.send(line):
                     return False
@@ -369,6 +373,7 @@ class Relay:
                 line = await backend.receive()
                 if line is None:
                     return False
+                self._last_activity = time.monotonic()
                 self._track_backend(line)
                 await self._write_client(line)
 
@@ -417,8 +422,11 @@ class Relay:
         return True
 
     def _record_failure(self) -> bool:
-        """Record a lost connection; True when the in-process fallback is due."""
+        """Record a lost connection; clear pre-sleep history across a wake gap."""
         now = time.monotonic()
+        if now - self._last_activity >= WAKE_GAP_THRESHOLD_SECONDS:
+            self._failures.clear()
+        self._last_activity = now
         self._failures.append(now)
         while self._failures and now - self._failures[0] > RELAY_FAILURE_WINDOW_SECONDS:
             self._failures.popleft()

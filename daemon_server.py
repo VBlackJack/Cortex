@@ -85,6 +85,7 @@ from daemon_contract import (
     REJECT_PROTOCOL,
     REJECT_TOKEN,
     SYNC_DRAIN_TIMEOUT_SECONDS,
+    WAKE_GAP_THRESHOLD_SECONDS,
     DaemonFrameError,
     RejectReason,
     config_fingerprint,
@@ -699,6 +700,21 @@ class DaemonRuntime:
         if pending:
             await asyncio.wait(pending, timeout=HANDSHAKE_TIMEOUT_SECONDS)
 
+    def _check_monitor_tick(self, last_tick: float) -> float:
+        """Detect host sleep/wake jumps, trigger config check, and drain when idle."""
+        now = time.monotonic()
+        gap = now - last_tick
+        if gap >= WAKE_GAP_THRESHOLD_SECONDS:
+            _LOG.info("daemon_wake_detected sleep_gap_s=%.1f sessions=%d", gap, self.sessions)
+            if self.sessions > 0:
+                self.last_activity = now
+            self._check_config()
+        if self._idle_expired():
+            self.request_drain("idle")
+        elif now - self._config_checked >= CONFIG_POLL_INTERVAL_SECONDS:
+            self._check_config()
+        return now
+
     async def main(self) -> int:
         """Serve until a drain is requested; return the process exit code."""
         listener = Listener(self.address, self.handle)
@@ -715,13 +731,11 @@ class DaemonRuntime:
             self.idle_timeout_seconds,
         )
         preparation = asyncio.create_task(self._prepare_in_background())
+        last_tick = time.monotonic()
         while not self._stop.is_set():
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._stop.wait(), MONITOR_INTERVAL_SECONDS)
-            if self._idle_expired():
-                self.request_drain("idle")
-            elif time.monotonic() - self._config_checked >= CONFIG_POLL_INTERVAL_SECONDS:
-                self._check_config()
+            last_tick = self._check_monitor_tick(last_tick)
         await self._drain(listener)
         if not preparation.done():
             # The interpreter cannot interrupt an import in a thread; let it end.
