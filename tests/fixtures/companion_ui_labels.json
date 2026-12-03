@@ -483,6 +483,11 @@
       "en": "Last successful Confluence collection"
     },
     {
+      "key": "HomeDaemonHeading",
+      "fr": "Service partagé",
+      "en": "Shared daemon"
+    },
+    {
       "key": "HomeIndex",
       "fr": "Dernière indexation observée",
       "en": "Last observed indexing"
@@ -1173,6 +1178,61 @@
       "en": "Current status"
     },
     {
+      "key": "SettingsDaemonChecking",
+      "fr": "Vérification de l'état du service partagé...",
+      "en": "Checking shared daemon status..."
+    },
+    {
+      "key": "SettingsDaemonNotRunningOutcome",
+      "fr": "Aucun service partagé n'était en cours d'exécution.",
+      "en": "No shared daemon was running."
+    },
+    {
+      "key": "SettingsDaemonStateUnavailable",
+      "fr": "L'état du service partagé apparaît une fois Cortex connecté.",
+      "en": "Shared daemon status appears once Cortex is connected."
+    },
+    {
+      "key": "SettingsDaemonStatusRefresh",
+      "fr": "Actualiser l'état du service",
+      "en": "Refresh daemon status"
+    },
+    {
+      "key": "SettingsDaemonStop",
+      "fr": "Arrêter le service partagé",
+      "en": "Stop shared daemon"
+    },
+    {
+      "key": "SettingsDaemonStopCancelled",
+      "fr": "Le service partagé reste actif.",
+      "en": "The shared daemon was left running."
+    },
+    {
+      "key": "SettingsDaemonStopConfirmTitle",
+      "fr": "Arrêter le service partagé Cortex",
+      "en": "Stop shared Cortex daemon"
+    },
+    {
+      "key": "SettingsDaemonStopped",
+      "fr": "Service arrêté.",
+      "en": "Daemon stopped."
+    },
+    {
+      "key": "SettingsDaemonStoppedOutcome",
+      "fr": "Le service partagé s'est arrêté proprement.",
+      "en": "The shared daemon stopped cleanly."
+    },
+    {
+      "key": "SettingsDaemonStopping",
+      "fr": "Arrêt du service partagé Cortex...",
+      "en": "Stopping shared Cortex daemon..."
+    },
+    {
+      "key": "SettingsDaemonStoppingOutcome",
+      "fr": "Arrêt demandé ; le service partagé se termine.",
+      "en": "Stop requested; the shared daemon is draining."
+    },
+    {
       "key": "SettingsGoToConfluence",
       "fr": "Configurer dans Pages Confluence",
       "en": "Configure in Confluence pages"
@@ -1286,6 +1346,56 @@
       "key": "SettingsSectionsLoaded",
       "fr": "Tous les dossiers des sections ont été trouvés.",
       "en": "Every section folder was found."
+    },
+    {
+      "key": "SettingsServerConfigUnavailable",
+      "fr": "Le mode du serveur apparaît une fois Cortex connecté.",
+      "en": "The server mode appears once Cortex is connected."
+    },
+    {
+      "key": "SettingsServerModeChangeCancelled",
+      "fr": "Le mode du serveur n'a pas été modifié.",
+      "en": "The server mode was not changed."
+    },
+    {
+      "key": "SettingsServerModeConfirmTitle",
+      "fr": "Modifier le mode du serveur Cortex",
+      "en": "Change Cortex server mode"
+    },
+    {
+      "key": "SettingsServerModeLabel",
+      "fr": "Mode du serveur",
+      "en": "Server mode"
+    },
+    {
+      "key": "SettingsServerModePerClient",
+      "fr": "Par client (processus séparé)",
+      "en": "Per client (separate process)"
+    },
+    {
+      "key": "SettingsServerModePerClientDescription",
+      "fr": "Chaque client démarre et gère son propre processus Cortex.",
+      "en": "Each client starts and owns its own Cortex process."
+    },
+    {
+      "key": "SettingsServerModeSave",
+      "fr": "Appliquer le mode du serveur",
+      "en": "Apply server mode"
+    },
+    {
+      "key": "SettingsServerModeSaving",
+      "fr": "Cortex enregistre le mode du serveur...",
+      "en": "Cortex is saving the server mode..."
+    },
+    {
+      "key": "SettingsServerModeShared",
+      "fr": "Service partagé (démarrage partagé entre clients)",
+      "en": "Shared daemon (faster startup across clients)"
+    },
+    {
+      "key": "SettingsServerTitle",
+      "fr": "Serveur partagé et service en arrière-plan",
+      "en": "Shared server and background daemon"
     },
     {
       "key": "ShortcutRefreshHint",
