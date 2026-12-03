@@ -144,7 +144,12 @@ python setup_config.py --check --clients all
 
 # Non-interactif (aucune question) : enregistre les clients detectes
 python setup_config.py --yes --clients all
+
+# Enregistrement lisible par une machine depuis un binaire installe (utilise par Companion)
+cortex register --clients all --json
 ```
+
+Dans Cortex Companion, ouvrez `Réglages` > `Outils IA et santé` pour consulter l'état d'enregistrement des clients et connecter les applications d'IA compatibles en un clic.
 
 Le mode `--yes` ne pose aucune question : il n'invite jamais à saisir un chemin
 (`--init --yes` exige alors `CORTEX_KB_PATH`) et ne déplace jamais un index

@@ -10,6 +10,23 @@ This page summarizes user-visible changes. See the
 Interface controls are named as the current version shows them, including in entries
 about earlier versions, so a control quoted here can be found on screen today.
 
+<!-- release:2026-1203-00 -->
+## 2026.1203.00 - 2026-12-03
+
+- `cortex doctor --json` and `cortex register --json` add machine-readable health checks and one-click MCP client registration for desktop diagnostics and onboarding.
+- Confluence `children` macros now expand into direct links to child pages during export and conversion so parent overview pages remain navigable and searchable.
+- The Windows installer (`Cortex-Setup.exe`) streamlines first-time setup to three clicks by default (hiding advanced section and startup screens behind an optional checkbox), recommends shared server mode, and supports a team profile selection page during installation.
+- The shared Cortex daemon preserves active MCP sessions and relay resilience across host sleep/wake cycles, fast-paths `cortex config` and `cortex daemon` control commands, adds `cortex daemon stop --json`, and strengthens `cortex purge` daemon-active checks and untrusted search-excerpt framing.
+- `eval/calibrate_retrieval.py` provides a read-only calibration harness to compare `vector`, `hybrid`, and `rerank` strategies on custom anonymized queries against a local index, while legacy `install.bat` has been retired in favor of the Windows installer and editable source setup.
+
+Paired Companion 2026.1203.00:
+
+- Light, Dark, and `Follow Windows` themes join a top-level `Appearance and language` card in `Settings`, persisting preferences immediately without reconnecting the CLI.
+- `Settings` promotes `AI tools and health` (one-click MCP client registration, read-only diagnostics, and copyable support report) alongside collapsible `Sections`, `Team profiles` (import/export), `Confluence credentials`, and `Background AI service` expanders.
+- Navigation is reordered by daily frequency and terminology unifies around `Synchronization` instead of `Local database`; `Search` is compacted with automatic selection of the first result and double-click opening, `Home` adds an optional AI-tool connection step with `Versions and updates` collapsed unless an update is available, `History` displays local anonymized usage statistics, and `Confluence scheduling` offers `02:00`, `08:00`, `12:30`, and `18:00` quick presets.
+
+Upgrade Cortex and Companion together with the combined installer: Companion 2026.1203.00 requires Cortex 2026.1203.00 or newer.
+
 <!-- release:2026-1202-01 -->
 ## 2026.1202.01 - 2026-12-02
 

@@ -140,7 +140,10 @@ démon ; celui-ci s'arrête seul après 15 minutes sans session
 cortex daemon status          # actif ou arrêté, pid, sessions, version
 cortex daemon status --json   # la même chose, en document contract_version 1
 cortex daemon stop --wait     # drainer et arrêter maintenant, avant une mise à jour par exemple
+cortex daemon stop --json     # arrêter et afficher le résultat lisible par une machine
 ```
+
+Le démon partagé préserve également les sessions actives et réinitialise son compteur d'inactivité après une mise en veille et un réveil du poste ; il peut aussi être activé ou arrêté dans Companion sous `Réglages` > `Service d'IA en arrière-plan`.
 
 Pour revenir en arrière, mettez `mode = "per-client"` (ou supprimez la table
 `[server]`), ou lancez

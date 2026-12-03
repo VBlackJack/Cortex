@@ -132,7 +132,10 @@ stops by itself after 15 minutes without a session (`idle_timeout_seconds`).
 cortex daemon status          # running or stopped, pid, sessions, version
 cortex daemon status --json   # the same, as a contract_version 1 document
 cortex daemon stop --wait     # drain and stop now, for example before an update
+cortex daemon stop --json     # stop and print the machine-readable result
 ```
+
+The shared daemon also preserves active sessions and resets its idle clock across host sleep/wake cycles, and can be enabled or stopped from Companion under `Settings` > `Background AI service`.
 
 To come back, set `mode = "per-client"` (or remove the `[server]` table), or
 run `cortex config set-server-mode per-client --json --expected-hash <hash>`,
