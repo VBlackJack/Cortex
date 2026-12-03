@@ -1313,6 +1313,66 @@
       "en": "Configure in Confluence pages"
     },
     {
+      "key": "SettingsHealthCheckNow",
+      "fr": "Vérifier la santé",
+      "en": "Check health"
+    },
+    {
+      "key": "SettingsHealthChecking",
+      "fr": "Vérification de Cortex et des outils d'IA en cours...",
+      "en": "Checking Cortex health and AI tool connections..."
+    },
+    {
+      "key": "SettingsHealthClientNeedsRepair",
+      "fr": "Connexion requise",
+      "en": "Needs connection"
+    },
+    {
+      "key": "SettingsHealthClientNotInstalled",
+      "fr": "Non installé",
+      "en": "Not installed"
+    },
+    {
+      "key": "SettingsHealthClientUnknown",
+      "fr": "État inconnu",
+      "en": "Status unknown"
+    },
+    {
+      "key": "SettingsHealthClientsHeading",
+      "fr": "Outils d'IA sur ce poste",
+      "en": "AI tools on this computer"
+    },
+    {
+      "key": "SettingsHealthConnectAiTools",
+      "fr": "Connecter mes outils IA",
+      "en": "Connect my AI tools"
+    },
+    {
+      "key": "SettingsHealthConnectingClients",
+      "fr": "Connexion de Cortex à vos outils d'IA installés...",
+      "en": "Connecting Cortex to your installed AI tools..."
+    },
+    {
+      "key": "SettingsHealthCopyFailed",
+      "fr": "Impossible de copier le rapport dans le presse-papiers.",
+      "en": "Could not copy the support report to the clipboard."
+    },
+    {
+      "key": "SettingsHealthCopyReport",
+      "fr": "Copier le rapport d'aide",
+      "en": "Copy support report"
+    },
+    {
+      "key": "SettingsHealthDetailsHeader",
+      "fr": "Détails du diagnostic pour le support",
+      "en": "Diagnostic details for support"
+    },
+    {
+      "key": "SettingsHealthTitle",
+      "fr": "Outils IA et santé",
+      "en": "AI tools and health"
+    },
+    {
       "key": "SettingsKnowledgeBaseInvalid",
       "fr": "Choisissez un dossier existant avec un chemin absolu.",
       "en": "Choose an existing folder with an absolute path."
