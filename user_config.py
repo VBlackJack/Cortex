@@ -378,6 +378,36 @@ def _environment_float(
     return value
 
 
+def _apply_onboarding_environment(
+    values: Mapping[str, str],
+    config_path: Path,
+    server_settings: dict[str, Any],
+) -> tuple[bool, frozenset[str], dict[str, Any]]:
+    """Apply installer onboarding environment variables only when config is new."""
+    index_whole_folder = False
+    included_sections = DEFAULT_INCLUDED_SECTIONS
+    env_index_mode = _environment_index_mode(values, config_path)
+    env_sections = _environment_sections(values, config_path)
+    env_server_mode = _environment_server_mode(values, config_path)
+    if env_index_mode == "whole":
+        index_whole_folder = True
+        included_sections = GENERIC_INCLUDED_SECTIONS
+    elif env_index_mode == "sections":
+        index_whole_folder = False
+        included_sections = env_sections or GENERIC_INCLUDED_SECTIONS
+    elif env_sections is not None:
+        raise _error(
+            "CORTEX_INDEX_SECTIONS requires CORTEX_INDEX_MODE=sections.",
+            config_path,
+        )
+    updated_server = (
+        {**server_settings, "server_mode": env_server_mode}
+        if env_server_mode is not None
+        else server_settings
+    )
+    return index_whole_folder, included_sections, updated_server
+
+
 def load_user_config(
     *,
     path: Path | None = None,
@@ -444,22 +474,11 @@ def load_user_config(
     # a persisted user decision on a later setup or reinstall.
     server_settings: dict[str, Any] = _server_table(data, config_path)
     if not data:
-        env_index_mode = _environment_index_mode(values, config_path)
-        env_sections = _environment_sections(values, config_path)
-        env_server_mode = _environment_server_mode(values, config_path)
-        if env_index_mode == "whole":
-            index_whole_folder = True
-            included_sections = GENERIC_INCLUDED_SECTIONS
-        elif env_index_mode == "sections":
-            index_whole_folder = False
-            included_sections = env_sections or GENERIC_INCLUDED_SECTIONS
-        elif env_sections is not None:
-            raise _error(
-                "CORTEX_INDEX_SECTIONS requires CORTEX_INDEX_MODE=sections.",
-                config_path,
-            )
-        if env_server_mode is not None:
-            server_settings = {**server_settings, "server_mode": env_server_mode}
+        index_whole_folder, included_sections, server_settings = _apply_onboarding_environment(
+            values,
+            config_path,
+            server_settings,
+        )
     env_lock_path = values.get("CORTEX_WRITE_LOCK_PATH", "").strip().strip('"')
     if env_lock_path:
         write_lock_path = env_lock_path
