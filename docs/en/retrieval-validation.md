@@ -77,6 +77,10 @@ python eval/startup_benchmark.py --executable "$env:LOCALAPPDATA/Programs/Cortex
 This runs only `--version`, recording the binary SHA-256, version and five process
 launch times. It neither launches the GUI nor flushes operating-system caches.
 
+To calibrate `vector`, `hybrid`, and `rerank` retrieval quality on a real local
+index with anonymized queries without mutating production data, run the read-only
+calibration harness (`eval/calibrate_retrieval.py`) against a prepared query set.
+
 ## Recovery and paired delivery
 
 The ingestion tests exercise process termination before pointer publication,

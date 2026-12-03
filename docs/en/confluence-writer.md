@@ -467,6 +467,8 @@ At the start of each collection, Cortex sweeps only direct, non-link directories
 named `%TEMP%\cortex-confluence-*` that are at least 24 hours old. Newer
 workspaces may belong to an active collection and are preserved.
 
+Confluence `children` macros are expanded into direct links to child pages during export and conversion so parent overview pages remain navigable and searchable in Markdown.
+
 An explicitly present empty `body.storage.value` is a valid page body. A
 missing, null, or non-string field still fails closed. Attachment bytes are
 staged under an ID-prefixed Windows-safe name while `file_name` keeps the

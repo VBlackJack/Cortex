@@ -484,6 +484,8 @@ non symboliques, nommés `%TEMP%\cortex-confluence-*` et âgés d'au moins 24 he
 Les workspaces plus récents peuvent appartenir à une collecte encore active et
 sont conservés.
 
+Les macros Confluence `children` sont développées en liens directs vers les pages filles lors de l'export et de la conversion, afin que les pages de synthèse restent navigables et cherchables en Markdown.
+
 Un `body.storage.value` explicitement présent et vide est un corps de page
 valide. Un champ absent, null ou non chaîne échoue toujours en mode fermé. Les
 octets d'une pièce jointe sont stagés sous un nom Windows-safe préfixé par son

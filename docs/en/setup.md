@@ -141,7 +141,12 @@ python setup_config.py --check --clients all
 
 # Non-interactive (no prompts): register detected clients
 python setup_config.py --yes --clients all
+
+# Machine-readable registration from an installed binary (also used by Companion)
+cortex register --clients all --json
 ```
+
+In Cortex Companion, open `Settings` > `AI tools and health` to inspect client registration status and connect supported AI applications in one click.
 
 The `--yes` mode asks no questions: it never prompts for a path (`--init --yes`
 then requires `CORTEX_KB_PATH`) and never moves an existing index (migration

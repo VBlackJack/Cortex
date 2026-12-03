@@ -85,6 +85,10 @@ python eval/startup_benchmark.py --executable "$env:LOCALAPPDATA/Programs/Cortex
 Seul `--version` est exécuté. Le rapport conserve le SHA-256 du binaire, sa version
 et cinq temps de lancement. Ce test ne mesure pas l'affichage de la fenêtre WPF.
 
+Pour calibrer en lecture seule la pertinence des stratégies `vector`, `hybrid` et
+`rerank` sur un index local réel à partir de requêtes anonymisées sans modifier la
+base ni l'index, utilisez le harnais `eval/calibrate_retrieval.py`.
+
 ## Reprise et livraison coordonnée
 
 Les tests d'ingestion couvrent l'arrêt brutal avant la publication du pointeur,
