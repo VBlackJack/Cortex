@@ -21,15 +21,16 @@ supported MCP clients.
    `Run anyway`.
 4. Choose the knowledge-base folder. The default is
    `%USERPROFILE%\Documents\Cortex-KB`; it may start empty.
-5. Keep `Index everything in this folder` so documents at the root or in any
-   subfolder become searchable. The advanced `Organize into sections` mode
-   limits indexing to named folders; its defaults are `knowledge` (reference),
-   `projects` (work), and `notes` (free-form notes).
+5. By default, Cortex uses `Index everything in this folder` and the shared
+   background service. Check `Customize advanced options` on the folder page
+   only if you want to switch to `Organize into sections` (`knowledge`,
+   `projects`, `notes`) or change the startup mode.
 6. On the completion page, keep `Launch Cortex Companion` selected and click
    `Finish`. Installation never starts indexing.
-7. In Companion, open `Local database`, then select `Synchronize local documents`
-   when ready. Duration depends on the number and size of your documents; follow
-   the result there. Then restart the registered AI applications.
+7. In Companion, click `Update my documents` on the `Home` screen when ready
+   (or open `Synchronization`). Duration depends on the number and size of
+   your documents; follow the result there. Then restart the registered AI
+   applications.
 
 Installation does not require administrator privileges. Cortex is installed
 under `%LOCALAPPDATA%\Programs\Cortex`. New terminals opened after installation
@@ -78,13 +79,13 @@ For first use:
 2. Verify the `Knowledge base folder`. To change it, choose an existing folder,
    then select `Save the folder`.
 3. Add documents to that folder.
-4. Open `Local database`, then select `Synchronize local documents`. The screen
-   remains available to follow the result and inspect details if the operation
-   fails.
+4. Click `Update my documents` on `Home` (or open `Synchronization` and select
+   `Synchronize local documents`). The screen remains available to follow the
+   result and inspect details if the operation fails.
 
-Companion follows the Windows language. To read it in another language it ships,
-choose one under `Interface language` in `Settings`; `Windows language` restores
-the default. The change applies the next time Companion starts.
+Companion follows the Windows language and theme. To change them, open
+`Appearance and language` in `Settings`; `Follow Windows` restores the default.
+A language change applies the next time Companion starts.
 
 Two technical shortcuts remain available in the Start menu:
 

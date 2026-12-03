@@ -419,3 +419,14 @@ def test_installer_supports_server_mode_and_gui_team_profile_pages() -> None:
     assert "SetEnvironmentVariable('CORTEX_SERVER_MODE', SelectedServerMode)" in script
     assert "ProfilePage.Values[0] := CommandLineValue('PROFILE');" in script
     assert "ProfilePath := Trim(ProfilePage.Values[0]);" in script
+
+
+def test_installer_streamlines_wizard_with_advanced_options_and_home_sync_hint() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+
+    assert "AdvancedOptionsCheckBox: TNewCheckBox;" in script
+    assert "not AdvancedOptionsCheckBox.Checked" in script
+    assert "Update my documents on the Home screen in Cortex Companion" in script
+    assert "Mettre à jour mes documents depuis l'écran Accueil de Cortex Companion" in script
+    assert "IndexModePage.ID" in script
+    assert "ServerModePage.ID" in script

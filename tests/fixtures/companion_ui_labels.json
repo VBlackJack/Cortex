@@ -303,6 +303,16 @@
       "en": "Published generation"
     },
     {
+      "key": "GuideAiTools",
+      "fr": "5. Connecter vos outils d'IA (facultatif)",
+      "en": "5. Connect your AI tools (optional)"
+    },
+    {
+      "key": "GuideAiToolsAction",
+      "fr": "Ouvrir les réglages outils IA",
+      "en": "Open AI tools settings"
+    },
+    {
       "key": "GuideConfigure",
       "fr": "Choisir et enregistrer mes documents",
       "en": "Choose and save my documents"
@@ -998,6 +1008,11 @@
       "en": "Next run"
     },
     {
+      "key": "SchedulingQuickTimesLabel",
+      "fr": "Heures rapides",
+      "en": "Quick times"
+    },
+    {
       "key": "SchedulingResultNothingToDo",
       "fr": "Rien à faire, rien de nouveau à publier",
       "en": "Nothing to do, nothing new to publish"
@@ -1014,8 +1029,8 @@
     },
     {
       "key": "SchedulingStartTimeLabel",
-      "fr": "Heure locale de départ (HH:mm)",
-      "en": "Local start time (HH:mm)"
+      "fr": "Heure de début quotidienne (HH:mm, ex. 02:00)",
+      "en": "Daily start time (HH:mm, e.g. 02:00)"
     },
     {
       "key": "SchedulingStateActive",
@@ -1104,8 +1119,8 @@
     },
     {
       "key": "SearchGoToSync",
-      "fr": "Ouvrir Base locale pour synchroniser",
-      "en": "Open Local database to synchronize"
+      "fr": "Ouvrir Synchronisation",
+      "en": "Open Synchronization"
     },
     {
       "key": "SearchModeAuto",
@@ -1156,6 +1171,16 @@
       "key": "SearchSection",
       "fr": "Section (facultatif)",
       "en": "Section (optional)"
+    },
+    {
+      "key": "SettingsAppearanceDescription",
+      "fr": "Choisissez le thème visuel et la langue de l'interface.",
+      "en": "Choose the visual theme and interface language."
+    },
+    {
+      "key": "SettingsAppearanceTitle",
+      "fr": "Apparence et langue",
+      "en": "Appearance and language"
     },
     {
       "key": "SettingsBrowseCliAccessibleName",
@@ -1309,8 +1334,8 @@
     },
     {
       "key": "SettingsGoToConfluence",
-      "fr": "Configurer dans Pages Confluence",
-      "en": "Configure in Confluence pages"
+      "fr": "Ouvrir Mes sources",
+      "en": "Open My sources"
     },
     {
       "key": "SettingsHealthCheckNow",
@@ -1406,6 +1431,16 @@
       "key": "SettingsLoading",
       "fr": "Initialisation de Cortex Companion en cours...",
       "en": "Initializing Cortex Companion..."
+    },
+    {
+      "key": "SettingsPreferencesSave",
+      "fr": "Enregistrer apparence et langue",
+      "en": "Save appearance and language"
+    },
+    {
+      "key": "SettingsPreferencesSaved",
+      "fr": "Apparence et langue enregistrées.",
+      "en": "Appearance and language saved."
     },
     {
       "key": "SettingsProfilesApplyCancelled",
@@ -1566,6 +1601,11 @@
       "key": "SettingsServerTitle",
       "fr": "Service d'IA en arrière-plan",
       "en": "Background AI service"
+    },
+    {
+      "key": "SettingsThemeSystem",
+      "fr": "Suivre Windows",
+      "en": "Follow Windows"
     },
     {
       "key": "ShortcutRefreshHint",
@@ -1823,11 +1863,6 @@
       "en": "Reading the last local state..."
     },
     {
-      "key": "SyncNavigation",
-      "fr": "Base locale",
-      "en": "Local database"
-    },
-    {
       "key": "SyncNeverRun",
       "fr": "Jamais synchronisé",
       "en": "Never synchronized"
@@ -1891,11 +1926,6 @@
       "key": "SyncTechnicalDetails",
       "fr": "Afficher les détails techniques",
       "en": "Show technical details"
-    },
-    {
-      "key": "SyncTitle",
-      "fr": "Base locale",
-      "en": "Local database"
     },
     {
       "key": "TechnicalDetailsHeader",

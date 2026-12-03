@@ -84,8 +84,9 @@ runtime .NET n'est à installer séparément.
 5. Dans Companion, ouvrir `Réglages` pour vérifier le dossier de la base de
    connaissances. L'exécutable Cortex installé avec Companion est détecté
    automatiquement.
-6. Déposer vos documents dans ce dossier, ouvrir `Base locale`, puis choisir
-   `Synchroniser les documents locaux`.
+6. Déposer vos documents dans ce dossier, cliquer sur
+   `Mettre à jour mes documents` depuis `Accueil` (ou ouvrir `Synchronisation`
+   et choisir `Synchroniser les documents locaux`).
 7. Redémarrer votre application IA : Cortex y apparaît comme serveur MCP.
 
 Companion permet ensuite de synchroniser, planifier, diagnostiquer et configurer

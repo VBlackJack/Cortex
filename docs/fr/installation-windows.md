@@ -22,18 +22,17 @@ configure les clients MCP pris en charge.
    inconnu ; choisir alors `Informations complémentaires`, puis
    `Exécuter quand même`.
 4. Choisir le dossier de base de connaissances. Le défaut est
-   `%USERPROFILE%\Documents\Cortex-KB`; il peut rester vide au départ.
-5. Garder `Tout indexer dans ce dossier` pour que les documents posés à la
-   racine ou dans n'importe quel sous-dossier soient cherchables. Le mode
-   avancé `Organiser en sections` limite l'indexation aux dossiers indiqués ;
-   les défauts sont `knowledge` (référence), `projects` (travail) et `notes`
-   (notes libres).
+   `%USERPROFILE%\Documents\Cortex-KB` ; il peut rester vide au départ.
+5. Par défaut, Cortex choisit `Tout indexer dans ce dossier` et le mode service
+   partagé. Cocher `Personnaliser les options avancées` sur la page du dossier
+   uniquement pour passer en `Organiser en sections` (`knowledge`,
+   `projects`, `notes`) ou modifier le mode de démarrage.
 6. Sur la page de fin, laisser `Lancer Cortex Companion` coché et cliquer sur
    `Terminer`. L'installation ne lance jamais l'indexation.
-7. Dans Companion, ouvrir `Base locale`, puis choisir `Synchroniser les documents
-   locaux` au moment souhaité. La durée dépend du nombre et de la taille des
-   documents ; suivre le résultat dans cet écran. Redémarrer ensuite les
-   applications IA enregistrées.
+7. Dans Companion, cliquer sur `Mettre à jour mes documents` depuis l'écran
+   `Accueil` au moment souhaité (ou ouvrir `Synchronisation`). La durée dépend
+   du nombre et de la taille des documents ; suivre le résultat dans cet écran.
+   Redémarrer ensuite les applications IA enregistrées.
 
 L'installation ne demande pas de droits administrateur. Cortex est installé
 dans `%LOCALAPPDATA%\Programs\Cortex`. Les nouveaux terminaux ouverts après
@@ -86,14 +85,14 @@ guidée. Pour le premier usage :
 2. Vérifier le `Dossier de la base de connaissances`. Pour le changer, choisir
    un dossier existant, puis `Enregistrer le dossier`.
 3. Ajouter les documents dans ce dossier.
-4. Ouvrir `Base locale`, puis choisir `Synchroniser les documents locaux`.
-   L'écran reste utilisable pour suivre le résultat et consulter les détails en
-   cas d'échec.
+4. Cliquer sur `Mettre à jour mes documents` depuis `Accueil` (ou ouvrir
+   `Synchronisation` et choisir `Synchroniser les documents locaux`). L'écran
+   reste utilisable pour suivre le résultat et consulter les détails en cas
+   d'échec.
 
-Companion suit la langue de Windows. Pour le lire dans une autre langue qu'il
-fournit, en choisir une sous `Langue de l'interface` dans `Réglages` ;
-`Langue de Windows` rétablit le défaut. Le changement s'applique au prochain
-démarrage de Companion.
+Companion suit la langue et le thème de Windows. Pour les modifier, ouvrir
+`Apparence et langue` dans `Réglages` ; `Suivre Windows` rétablit le défaut. Un
+changement de langue s'applique au prochain démarrage de Companion.
 
 Deux raccourcis techniques restent disponibles dans le menu Démarrer :
 

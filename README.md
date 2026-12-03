@@ -79,8 +79,8 @@ runtime is required.
    Indexing only starts when you request synchronization in Companion.
 5. In Companion, open `Settings` and verify the knowledge-base folder. The
    Cortex executable installed with Companion is detected automatically.
-6. Drop your documents in that folder, open `Local database`, then select
-   `Synchronize local documents`.
+6. Drop your documents in that folder, click `Update my documents` on `Home` (or
+   open `Synchronization` and select `Synchronize local documents`).
 7. Restart your AI application: Cortex shows up there as an MCP server.
 
 Companion then lets you synchronize, schedule, diagnose, and configure Cortex
