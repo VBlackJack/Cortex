@@ -17,10 +17,12 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Sequence
+from typing import Any
 
 from _version import __version__
 
 _VERSION_ARGUMENT = "--version"
+_EXIT_USAGE_ERROR = 2
 
 
 def _write_version_and_exit_if_requested(arguments: Sequence[str]) -> None:
@@ -53,16 +55,6 @@ def _relay_shared_serve_and_exit_if_configured(arguments: Sequence[str]) -> None
         raise SystemExit(0)
 
 
-def _run_purge_and_exit_if_requested(arguments: Sequence[str]) -> None:
-    """Run `cortex purge` before model payload validation or TLS bootstrap."""
-    if not arguments or arguments[0] != "purge":
-        return
-
-    from purge_command import main as purge_main
-
-    raise SystemExit(purge_main(list(arguments[1:])))
-
-
 def _run_early_subcommand_if_requested(
     arguments: Sequence[str],
     command: str,
@@ -76,7 +68,7 @@ def _run_early_subcommand_if_requested(
 
     from confluence_writer.constants import EXIT_ERROR, EXIT_INTERRUPTED, EXIT_INVALID_INPUT
 
-    module = importlib.import_module(module_name)
+    module: Any = importlib.import_module(module_name)
     try:
         code = int(module.main(list(arguments[1:])))
     except KeyboardInterrupt:
@@ -86,15 +78,26 @@ def _run_early_subcommand_if_requested(
         if exc.code is None:
             code = 0
         elif isinstance(exc.code, int):
-            code = EXIT_INVALID_INPUT if exc.code == 2 else exc.code
+            code = EXIT_INVALID_INPUT if exc.code == _EXIT_USAGE_ERROR else exc.code
         else:
             code = EXIT_ERROR
     raise SystemExit(code)
 
 
+def _run_daemon_control_if_requested(arguments: Sequence[str]) -> None:
+    """Fast-path `cortex daemon` control subcommands while keeping `run` on full bootstrap."""
+    if not arguments or arguments[0] != "daemon":
+        return
+    if len(arguments) >= 2 and arguments[1] == "run":
+        return
+    _run_early_subcommand_if_requested(arguments, "daemon", "daemon_command")
+
+
 _write_version_and_exit_if_requested(sys.argv[1:])
 _relay_shared_serve_and_exit_if_configured(sys.argv[1:])
-_run_purge_and_exit_if_requested(sys.argv[1:])
+_run_early_subcommand_if_requested(sys.argv[1:], "purge", "purge_command")
+_run_early_subcommand_if_requested(sys.argv[1:], "config", "config_command")
+_run_daemon_control_if_requested(sys.argv[1:])
 _run_early_subcommand_if_requested(sys.argv[1:], "profile", "profile_command")
 _run_early_subcommand_if_requested(sys.argv[1:], "stats", "stats_command")
 

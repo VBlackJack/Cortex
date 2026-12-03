@@ -132,6 +132,7 @@ files = [
     "eval",
     "packaging/archive_portable.py",
     "packaging/build_executable.py",
+    "packaging/cortex_launcher.py",
     "packaging/license_bundle.py",
     "packaging/windows/build_installer.py",
 ]

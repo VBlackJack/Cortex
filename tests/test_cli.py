@@ -216,3 +216,18 @@ def test_subcommand_other_exits_keep_their_status(
     with pytest.raises(SystemExit) as raised:
         cli.main(["doctor", "--help"])
     assert raised.value.code == 0
+
+
+def test_config_dispatches_before_activate_if_embedded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    offline_module = ModuleType("offline_models")
+    offline_module.activate_if_embedded = lambda: calls.append("offline")  # type: ignore[attr-defined]
+    config_module = ModuleType("config_command")
+    config_module.main = lambda args: calls.append(f"config:{','.join(args)}") or 0  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "offline_models", offline_module)
+    monkeypatch.setitem(sys.modules, "config_command", config_module)
+
+    assert cli.main(["config", "server", "--json"]) == 0
+    assert calls == ["config:server,--json"]
