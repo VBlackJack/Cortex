@@ -112,6 +112,16 @@ english.CompanionCleanupFailed=Cortex Companion could not safely remove its owne
 english.ProfileInvalid=The /PROFILE path must not contain double quotes.
 english.ProfileNotFound=The profile file passed to /PROFILE was not found:
 english.ProfileApplyFailed=Applying the team profile passed to /PROFILE failed
+english.ServerModeCaption=AI server startup mode
+english.ServerModeDescription=Choose how Cortex runs when your AI apps connect.
+english.ServerModeSubCaption=Recommended: one shared background service saves memory and starts faster across AI tools.
+english.SharedServerMode=Shared background service (recommended)
+english.PerClientServerMode=Separate instance per AI app
+english.ServerModeFailed=Server mode must be shared or per-client.
+english.ProfilePageCaption=Team profile (optional)
+english.ProfilePageDescription=Optionally choose a shared team profile file (.toml) prepared by your team.
+english.ProfilePageSubCaption=Leave blank to set up your own workspace, or browse for a team profile file.
+english.ProfilePageLabel=Team profile file (.toml):
 french.ReinstallCaption=Configuration Cortex existante
 french.ReinstallDescription=Choisissez ce que cette installation doit faire de votre configuration actuelle.
 french.ReinstallSubCaption=Garder conserve la configuration et l'index. Réinitialiser efface les données Cortex générées, puis applique le dossier et le mode choisis aux pages suivantes.
@@ -144,6 +154,16 @@ french.CompanionCleanupFailed=Cortex Companion n'a pas pu retirer de façon sûr
 french.ProfileInvalid=Le chemin /PROFILE ne doit pas contenir de guillemets doubles.
 french.ProfileNotFound=Le fichier de profil passé à /PROFILE est introuvable :
 french.ProfileApplyFailed=L'application du profil d'équipe passé à /PROFILE a échoué
+french.ServerModeCaption=Mode de démarrage du service IA
+french.ServerModeDescription=Choisissez comment Cortex s'exécute lorsque vos outils d'IA se connectent.
+french.ServerModeSubCaption=Recommandé : un seul service partagé en arrière-plan économise la mémoire entre plusieurs outils d'IA.
+french.SharedServerMode=Service partagé en arrière-plan (recommandé)
+french.PerClientServerMode=Instance séparée par outil d'IA
+french.ServerModeFailed=Le mode du serveur doit être shared ou per-client.
+french.ProfilePageCaption=Profil d'équipe (facultatif)
+french.ProfilePageDescription=Importez éventuellement un fichier de profil partagé (.toml) préparé par votre équipe.
+french.ProfilePageSubCaption=Laissez vide pour une configuration personnelle, ou sélectionnez un fichier de profil d'équipe.
+french.ProfilePageLabel=Fichier de profil d'équipe (.toml) :
 
 [InstallDelete]
 ; Drop the runtime of a previous directory build so no stale module survives an upgrade.
@@ -175,6 +195,8 @@ var
   KnowledgeBasePage: TInputDirWizardPage;
   IndexModePage: TInputOptionWizardPage;
   SectionsPage: TInputQueryWizardPage;
+  ServerModePage: TInputOptionWizardPage;
+  ProfilePage: TInputFileWizardPage;
   KnowledgeBasePath: String;
   ProfilePath: String;
   ExistingConfigDetected: Boolean;
@@ -252,9 +274,22 @@ begin
     Result := Trim(SectionsPage.Values[0]);
 end;
 
+function SelectedServerMode: String;
+begin
+  if WizardSilent then
+    Result := Lowercase(CommandLineValue('SERVERMODE'))
+  else if ServerModePage.SelectedValueIndex = 1 then
+    Result := 'per-client'
+  else
+    Result := 'shared';
+  if Result = '' then
+    Result := 'shared';
+end;
+
 procedure InitializeWizard;
 var
   InitialPath: String;
+  InitialServerMode: String;
 begin
   ExistingConfigDetected := FileExists(
     ExpandConstant('{userappdata}\Cortex\config.toml')
@@ -308,6 +343,35 @@ begin
   );
   SectionsPage.Add(CustomMessage('SectionsList'), False);
   SectionsPage.Values[0] := 'knowledge,projects,notes';
+
+  ServerModePage := CreateInputOptionPage(
+    SectionsPage.ID,
+    CustomMessage('ServerModeCaption'),
+    CustomMessage('ServerModeDescription'),
+    CustomMessage('ServerModeSubCaption'),
+    True,
+    False
+  );
+  ServerModePage.Add(CustomMessage('SharedServerMode'));
+  ServerModePage.Add(CustomMessage('PerClientServerMode'));
+  InitialServerMode := Lowercase(CommandLineValue('SERVERMODE'));
+  if InitialServerMode = 'per-client' then
+    ServerModePage.SelectedValueIndex := 1
+  else
+    ServerModePage.SelectedValueIndex := 0;
+
+  ProfilePage := CreateInputFilePage(
+    ServerModePage.ID,
+    CustomMessage('ProfilePageCaption'),
+    CustomMessage('ProfilePageDescription'),
+    CustomMessage('ProfilePageSubCaption')
+  );
+  ProfilePage.Add(
+    CustomMessage('ProfilePageLabel'),
+    'Team profile files (*.toml)|*.toml|All files (*.*)|*.*',
+    '.toml'
+  );
+  ProfilePage.Values[0] := CommandLineValue('PROFILE');
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -317,14 +381,18 @@ begin
       (PageID = ReinstallPage.ID) or
       (PageID = KnowledgeBasePage.ID) or
       (PageID = IndexModePage.ID) or
-      (PageID = SectionsPage.ID)
+      (PageID = SectionsPage.ID) or
+      (PageID = ServerModePage.ID) or
+      (PageID = ProfilePage.ID)
   else if (PageID = ReinstallPage.ID) then
     Result := not ExistingConfigDetected
   else if KeepExistingConfiguration then
     Result :=
       (PageID = KnowledgeBasePage.ID) or
       (PageID = IndexModePage.ID) or
-      (PageID = SectionsPage.ID)
+      (PageID = SectionsPage.ID) or
+      (PageID = ServerModePage.ID) or
+      (PageID = ProfilePage.ID)
   else
     Result :=
       (PageID = SectionsPage.ID) and
@@ -366,6 +434,8 @@ begin
     Exit;
   end;
   ProfilePath := CommandLineValue('PROFILE');
+  if (ProfilePath = '') and (not WizardSilent) and (not KeepExistingConfiguration) then
+    ProfilePath := Trim(ProfilePage.Values[0]);
   if ProfilePath <> '' then
   begin
     if Pos('"', ProfilePath) > 0 then
@@ -395,6 +465,11 @@ begin
   if (SelectedIndexMode = 'sections') and (Trim(SelectedSections) = '') then
   begin
     Result := CustomMessage('SectionsFailed');
+    Exit;
+  end;
+  if (SelectedServerMode <> 'shared') and (SelectedServerMode <> 'per-client') then
+  begin
+    Result := CustomMessage('ServerModeFailed');
     Exit;
   end;
   if not DirExists(KnowledgeBasePath) and not ForceDirectories(KnowledgeBasePath) then
@@ -582,6 +657,11 @@ begin
     end
     else
       SetEnvironmentVariable('CORTEX_INDEX_SECTIONS', '');
+    if not SetEnvironmentVariable('CORTEX_SERVER_MODE', SelectedServerMode) then
+    begin
+      MarkSetupFailure(CustomMessage('EnvironmentFailed'));
+      Exit;
+    end;
   end;
 
   WizardForm.StatusLabel.Caption := CustomMessage('Configuring');

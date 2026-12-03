@@ -247,6 +247,21 @@ def _environment_index_mode(
     return mode
 
 
+def _environment_server_mode(
+    environ: Mapping[str, str], path: Path
+) -> str | None:
+    raw = environ.get("CORTEX_SERVER_MODE")
+    if raw is None or not raw.strip():
+        return None
+    mode = raw.strip().lower()
+    if mode not in SERVER_MODES:
+        raise _error(
+            f"Environment variable CORTEX_SERVER_MODE must be one of: {', '.join(SERVER_MODES)}.",
+            path,
+        )
+    return mode
+
+
 def _environment_sections(
     environ: Mapping[str, str], path: Path
 ) -> frozenset[str] | None:
@@ -427,9 +442,11 @@ def load_user_config(
         kb_path = env_kb_path
     # Installer onboarding choices initialize a new config; they never override
     # a persisted user decision on a later setup or reinstall.
+    server_settings: dict[str, Any] = _server_table(data, config_path)
     if not data:
         env_index_mode = _environment_index_mode(values, config_path)
         env_sections = _environment_sections(values, config_path)
+        env_server_mode = _environment_server_mode(values, config_path)
         if env_index_mode == "whole":
             index_whole_folder = True
             included_sections = GENERIC_INCLUDED_SECTIONS
@@ -441,6 +458,8 @@ def load_user_config(
                 "CORTEX_INDEX_SECTIONS requires CORTEX_INDEX_MODE=sections.",
                 config_path,
             )
+        if env_server_mode is not None:
+            server_settings = {**server_settings, "server_mode": env_server_mode}
     env_lock_path = values.get("CORTEX_WRITE_LOCK_PATH", "").strip().strip('"')
     if env_lock_path:
         write_lock_path = env_lock_path
@@ -480,7 +499,7 @@ def load_user_config(
         write_lock_path=write_lock_path,
         write_lock_timeout_seconds=write_lock_timeout,
         section_roots=section_roots,
-        **_server_table(data, config_path),
+        **server_settings,
     )
 
 
