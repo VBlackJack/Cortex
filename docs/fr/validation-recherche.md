@@ -52,8 +52,8 @@ respectant la structure de `eval/retrieval_corpus.json`.
 Le rapport contient l'empreinte du corpus, les modèles et versions de dépendances,
 le rappel, le MRR, le nDCG et la latence p95 du défaut réel et des stratégies
 vectorielle, hybride et avec reranking. Plusieurs fragments du même document ne
-gonflent pas le rappel. Le défaut est désormais le vectoriel multilingue.
-La CLI `--retrieval-mode` et MCP `retrieval_mode` acceptent `vector`, `hybrid` ou `rerank`.
+gonflent pas le rappel. Le défaut est désormais la recherche hybride bilingue (vectoriel + lexical RRF).
+La CLI `--retrieval-mode` et MCP `retrieval_mode` acceptent `hybrid`, `vector` ou `rerank`.
 
 La CI et la release exécutent ce benchmark avec
 `--acceptance eval/retrieval_acceptance.json`. La politique lie le hash exact du

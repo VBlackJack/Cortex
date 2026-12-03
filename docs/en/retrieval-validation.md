@@ -47,8 +47,8 @@ dataset. Supply `--corpus` to use a reviewed dataset with the same JSON structur
 The report records the corpus SHA-256, model/package identities, platform, recall,
 MRR, nDCG and p95 latency for the actual default, vector, hybrid and reranked
 retrieval. Duplicate chunks cannot inflate document-level recall. The default is
-multilingual vector retrieval. CLI `--retrieval-mode` and MCP `retrieval_mode`
-accept `vector`, `hybrid` or `rerank`.
+bilingual hybrid retrieval (vector + lexical RRF). CLI `--retrieval-mode` and MCP `retrieval_mode`
+accept `hybrid`, `vector` or `rerank`.
 
 CI and release run this benchmark with `--acceptance eval/retrieval_acceptance.json`.
 The policy binds the exact corpus hash and top-k to 15 distinct questions per

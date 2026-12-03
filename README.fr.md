@@ -198,7 +198,7 @@ cortex setup --yes --kb-path "D:\Documents\Connaissances"
 
 | Outil | Description |
 |---|---|
-| `cortex_search` | Recherche vectorielle multilingue par défaut ; `retrieval_mode` facultatif (`vector`, `hybrid`, `rerank`). Paramètres : `query`, `section`, `top_k` (1-10), filtres source/auteur et plages de dates de création/mise à jour. |
+| `cortex_search` | Recherche hybride bilingue (vectoriel + lexical RRF) par défaut ; `retrieval_mode` facultatif (`hybrid`, `vector`, `rerank`). Paramètres : `query`, `section`, `top_k` (1-10), filtres source/auteur et plages de dates de création/mise à jour. |
 | `cortex_sync` | Déclenche un sync incrémental du dossier choisi et, sur un sync complet, de la génération documentaire courante. |
 | `cortex_list_sections` | Liste les sections incluses et les dossiers "out of policy". |
 | `cortex_freshness` | Résumé en lecture seule de la fraîcheur du vault et de l'ingestion. Paramètres : `section` (optionnel), `include_entries` (`false` par défaut). |

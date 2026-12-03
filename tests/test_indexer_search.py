@@ -77,8 +77,27 @@ def test_vector_evaluation_does_not_touch_lexical_or_reranker(
 
     monkeypatch.setattr(indexer, "LexicalIndex", forbidden)
     monkeypatch.setattr(indexer, "rerank_fused_hits", forbidden)
-    assert indexer.search("test").mode == "vector-only"
-    assert indexer.search("test").fallback_reason is None
+    assert indexer.search("test", retrieval_mode="vector").mode == "vector-only"
+    assert indexer.search("test", retrieval_mode="vector").fallback_reason is None
+
+
+def test_default_retrieval_mode_is_hybrid(monkeypatch: pytest.MonkeyPatch) -> None:
+    from index_contract import DEFAULT_RETRIEVAL_MODE
+
+    assert DEFAULT_RETRIEVAL_MODE == "hybrid"
+    monkeypatch.setattr(indexer, "get_collection", Collection)
+    monkeypatch.setattr(indexer, "LexicalIndex", Lexical)
+    monkeypatch.setattr(
+        indexer, "rerank_fused_hits", lambda *args: pytest.fail("Unexpected rerank")
+    )
+    results = indexer.search("test")
+    assert results.mode == "hybrid"
+    assert results.fallback_reason is None
+
+    monkeypatch.setattr(indexer, "LexicalIndex", lambda: Lexical(present=False))
+    fallback = indexer.search("test")
+    assert fallback.mode == "vector-only"
+    assert fallback.fallback_reason is not None
 
 
 def test_hybrid_evaluation_skips_reranker(monkeypatch: pytest.MonkeyPatch) -> None:

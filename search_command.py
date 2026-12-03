@@ -51,7 +51,7 @@ def build_parser(prog: str = "cortex search") -> argparse.ArgumentParser:
     parser.add_argument("--source-kind", choices=sorted(SOURCE_KINDS), help="Restrict source kind")
     parser.add_argument(
         "--retrieval-mode", choices=RETRIEVAL_MODES, default=DEFAULT_RETRIEVAL_MODE,
-        help="Search strategy: vector (default), hybrid, or rerank",
+        help="Search strategy: hybrid (default), vector, or rerank",
     )
     return parser
 
