@@ -265,3 +265,27 @@ async def test_relay_exits_cleanly_when_in_process_backend_closes(
 
     assert connection.closed is True
     assert failed_in_flight["count"] == 1
+
+
+def test_wake_gap_clears_pre_sleep_failure_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import daemon_contract
+
+    clock = {"now": 100.0}
+    monkeypatch.setattr(daemon_relay.time, "monotonic", lambda: clock["now"])
+    relay = _relay(tmp_path)
+
+    for step in range(RELAY_FAILURE_LIMIT - 1):
+        clock["now"] += 1.0 + step * 0.1
+        assert relay._record_failure() is False
+
+    clock["now"] += daemon_contract.WAKE_GAP_THRESHOLD_SECONDS + 5.0
+    assert relay._record_failure() is False
+    assert len(relay._failures) == 1
+
+    outcomes = []
+    for _ in range(RELAY_FAILURE_LIMIT - 1):
+        clock["now"] += 1.0
+        outcomes.append(relay._record_failure())
+    assert outcomes[-1] is True

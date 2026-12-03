@@ -138,6 +138,8 @@ SYNC_DRAIN_TIMEOUT_SECONDS: Final = 300.0
 
 CONFIG_POLL_INTERVAL_SECONDS: Final = 2.0
 MONITOR_INTERVAL_SECONDS: Final = 0.5
+WAKE_GAP_THRESHOLD_SECONDS: Final = 60.0
+"""Monotonic jump above which the monitor assumes host sleep/hibernation occurred."""
 STOP_WAIT_TIMEOUT_SECONDS: Final = 60.0
 DAEMON_EXIT_POLL_SECONDS: Final = 0.1
 
