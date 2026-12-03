@@ -137,7 +137,16 @@ _HASH = "a" * 64
             {"operation": "set-server-mode", "mode": "shared", "expected_hash": _HASH},
         ),
         (["daemon", "status", "--json"], "daemon", {"operation": "status", "json": True}),
-        (["daemon", "stop", "--wait"], "daemon", {"operation": "stop", "wait": True}),
+        (
+            ["daemon", "stop", "--wait"],
+            "daemon",
+            {"operation": "stop", "wait": True, "json": False},
+        ),
+        (
+            ["daemon", "stop", "--wait", "--json"],
+            "daemon",
+            {"operation": "stop", "wait": True, "json": True},
+        ),
         (["stats", "--json"], "stats", {"days": None, "all": False, "json": True}),
         (["stats", "--days", "7", "--json"], "stats", {"days": 7, "all": False, "json": True}),
         (["stats", "--all", "--json"], "stats", {"days": None, "all": True, "json": True}),
