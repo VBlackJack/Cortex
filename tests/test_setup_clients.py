@@ -795,3 +795,94 @@ def test_yes_flag_skips_interactive_legacy_migration(
     with pytest.raises(SystemExit):
         setup_config.main(["--clients", "none"])
     assert calls == ["migrate"]
+
+
+def test_register_json_emits_clean_schema_v1_payload(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    claude, _codex, _gemini = _make_detected_paths(tmp_path)
+    monkeypatch.setattr(setup_config, "detect_python", lambda: sys.executable)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+
+    def fake_register(
+        python_exe: str,
+        *,
+        clients: str | None = None,
+        quiet: bool = False,
+        **_kwargs: object,
+    ) -> list[setup_config.ClientResult]:
+        assert python_exe == sys.executable
+        assert clients == "all"
+        assert quiet is True
+        return [
+            setup_config.ClientResult("claude-desktop", "OK", f"updated {claude}", changed=True),
+            setup_config.ClientResult("cursor", "SKIP", "client not installed"),
+            setup_config.ClientResult("vscode", "FAIL", "permission denied"),
+        ]
+
+    monkeypatch.setattr(setup_config, "register_clients", fake_register)
+
+    with pytest.raises(SystemExit) as exc:
+        setup_config.main(["--yes", "--clients", "all", "--json"])
+
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload == {
+        "schema_version": 1,
+        "action": "register",
+        "all_successful": False,
+        "registered_count": 1,
+        "failed_count": 1,
+        "skipped_count": 1,
+        "clients": [
+            {
+                "name": "claude-desktop",
+                "status": "OK",
+                "message": f"updated {claude}",
+                "successful": True,
+            },
+            {
+                "name": "cursor",
+                "status": "SKIP",
+                "message": "client not installed",
+                "successful": True,
+            },
+            {
+                "name": "vscode",
+                "status": "FAIL",
+                "message": "permission denied",
+                "successful": False,
+            },
+        ],
+    }
+
+
+def test_register_json_requires_yes_when_not_doctor() -> None:
+    with pytest.raises(SystemExit) as exc:
+        setup_config.main(["--clients", "all", "--json"])
+
+    assert exc.value.code == 2
+
+
+def test_register_clients_quiet_writes_no_stdout(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _make_detected_paths(tmp_path)
+    results = setup_config.register_clients(
+        sys.executable,
+        clients="all",
+        environ={"APPDATA": str(tmp_path / "appdata")},
+        home=tmp_path / "home",
+        which=_which({}),
+        quiet=True,
+    )
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert any(result.client == "claude-desktop" and result.successful for result in results)
+    assert any(result.client == "vscode" and result.status == "SKIP" for result in results)

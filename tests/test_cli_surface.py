@@ -194,8 +194,22 @@ def test_a_line_the_console_would_refuse_is_refused_here(arguments: list[str]) -
 
 
 def test_a_command_without_machine_parser_is_reported_as_such_not_as_a_usage_error() -> None:
-    with pytest.raises(cli_surface.UnsupportedInvocationError, match="cortex doctor"):
-        cli_surface.parse_invocation(["doctor", "--json"])
+    with pytest.raises(cli_surface.UnsupportedInvocationError, match="cortex check"):
+        cli_surface.parse_invocation(["check", "--clients", "all"])
+
+
+def test_doctor_and_register_are_exposed_as_machine_commands() -> None:
+    parsed_doctor = cli_surface.parse_invocation(["doctor", "--json"])
+    assert parsed_doctor.command == "doctor"
+    assert parsed_doctor.namespace.json is True
+
+    parsed_register = cli_surface.parse_invocation(
+        ["register", "--yes", "--clients", "all", "--json"]
+    )
+    assert parsed_register.command == "register"
+    assert parsed_register.namespace.yes is True
+    assert parsed_register.namespace.clients == "all"
+    assert parsed_register.namespace.json is True
 
 
 def test_machine_commands_are_a_subset_of_the_root_commands() -> None:
