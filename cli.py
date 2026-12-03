@@ -170,6 +170,10 @@ def _dispatch(namespace: argparse.Namespace, arguments: list[str]) -> int:
         from bundle_command import main as bundle_main
 
         return bundle_main(arguments)
+    if namespace.command == "config":
+        from config_command import main as config_main
+
+        return config_main(arguments)
     if namespace.command == "daemon":
         from daemon_command import main as daemon_main
 
@@ -231,10 +235,6 @@ def _dispatch(namespace: argparse.Namespace, arguments: list[str]) -> int:
         from confluence_writer.cli import main as confluence_main
 
         return confluence_main(arguments)
-    if namespace.command == "config":
-        from config_command import main as config_main
-
-        return config_main(arguments)
     if namespace.command == "doctor":
         from user_config import CortexConfigError
 

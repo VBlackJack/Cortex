@@ -377,6 +377,90 @@ def test_launcher_stats_fast_path_skips_truststore_and_models(
     assert calls == ["stats:--json"]
 
 
+def test_launcher_purge_usage_error_maps_to_invalid_input(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    truststore_module = ModuleType("truststore")
+    truststore_module.inject_into_ssl = lambda: None  # type: ignore[attr-defined]
+    offline_models_module = ModuleType("offline_models")
+    offline_models_module.activate_if_embedded = lambda: None  # type: ignore[attr-defined]
+    offline_models_module.OfflineModelsError = OfflineModelsError  # type: ignore[attr-defined]
+    purge_module = ModuleType("purge_command")
+
+    def _usage_fail(_args: list[str]) -> int:
+        raise SystemExit(2)
+
+    purge_module.main = _usage_fail  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "truststore", truststore_module)
+    monkeypatch.setitem(sys.modules, "offline_models", offline_models_module)
+    monkeypatch.setitem(sys.modules, "purge_command", purge_module)
+    monkeypatch.setattr(sys, "argv", ["cortex.exe", "purge", "--bogus"])
+
+    with pytest.raises(SystemExit) as raised:
+        runpy.run_path(str(LAUNCHER), run_name="test_cortex_launcher")
+
+    assert raised.value.code == EXIT_INVALID_INPUT
+
+
+def test_launcher_config_and_daemon_control_fast_path_skip_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for argv, mod_name, label in (
+        (["cortex.exe", "config", "server", "--json"], "config_command", "config:server,--json"),
+        (["cortex.exe", "daemon", "status", "--json"], "daemon_command", "daemon:status,--json"),
+        (
+            ["cortex.exe", "daemon", "stop", "--wait", "--json"],
+            "daemon_command",
+            "daemon:stop,--wait,--json",
+        ),
+    ):
+        calls: list[str] = []
+        truststore_module = ModuleType("truststore")
+        truststore_module.inject_into_ssl = lambda: calls.append("inject")  # type: ignore[attr-defined]
+        offline_models_module = ModuleType("offline_models")
+        offline_models_module.activate_if_embedded = lambda: calls.append("offline")  # type: ignore[attr-defined]
+        offline_models_module.OfflineModelsError = OfflineModelsError  # type: ignore[attr-defined]
+        cmd_module = ModuleType(mod_name)
+
+        def _fake_cmd(args: list[str], _lbl: str = label) -> int:
+            prefix = _lbl.split(":")[0]
+            calls.append(f"{prefix}:{','.join(args)}")
+            return 0
+
+        cmd_module.main = _fake_cmd  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "truststore", truststore_module)
+        monkeypatch.setitem(sys.modules, "offline_models", offline_models_module)
+        monkeypatch.setitem(sys.modules, mod_name, cmd_module)
+        monkeypatch.setattr(sys, "argv", argv)
+
+        with pytest.raises(SystemExit) as raised:
+            runpy.run_path(str(LAUNCHER), run_name="test_cortex_launcher")
+
+        assert raised.value.code == 0
+        assert calls == [label]
+
+
+def test_launcher_daemon_run_keeps_truststore_and_model_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    truststore_module = ModuleType("truststore")
+    truststore_module.inject_into_ssl = lambda: calls.append("inject")  # type: ignore[attr-defined]
+    offline_models_module = ModuleType("offline_models")
+    offline_models_module.activate_if_embedded = lambda: calls.append("offline")  # type: ignore[attr-defined]
+    offline_models_module.OfflineModelsError = OfflineModelsError  # type: ignore[attr-defined]
+    cli_module = ModuleType("cli")
+    cli_module.main = lambda: calls.append("cli") or 0  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "truststore", truststore_module)
+    monkeypatch.setitem(sys.modules, "offline_models", offline_models_module)
+    monkeypatch.setitem(sys.modules, "cli", cli_module)
+    monkeypatch.setattr(sys, "argv", ["cortex.exe", "daemon", "run"])
+
+    runpy.run_path(str(LAUNCHER), run_name="test_cortex_launcher")
+
+    assert calls == ["inject", "offline"]
+
+
 def test_every_python_source_has_apache_header() -> None:
     excluded_parts = {
         ".git",

@@ -399,3 +399,95 @@ def test_execute_search_payload_records_desktop_metrics(
     assert loaded.records[0]["op"] == "search"
     assert loaded.records[0]["surface"] == "desktop"
     assert loaded.records[0]["section_filtered"] is True
+
+
+@pytest.mark.asyncio
+async def test_daemon_sessions_waiting_on_ready_abort_when_draining(tmp_path: Path) -> None:
+    from types import ModuleType
+
+    from daemon_server import DaemonRuntime
+    from daemon_transport import Connection
+
+    appdata = tmp_path / "appdata"
+    (appdata / "Cortex").mkdir(parents=True)
+    config_path = appdata / "Cortex" / "config.toml"
+    config_path.write_text("schema_version = 1\n", encoding="utf-8")
+    runtime = DaemonRuntime(
+        environ={"APPDATA": str(appdata), "LOCALAPPDATA": str(tmp_path / "local")},
+        address="\\\\.\\pipe\\unused-test",
+        token="ab" * 32,
+        idle_timeout_seconds=0,
+        config_path=config_path,
+    )
+    runtime._server = ModuleType("fake_server")
+    runtime.draining = True
+    runtime._ready.set()
+
+    class _FakeWriter:
+        def write(self, _data: bytes) -> None:
+            raise AssertionError("aborted session should never write")
+
+        async def drain(self) -> None:
+            raise AssertionError("aborted session should never drain")
+
+        def close(self) -> None:
+            pass
+
+        async def wait_closed(self) -> None:
+            pass
+
+    class _FakeReader:
+        async def readline(self) -> bytes:
+            raise AssertionError("aborted session should never read")
+
+    conn = Connection(
+        reader=_FakeReader(),  # type: ignore[arg-type]
+        writer=_FakeWriter(),  # type: ignore[arg-type]
+        peer_pid=None,
+    )
+    await asyncio.wait_for(runtime._serve_session(conn), 2.0)
+    await asyncio.wait_for(runtime._serve_desktop_session(conn), 2.0)
+
+
+def test_daemon_command_stop_json_and_connection_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import daemon_command
+
+    env = {
+        "APPDATA": str(tmp_path / "appdata"),
+        "LOCALAPPDATA": str(tmp_path / "local"),
+    }
+
+    async def _raise_conn(*_args: object, **_kwargs: object) -> tuple[object, object]:
+        raise ConnectionResetError("pipe closed")
+
+    monkeypatch.setattr(daemon_command, "open_daemon", _raise_conn)
+    assert daemon_command.main(["stop", "--wait", "--json"], environ=env) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["contract_version"] == 1
+    assert payload["operation"] == "daemon_stop"
+    assert payload["outcome"] == "unavailable"
+    assert payload["reason"] == "connection_error"
+    assert payload["waited"] is True
+
+    status = daemon_command.status_report(env)
+    assert status.state == "unavailable"
+    assert status.reason == "connection_error"
+
+    class _ClosedConn:
+        async def close(self) -> None:
+            pass
+
+    async def _accepted(*_args: object, **_kwargs: object) -> tuple[_ClosedConn, dict[str, str]]:
+        return _ClosedConn(), {"status": "accepted"}
+
+    monkeypatch.setattr(daemon_command, "open_daemon", _accepted)
+    monkeypatch.setattr(daemon_command, "wait_for_daemon_exit", lambda *_args: True)
+    assert daemon_command.main(["stop", "--wait", "--json"], environ=env) == 0
+    stopped_payload = json.loads(capsys.readouterr().out)
+    assert stopped_payload["outcome"] == "stopped"
+    assert stopped_payload["reason"] is None
+    assert stopped_payload["waited"] is True

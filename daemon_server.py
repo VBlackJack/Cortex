@@ -421,7 +421,7 @@ class DaemonRuntime:
 
         await self._ready.wait()
         server = self._server
-        if server is None:
+        if server is None or self.draining:
             return
         inbound_send, read_stream = anyio.create_memory_object_stream[
             SessionMessage | Exception
@@ -633,7 +633,7 @@ class DaemonRuntime:
 
     async def _serve_desktop_session(self, connection: Connection) -> None:
         await self._ready.wait()
-        if self._server is None:
+        if self._server is None or self.draining:
             return
         write_lock = asyncio.Lock()
         request_limiter = anyio.CapacityLimiter(DESKTOP_MAX_CONCURRENT_REQUESTS)

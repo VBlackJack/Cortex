@@ -18,6 +18,7 @@ from __future__ import annotations
 import html
 import re
 from typing import Final
+from urllib.parse import urlsplit
 
 CONTENT_TRUST_UNTRUSTED: Final[str] = "untrusted_data"
 EXCERPT_TAG_NAME: Final[str] = "cortex_document_excerpt"
@@ -33,12 +34,18 @@ _TAG_BREAKOUT_RE: Final[re.Pattern[str]] = re.compile(
     r"<\s*/?\s*cortex_document_excerpt\b",
     re.IGNORECASE,
 )
+_ALLOWED_MARKDOWN_URI_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
 _STEALTH_CODE_POINTS: Final[frozenset[int]] = frozenset(
     {
+        0x200B,
+        0x200C,
+        0x200D,
         0x200E,
         0x200F,
         *range(0x202A, 0x202F),
+        0x2060,
         *range(0x2066, 0x206A),
+        0xFEFF,
         *range(0xE0000, 0xE0080),
     }
 )
@@ -74,6 +81,24 @@ def sanitize_inline_metadata(value: str) -> str:
     cleaned = strip_stealth_controls(value, preserve_newlines=False)
     collapsed = " ".join(cleaned.split())
     return escape_tag_breakouts(collapsed)
+
+
+def is_safe_markdown_uri(uri: str) -> bool:
+    """Return True only for http/https URIs with a host and no embedded userinfo."""
+    cleaned = sanitize_inline_metadata(uri).strip()
+    if not cleaned:
+        return False
+    try:
+        parsed = urlsplit(cleaned)
+    except ValueError:
+        return False
+    return (
+        parsed.scheme.lower() in _ALLOWED_MARKDOWN_URI_SCHEMES
+        and bool(parsed.netloc)
+        and parsed.username is None
+        and parsed.password is None
+        and "@" not in parsed.netloc
+    )
 
 
 def sanitize_markdown_link(label: str, uri: str) -> tuple[str, str]:
@@ -129,6 +154,7 @@ __all__ = [
     "escape_tag_breakouts",
     "escape_xml_attribute",
     "frame_untrusted_excerpt",
+    "is_safe_markdown_uri",
     "sanitize_inline_metadata",
     "sanitize_markdown_link",
     "strip_stealth_controls",

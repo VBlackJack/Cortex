@@ -44,6 +44,7 @@ from daemon_transport import EndpointForeignError, EndpointUnavailableError
 from user_config import CortexConfigError, load_user_config
 
 DaemonState = Literal["running", "stopped", "unavailable"]
+DaemonStopOutcome = Literal["stopped", "stopping", "not_running", "timeout", "unavailable"]
 
 
 class DaemonStatusReport(BaseModel):  # type: ignore[misc]
@@ -67,6 +68,19 @@ class DaemonStatusReport(BaseModel):  # type: ignore[misc]
     sync_running: bool | None
     draining: bool | None
     idle_timeout_seconds: int | None
+
+
+class DaemonStopReport(BaseModel):  # type: ignore[misc]
+    """`cortex daemon stop --json`, contract version 1."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    contract_version: Literal[1] = 1
+    operation: Literal["daemon_stop"] = "daemon_stop"
+    outcome: DaemonStopOutcome
+    reason: str | None
+    waited: bool
+    endpoint: str
 
 
 _EMPTY_STATUS: dict[str, Any] = {
@@ -102,6 +116,8 @@ async def _query_status(
         return "unavailable", exc.reason, {}
     except DaemonFrameError:
         return "unavailable", "malformed_reply", {}
+    except (ConnectionError, OSError):
+        return "unavailable", "connection_error", {}
     await connection.close()
     daemon = reply.get("daemon")
     return "running", None, dict(daemon) if isinstance(daemon, dict) else {}
@@ -138,32 +154,58 @@ def _status(namespace: argparse.Namespace, environ: Mapping[str, str]) -> int:
     return EXIT_OK
 
 
-async def _request_stop(environ: Mapping[str, str]) -> str:
+async def _request_stop(environ: Mapping[str, str]) -> tuple[DaemonStopOutcome, str | None]:
     try:
         connection, _reply = await open_daemon(FRAME_KIND_STOP, environ)
     except EndpointUnavailableError:
-        return "not_running"
-    except (EndpointForeignError, DaemonRejectedError, DaemonFrameError):
-        return "unavailable"
+        return "not_running", None
+    except EndpointForeignError:
+        return "unavailable", "endpoint_foreign"
+    except DaemonRejectedError as exc:
+        return "unavailable", exc.reason
+    except DaemonFrameError:
+        return "unavailable", "malformed_reply"
+    except (ConnectionError, OSError):
+        return "unavailable", "connection_error"
     await connection.close()
-    return "stopping"
+    return "stopping", None
 
 
 def _stop(namespace: argparse.Namespace, environ: Mapping[str, str]) -> int:
-    outcome = asyncio.run(_request_stop(environ))
+    waited = bool(namespace.wait)
+    outcome, reason = asyncio.run(_request_stop(environ))
+    exit_code = EXIT_OK
+    if outcome == "unavailable":
+        exit_code = EXIT_ERROR
+    elif outcome == "stopping" and waited:
+        if wait_for_daemon_exit(
+            DaemonPaths.from_environ(environ), STOP_WAIT_TIMEOUT_SECONDS
+        ):
+            outcome = "stopped"
+        else:
+            outcome = "timeout"
+            reason = "drain_timeout"
+            exit_code = EXIT_ERROR
+    if namespace.json:
+        report = DaemonStopReport(
+            outcome=outcome,
+            reason=reason,
+            waited=waited,
+            endpoint=daemon_address(environ),
+        )
+        sys.stdout.write(report.model_dump_json(indent=2) + "\n")
+        return exit_code
     if outcome == "unavailable":
         sys.stderr.write("Cortex daemon: the endpoint did not accept the stop request.\n")
         return EXIT_ERROR
     if outcome == "not_running":
         sys.stdout.write("Cortex daemon: not running.\n")
         return EXIT_OK
-    if namespace.wait and not wait_for_daemon_exit(
-        DaemonPaths.from_environ(environ), STOP_WAIT_TIMEOUT_SECONDS
-    ):
+    if outcome == "timeout":
         sys.stderr.write("Cortex daemon: still draining after the wait timeout.\n")
         return EXIT_ERROR
     sys.stdout.write(
-        "Cortex daemon: stopped.\n" if namespace.wait else "Cortex daemon: stop requested.\n"
+        "Cortex daemon: stopped.\n" if waited else "Cortex daemon: stop requested.\n"
     )
     return EXIT_OK
 
@@ -185,6 +227,9 @@ def build_parser() -> argparse.ArgumentParser:
     stop_parser.add_argument(
         "--wait", action="store_true", help="Wait until the daemon has exited"
     )
+    stop_parser.add_argument(
+        "--json", action="store_true", help="Emit the machine-readable JSON contract"
+    )
     return parser
 
 
@@ -201,4 +246,11 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     return _stop(namespace, values)
 
 
-__all__ = ["DaemonStatusReport", "build_parser", "main", "status_report"]
+__all__ = [
+    "DaemonStatusReport",
+    "DaemonStopOutcome",
+    "DaemonStopReport",
+    "build_parser",
+    "main",
+    "status_report",
+]
