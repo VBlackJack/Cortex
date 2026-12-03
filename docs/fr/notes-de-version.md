@@ -11,6 +11,23 @@ Les commandes de l'interface sont nommées comme la version actuelle les affiche
 compris dans les entrées des versions antérieures, afin qu'une commande citée ici se
 retrouve à l'écran aujourd'hui.
 
+<!-- release:2026-1203-00 -->
+## 2026.1203.00 - 2026-12-03
+
+- `cortex doctor --json` et `cortex register --json` exposent les contrôles de santé en lecture seule et l'enregistrement des clients MCP en un clic pour le diagnostic et le déploiement poste.
+- Les macros Confluence `children` sont désormais développées en liens directs vers les pages filles lors de l'export et de la conversion, afin que les pages de synthèse restent navigables et indexées avec leurs liens.
+- L'installeur Windows (`Cortex-Setup.exe`) simplifie l'installation par défaut en trois clics (les écrans avancés de sections et de mode de démarrage sont masqués derrière une case optionnelle), recommande le mode serveur partagé et permet de charger un profil d'équipe dès l'assistant.
+- Le démon partagé Cortex préserve les sessions MCP actives et la résilience du relais après mise en veille et réveil du poste, accélère les commandes `cortex config` et `cortex daemon`, ajoute `cortex daemon stop --json` et renforce `cortex purge` ainsi que l'encadrement des extraits de recherche non fiables.
+- `eval/calibrate_retrieval.py` permet de calibrer en lecture seule les modes `vector`, `hybrid` et `rerank` sur des requêtes anonymisées contre un index local, tandis que l'ancien script `install.bat` est retiré au profit de l'installeur Windows et de l'installation éditable pour le développement.
+
+Companion associé 2026.1203.00 :
+
+- Les thèmes Clair, Sombre et `Suivre Windows` s'accompagnent d'une carte `Apparence et langue` en tête de `Réglages`, enregistrant les préférences immédiatement sans reconnecter la CLI.
+- `Réglages` met en avant `Outils IA et santé` (enregistrement en un clic, diagnostic en lecture seule et rapport copiable) au-dessus des sections repliables pour les sections montées, `Profils d'équipe` (import/export), `Identifiants Confluence` et `Service d'IA en arrière-plan`.
+- Le menu latéral est réordonné par fréquence d'usage et la terminologie est unifiée sur `Synchronisation` au lieu de `Base locale` ; `Recherche` devient plus compacte avec présélection automatique du premier résultat et ouverture au double-clic, `Accueil` ajoute une étape facultative de connexion aux outils IA et replie `Versions et mises à jour` sauf mise à jour disponible, `Historique` affiche les statistiques locales anonymisées et `Programmation Confluence` propose les raccourcis horaires `02:00`, `08:00`, `12:30` et `18:00`.
+
+Mettre à jour Cortex et Companion ensemble avec l'installeur combiné : Companion 2026.1203.00 demande Cortex 2026.1203.00 ou plus récent.
+
 <!-- release:2026-1202-01 -->
 ## 2026.1202.01 - 2026-12-02
 

@@ -7,6 +7,23 @@ available in [French](docs/fr/notes-de-version.md) and
 
 ## [Unreleased]
 
+## [2026.1203.00] - 2026-12-03
+
+### Added
+- Expose `cortex doctor --json` and `cortex register --clients ... --json` on the machine CLI surface for desktop health diagnostics and one-click MCP client registration.
+- Expand Confluence `children` macros into direct links to child pages during Confluence export and conversion.
+- Add the read-only real-corpus RAG calibration harness (`eval/calibrate_retrieval.py`) to compare `vector`, `hybrid`, and `rerank` retrieval without mutating a live index.
+- Add a GUI team profile page and shared server mode recommendation in the Windows Inno Setup installer, plus an `AdvancedOptionsCheckBox` that skips advanced section and startup screens by default for a streamlined 3-click setup.
+
+### Changed
+- Retire legacy `install.bat` and point setup documentation to the Windows installer and editable `pip` developer installation.
+- Fast-path `cortex config` and `cortex daemon` control subcommands in the launcher, add `cortex daemon stop --json`, and return accurate exit codes from `cortex purge`.
+- Synchronize `tests/fixtures/companion_ui_labels.json` (396 labels) and EN/FR documentation with the refreshed Companion UX, and expand `release-pair` with daemon, stats/profile, doctor/clients, and shared daemon pipe interoperability proofs.
+
+### Fixed
+- Preserve shared daemon sessions and relay resilience across host sleep/wake cycles, guard the startup drain race, and handle Windows named pipe errors cleanly.
+- Harden `cortex purge` daemon-active checks and untrusted search-excerpt framing.
+
 ## [2026.1202.01] - 2026-12-02
 
 The 2026.1202.00 build stopped in the release workflow before publication when .NET SDK 10.0.404 rejected `dotnet sln add` on `ConsoleRelease.slnx`. Published artifacts use 2026.1202.01.
