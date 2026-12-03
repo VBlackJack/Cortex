@@ -519,8 +519,8 @@
     },
     {
       "key": "HistoryStatsTitle",
-      "fr": "Statistiques d'utilisation locales",
-      "en": "Local usage statistics"
+      "fr": "Activité de recherche",
+      "en": "Search activity"
     },
     {
       "key": "HistoryStatsWindow30Days",
@@ -549,8 +549,8 @@
     },
     {
       "key": "HomeDaemonHeading",
-      "fr": "Service partagé",
-      "en": "Shared daemon"
+      "fr": "Service en arrière-plan",
+      "en": "Background service"
     },
     {
       "key": "HomeIndex",
@@ -1439,8 +1439,8 @@
     },
     {
       "key": "SettingsProfilesTitle",
-      "fr": "Profils d'équipe",
-      "en": "Team profiles"
+      "fr": "Profils de configuration d'équipe",
+      "en": "Team configuration profiles"
     },
     {
       "key": "SettingsProfilesValidating",
@@ -1539,18 +1539,13 @@
     },
     {
       "key": "SettingsServerModeLabel",
-      "fr": "Mode du serveur",
-      "en": "Server mode"
+      "fr": "Mode de démarrage",
+      "en": "Startup mode"
     },
     {
       "key": "SettingsServerModePerClient",
-      "fr": "Par client (processus séparé)",
-      "en": "Per client (separate process)"
-    },
-    {
-      "key": "SettingsServerModePerClientDescription",
-      "fr": "Chaque client démarre et gère son propre processus Cortex.",
-      "en": "Each client starts and owns its own Cortex process."
+      "fr": "Copie séparée par outil d'IA",
+      "en": "Separate copy per AI app"
     },
     {
       "key": "SettingsServerModeSave",
@@ -1564,13 +1559,13 @@
     },
     {
       "key": "SettingsServerModeShared",
-      "fr": "Service partagé (démarrage partagé entre clients)",
-      "en": "Shared daemon (faster startup across clients)"
+      "fr": "Service partagé en arrière-plan (recommandé)",
+      "en": "Shared background service (recommended)"
     },
     {
       "key": "SettingsServerTitle",
-      "fr": "Serveur partagé et service en arrière-plan",
-      "en": "Shared server and background daemon"
+      "fr": "Service d'IA en arrière-plan",
+      "en": "Background AI service"
     },
     {
       "key": "ShortcutRefreshHint",
@@ -1901,6 +1896,11 @@
       "key": "SyncTitle",
       "fr": "Base locale",
       "en": "Local database"
+    },
+    {
+      "key": "TechnicalDetailsHeader",
+      "fr": "Détails techniques",
+      "en": "Technical details"
     },
     {
       "key": "UpdateAvailable",
