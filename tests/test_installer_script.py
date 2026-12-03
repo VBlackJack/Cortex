@@ -403,3 +403,19 @@ def test_installer_supports_validated_profile_switch_and_apply_step() -> None:
     assert "RunCortexSetup;" in cur_step
     assert "RunProfileApply;" in cur_step
     assert cur_step.index("RunCortexSetup;") < cur_step.index("RunProfileApply;")
+
+
+def test_installer_supports_server_mode_and_gui_team_profile_pages() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+
+    assert "ServerModePage: TInputOptionWizardPage;" in script
+    assert "ProfilePage: TInputFileWizardPage;" in script
+    assert "Shared background service (recommended)" in script
+    assert "Service partagé en arrière-plan (recommandé)" in script
+    assert "Separate instance per AI app" in script
+    assert "Team profile (optional)" in script
+    assert "Profil d'équipe (facultatif)" in script
+    assert "CommandLineValue('SERVERMODE')" in script
+    assert "SetEnvironmentVariable('CORTEX_SERVER_MODE', SelectedServerMode)" in script
+    assert "ProfilePage.Values[0] := CommandLineValue('PROFILE');" in script
+    assert "ProfilePath := Trim(ProfilePage.Values[0]);" in script

@@ -464,6 +464,51 @@ def test_invalid_onboarding_mode_or_section_is_rejected(
     assert not path.exists()
 
 
+def test_onboarding_server_mode_only_applies_when_config_is_new(tmp_path: Path) -> None:
+    missing = tmp_path / "missing.toml"
+    shared = load_user_config(
+        path=missing,
+        environ={"CORTEX_KB_PATH": "kb", "CORTEX_SERVER_MODE": "shared"},
+    )
+    assert shared.server_mode == "shared"
+    assert '[server]\nmode = "shared"' in user_config.render_user_config(shared)
+
+    default_only = load_user_config(
+        path=missing,
+        environ={"CORTEX_KB_PATH": "kb"},
+    )
+    assert default_only.server_mode == "per-client"
+    assert "[server]" not in user_config.render_user_config(default_only)
+
+    existing = tmp_path / "existing.toml"
+    _write_config(existing, 'kb_path = "kb"\n')
+    preserved = load_user_config(
+        path=existing,
+        environ={"CORTEX_SERVER_MODE": "shared"},
+    )
+    assert preserved.server_mode == "per-client"
+
+
+def test_init_user_config_honors_and_validates_server_mode(tmp_path: Path) -> None:
+    target = tmp_path / "shared" / "config.toml"
+    created = setup_config.init_user_config(
+        path=target,
+        environ={"CORTEX_KB_PATH": str(tmp_path / "kb"), "CORTEX_SERVER_MODE": "shared"},
+        assume_yes=True,
+    )
+    assert created is True
+    assert load_user_config(path=target, environ={}).server_mode == "shared"
+
+    invalid = tmp_path / "invalid" / "config.toml"
+    with pytest.raises(CortexConfigError, match="CORTEX_SERVER_MODE"):
+        setup_config.init_user_config(
+            path=invalid,
+            environ={"CORTEX_KB_PATH": str(tmp_path / "kb"), "CORTEX_SERVER_MODE": "cluster"},
+            assume_yes=True,
+        )
+    assert not invalid.exists()
+
+
 def test_python_sources_contain_no_machine_specific_path_literals() -> None:
     root = Path(__file__).resolve().parents[1]
     drive_literal = re.compile(r"[A-Za-z]:" + re.escape(chr(92)))
