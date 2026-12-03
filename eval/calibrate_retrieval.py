@@ -395,6 +395,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Execute read-only calibration against a local Cortex index."""
+    tracked_keys = (
+        "CORTEX_METRICS_DISABLED",
+        "CORTEX_CHROMA_PATH",
+        "CORTEX_LEXICAL_PATH",
+        "CORTEX_KB_PATH",
+    )
+    previous_env = {key: os.environ.get(key) for key in tracked_keys}
     os.environ["CORTEX_METRICS_DISABLED"] = "1"
     args = build_parser().parse_args(argv)
     if args.chroma_path is not None:
@@ -405,23 +412,30 @@ def main(argv: Sequence[str] | None = None) -> int:
         os.environ["CORTEX_KB_PATH"] = str(args.kb_path)
 
     try:
-        queries = load_queries(args.queries)
-        search_fn = _runtime_search_callable(args.model_cache, args.chroma_path)
-        report = evaluate_calibration(
-            queries,
-            modes=tuple(args.modes),
-            top_k=args.top_k,
-            search_fn=search_fn,
-        )
-    except CalibrationError as exc:
-        sys.stderr.write(f"Calibration aborted: {exc}\n")
-        return 1
+        try:
+            queries = load_queries(args.queries)
+            search_fn = _runtime_search_callable(args.model_cache, args.chroma_path)
+            report = evaluate_calibration(
+                queries,
+                modes=tuple(args.modes),
+                top_k=args.top_k,
+                search_fn=search_fn,
+            )
+        except CalibrationError as exc:
+            sys.stderr.write(f"Calibration aborted: {exc}\n")
+            return 1
 
-    if args.output_dir is not None:
-        json_path, md_path = write_reports(report, args.output_dir)
-        sys.stdout.write(f"Wrote {json_path} and {md_path}\n")
-    sys.stdout.write(render_markdown_report(report))
-    return 0
+        if args.output_dir is not None:
+            json_path, md_path = write_reports(report, args.output_dir)
+            sys.stdout.write(f"Wrote {json_path} and {md_path}\n")
+        sys.stdout.write(render_markdown_report(report))
+        return 0
+    finally:
+        for key, previous in previous_env.items():
+            if previous is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = previous
 
 
 if __name__ == "__main__":

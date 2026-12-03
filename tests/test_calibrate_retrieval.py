@@ -149,8 +149,11 @@ def test_evaluate_calibration_requires_disabled_metrics_and_computes_deltas(
 
 
 def test_main_refuses_missing_chroma_directory_without_creating_it(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv("CORTEX_METRICS_DISABLED", raising=False)
     query_file = tmp_path / "queries.json"
     query_file.write_text(
         json.dumps([{"id": "q1", "query": "test", "relevant": ["a.md"]}]),
