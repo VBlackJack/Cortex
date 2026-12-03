@@ -785,8 +785,9 @@ def search(
     updated_at_to: str | None = None,
     retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE,
 ) -> SearchResults:
-    """Search semantically by default, with explicitly selected hybrid strategies.
+    """Search with bilingual hybrid retrieval (vector + lexical RRF) by default.
 
+    Falls back cleanly to vector-only if the lexical index is absent or incompatible.
     `top_k` is clamped to SEARCH_TOP_K_MIN..SEARCH_TOP_K_MAX rather than
     rejected, so an over-eager caller still gets the bounded result set.
     """

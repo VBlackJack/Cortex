@@ -77,12 +77,18 @@ def test_console_search_routes_the_explicit_strategy(
 def test_default_json_search_does_not_warm_the_unused_reranker(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    from tests.test_indexer_search import Collection
+    from tests.test_indexer_search import Collection, Lexical
 
     monkeypatch.setattr(indexer, "get_collection", Collection)
     monkeypatch.setattr(indexer, "warmup_reranker", lambda: pytest.fail("unused reranker"))
-    monkeypatch.setattr(indexer, "LexicalIndex", lambda: pytest.fail("unused lexical index"))
+    monkeypatch.setattr(indexer, "LexicalIndex", Lexical)
     assert emit_search("question", None, 5, None) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["mode"] == "vector-only"
+    assert payload["mode"] == "hybrid"
     assert payload["degraded"] is False
+
+    monkeypatch.setattr(indexer, "LexicalIndex", lambda: pytest.fail("unused lexical index"))
+    assert emit_search("question", None, 5, None, retrieval_mode="vector") == 0
+    vector_payload = json.loads(capsys.readouterr().out)
+    assert vector_payload["mode"] == "vector-only"
+    assert vector_payload["degraded"] is False
