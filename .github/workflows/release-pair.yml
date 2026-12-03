@@ -78,6 +78,9 @@ jobs:
       - name: Verify the desktop command lines
         working-directory: CortexCompanion
         run: python tests/interop/cli_surface_proof.py
+      - name: Verify the shared daemon pipe
+        working-directory: CortexCompanion
+        run: python tests/interop/daemon_pipe_proof.py
       - name: Record the verified pair
         shell: pwsh
         env:
@@ -86,4 +89,4 @@ jobs:
         run: |
           "Verified Cortex commit: $env:CORTEX_SHA" >> $env:GITHUB_STEP_SUMMARY
           "Verified Companion commit: $env:COMPANION_SHA" >> $env:GITHUB_STEP_SUMMARY
-          "Checks: shared byte lock, canonical TOML v1/v2/v3, desktop search JSON, the resolve, preview, pages and catalog documents, and the documented Companion interface labels. This does not certify installer payload bytes." >> $env:GITHUB_STEP_SUMMARY
+          "Checks: shared byte lock, canonical TOML v1/v2/v3, desktop search JSON, the resolve, preview, pages and catalog documents, the desktop command lines, the shared daemon pipe, and the documented Companion interface labels. This does not certify installer payload bytes." >> $env:GITHUB_STEP_SUMMARY
