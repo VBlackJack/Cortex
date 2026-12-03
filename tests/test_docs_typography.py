@@ -45,7 +45,6 @@ SCANNED_PATTERNS = (
     "packaging/**/*.py",
     "tests/**/*.py",
     ".github/workflows/*.yml",
-    "install.bat",
     "sync.bat",
 )
 

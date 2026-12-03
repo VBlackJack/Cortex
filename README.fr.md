@@ -112,17 +112,16 @@ modèle est téléchargé lors de sa première utilisation si son cache est vide
 
 ### Depuis les sources (développement)
 
-```bat
-:: Depuis le dossier ou vous avez clone Cortex
-install.bat
+```powershell
+py -m pip install -e .
+cortex setup
 ```
 
-`install.bat` et `sync.bat` sont le chemin de développement d'un clone des
-sources, pas une installation prise en charge pour l'utilisateur final :
-`install.bat` installe les dépendances non verrouillées de `requirements.txt`,
-et `sync.bat` indexe le dossier section par section sans les documents
-Confluence. Pour utiliser Cortex, installer plutôt `Cortex-Setup.exe` ou une
-archive autonome. Détails : [Installation](docs/fr/setup.md).
+`sync.bat` et l'installation éditable (`py -m pip install -e .`) sont le
+chemin de développement d'un clone des sources, pas une installation prise en
+charge pour l'utilisateur final. Pour utiliser Cortex sur un poste, installer
+plutôt `Cortex-Setup.exe` ou une archive autonome. Détails :
+[Installation](docs/fr/setup.md).
 
 ## Fonctionnement en bref
 

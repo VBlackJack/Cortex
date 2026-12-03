@@ -27,8 +27,8 @@ client may still pass requested chunks to its model under its own policy.
   path for end users.
 - [Standalone distribution](distribution.md): portable executable folders,
   local PyInstaller builds and release artifacts.
-- [Setup](setup.md): prerequisites, development install from a clone with
-  `install.bat`, connecting MCP clients (Claude, Codex, Gemini).
+- [Setup](setup.md): prerequisites, editable development install from a clone,
+  connecting MCP clients (Claude, Codex, Gemini).
 - [User guide](user-guide.md): indexing and sync, search, the four MCP tools,
   the doctor, logs.
 - [FAQ](faq.md): installation, local data, sync, diagnostics, and security.

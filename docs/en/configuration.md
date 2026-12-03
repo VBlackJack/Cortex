@@ -16,7 +16,7 @@
 The user configuration lives in `%APPDATA%\Cortex\config.toml` with
 `schema_version = 1`. It never contains a secret. Precedence is environment
 variable > TOML file > product default. Historical environment variables remain
-compatible, but `install.bat` no longer creates them on a fresh install.
+compatible for existing setups.
 
 Schema v1 accepts the optional `chroma_path` and `index_whole_folder` keys, so
 any existing v1 file stays valid. By default the lightweight configuration

@@ -14,45 +14,34 @@
 
 End users install Cortex with `Cortex-Setup.exe` on Windows (see
 [Windows installation](windows-install.md)) or with a standalone archive on any
-platform (see [Standalone distribution](distribution.md)). The clone-based
-`install.bat` and pip paths below are for developing Cortex from a source
-checkout; they are not the supported end-user installation.
+platform (see [Standalone distribution](distribution.md)). The editable pip
+path below is for developing Cortex from a source checkout; it is not the
+supported end-user installation.
 
 ## Development install from a clone
 
-```bat
-:: From the folder where you cloned Cortex
-install.bat
+```powershell
+# From the folder where you cloned Cortex
+python -m pip install -e .
+cortex setup
 ```
 
-The script is portable: it works regardless of the clone location (internal
-`%~dp0`). It runs automatically:
-
-1. Detect Python 3 on the PATH.
-2. Initialize `%APPDATA%\Cortex\config.toml` without overwriting an existing
-   configuration.
-3. Install or update the pip dependencies.
-4. Offer to register Cortex in the detected MCP clients.
-5. Offer to clear the vector store (useful if the model changes).
-6. Validate the installation.
-
-After installation: restart the registered clients.
+Running `cortex setup` initializes `%APPDATA%\Cortex\config.toml` without
+overwriting an existing configuration, builds the index, and offers client
+registration. Restart the registered clients after setup.
 
 ## Install as a user tool
 
-To install Cortex as a package, without depending on the clone folder:
+To verify an editable installation and check client configuration:
 
 ```powershell
 python -m pip install -e .
 cortex doctor
 ```
 
-The `.bat` scripts serve development from a source checkout and `install.bat`
-does not require the Cortex package to be installed. It installs the unlocked
-dependencies of `requirements.txt`, and `sync.bat` indexes the folder section by
-section without the Confluence documents; `cortex sync` covers both. For a
-hash-locked install (byte-for-byte
-identical dependency chains), see
+`sync.bat` serves development from a source checkout and indexes the folder
+section by section without the Confluence documents; `cortex sync` covers both.
+For a hash-locked install (byte-for-byte identical dependency chains), see
 [Reproducible install](reproducible-install.md).
 
 ### One-command setup

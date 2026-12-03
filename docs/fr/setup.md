@@ -14,47 +14,36 @@
 
 L'utilisateur final installe Cortex avec `Cortex-Setup.exe` sous Windows (voir
 l'[installation Windows](installation-windows.md)) ou avec une archive autonome
-sur toute plateforme (voir la [distribution autonome](distribution.md)). Les
-chemins `install.bat` depuis le clone et pip ci-dessous servent à développer
-Cortex depuis les sources ; ce n'est pas l'installation prise en charge pour
-l'utilisateur final.
+sur toute plateforme (voir la [distribution autonome](distribution.md)). Le
+chemin pip éditable ci-dessous sert à développer Cortex depuis les sources ; ce
+n'est pas l'installation prise en charge pour l'utilisateur final.
 
 ## Installation de développement depuis un clone
 
-```bat
-:: Depuis le dossier ou vous avez clone Cortex
-install.bat
+```powershell
+# Depuis le dossier ou vous avez clone Cortex
+python -m pip install -e .
+cortex setup
 ```
 
-Le script est portable : il fonctionne quel que soit l'emplacement du clone
-(`%~dp0` interne). Il enchaîne automatiquement :
-
-1. Détection de Python 3 dans le PATH.
-2. Initialisation de `%APPDATA%\Cortex\config.toml` sans écraser une
-   configuration existante.
-3. Installation ou mise à jour des dépendances pip.
-4. Proposition d'enregistrer Cortex dans les clients MCP détectés.
-5. Proposition de vider la base vectorielle (utile si le modèle change).
-6. Validation de l'installation.
-
-Après l'installation : redémarrer les clients enregistrés.
+`cortex setup` initialise `%APPDATA%\Cortex\config.toml` sans écraser une
+configuration existante, construit l'index et propose l'enregistrement des
+clients MCP. Redémarrer les clients enregistrés après la configuration.
 
 ## Installation comme outil utilisateur
 
-Pour installer Cortex comme paquet, sans dépendre du dossier du clone :
+Pour vérifier une installation éditable et contrôler la configuration des
+clients :
 
 ```powershell
 python -m pip install -e .
 cortex doctor
 ```
 
-Les scripts `.bat` servent au développement depuis un clone des sources et
-`install.bat` ne requiert pas que le paquet Cortex soit installé. Il installe
-les dépendances non verrouillées de `requirements.txt`, et `sync.bat` indexe le
+`sync.bat` sert au développement depuis un clone des sources et indexe le
 dossier section par section sans les documents Confluence ; `cortex sync` couvre
-les deux. Pour une installation
-verrouillée par hash (chaînes identiques à l'octet près), voir
-[Installation reproductible](install-reproductible.md).
+les deux. Pour une installation verrouillée par hash (chaînes identiques à
+l'octet près), voir [Installation reproductible](install-reproductible.md).
 
 ### Setup en une commande
 

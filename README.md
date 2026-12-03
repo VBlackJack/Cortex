@@ -106,17 +106,15 @@ is downloaded on first use if its cache is empty.
 
 ### From source (development)
 
-```bat
-:: From the folder where you cloned Cortex
-install.bat
+```powershell
+py -m pip install -e .
+cortex setup
 ```
 
-`install.bat` and `sync.bat` are the development path for a source checkout,
-not a supported end-user installation: `install.bat` installs the unlocked
-dependencies from `requirements.txt`, and `sync.bat` indexes the folder section
-by section without the Confluence documents. To use Cortex, install
-`Cortex-Setup.exe` or a standalone archive instead. Details:
-[Setup](docs/en/setup.md).
+`sync.bat` and editable installs (`py -m pip install -e .`) are the
+development path for a source checkout, not a supported end-user installation.
+To use Cortex on a workstation, install `Cortex-Setup.exe` or a standalone
+archive instead. Details: [Setup](docs/en/setup.md).
 
 ## How it works
 

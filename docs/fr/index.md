@@ -28,8 +28,8 @@ demandés, selon sa propre politique.
   voie recommandée pour l'utilisateur final.
 - [Distribution autonome](distribution.md) : dossiers d'exécutable portables,
   builds PyInstaller locaux et artefacts de release.
-- [Installation](setup.md) : prérequis, installation de développement depuis un
-  clone avec `install.bat`, connexion des clients MCP (Claude, Codex, Gemini).
+- [Installation](setup.md) : prérequis, installation éditable de développement depuis un
+  clone, connexion des clients MCP (Claude, Codex, Gemini).
 - [Guide d'utilisation](user-guide.md) : indexation et sync, recherche, les
   quatre outils MCP, le doctor, les logs.
 - [FAQ](faq.md) : installation, données locales, sync, diagnostic et sécurité.

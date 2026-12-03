@@ -19,10 +19,10 @@ recommended path for a user workstation.
 
 Installing from source requires Python 3.11 to 3.13. Choose it only to develop
 Cortex, modify the code, or test a revision that has not been released yet.
-`install.bat` installs the unlocked dependencies, initializes configuration, and
-offers client registration; it is a development path, not the supported
-end-user installation. The standalone macOS and Linux binaries do not require Python
-either.
+Using `py -m pip install -e .` followed by `cortex setup` installs editable
+dependencies, initializes configuration, and registers MCP clients; it is a
+development path, not the supported end-user installation. The standalone macOS
+and Linux binaries do not require Python either.
 
 <!-- faq:data-locations -->
 ## Where do configuration, the index, models, and logs live, and how much space is needed?

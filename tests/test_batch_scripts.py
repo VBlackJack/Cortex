@@ -18,7 +18,6 @@ from __future__ import annotations
 from pathlib import Path
 
 SYNC_BAT = Path(__file__).resolve().parents[1] / "sync.bat"
-INSTALL_BAT = Path(__file__).resolve().parents[1] / "install.bat"
 RELEASE_BAT = Path(__file__).resolve().parents[1] / "scripts" / "release.bat"
 
 
@@ -53,50 +52,6 @@ def test_section_failures_control_banner_and_exit_code() -> None:
     assert "if !FAILURES! GTR 0" in script
     assert "Sync completed with !FAILURES! failed section(s)." in script
     assert "endlocal & exit /b %EXIT_CODE%" in script
-
-
-def test_installer_enforces_python_311() -> None:
-    script = INSTALL_BAT.read_text(encoding="utf-8")
-
-    assert "sys.version_info >= (3, 11)" in script
-    assert "requires Python 3.11 or newer" in script
-
-
-def test_installer_initializes_missing_user_config() -> None:
-    script = INSTALL_BAT.read_text(encoding="utf-8")
-
-    assert 'if not exist "!CORTEX_CONFIG_FILE!"' in script
-    assert 'setup_config.py" --init' in script
-
-
-def test_installer_proposes_detected_client_registration() -> None:
-    script = INSTALL_BAT.read_text(encoding="utf-8")
-
-    assert "Register Cortex with detected AI clients?" in script
-    assert "Register detected clients? [Y/n]" in script
-    assert (
-        "Claude Desktop, Claude Code, Codex, Gemini, Antigravity, LM Studio, Cursor, "
-        "Windsurf and VS Code"
-        in script
-    )
-    assert 'set "CLIENT_CHECK_ARGS=--clients none"' in script
-    explanation = "Option: add Cortex to each supported client detected on this PC."
-    assert script.index(explanation) < script.index("Register detected clients? [Y/n]")
-    assert "Default: yes. Press Enter to register every detected client." in script
-    assert "Choose no to leave all clients unchanged." in script
-
-
-def test_installer_explains_additional_batch_choices_without_changing_defaults() -> None:
-    script = INSTALL_BAT.read_text(encoding="utf-8")
-
-    assert script.index("Option: choose the folder Cortex reads") < script.index(
-        "Path to your knowledge base :"
-    )
-    assert "Default: no folder is assumed" in script
-    assert script.index("Option: delete the repository-local legacy chroma_db") < script.index(
-        "Wipe chroma_db? [y/N]"
-    )
-    assert "Default: no, which preserves the current directory." in script
 
 
 def test_release_push_error_handlers_are_batch_safe() -> None:

@@ -16,8 +16,8 @@
 La configuration utilisateur vit dans `%APPDATA%\Cortex\config.toml` avec
 `schema_version = 1`. Elle ne contient jamais de secret. La précédence est
 variable d'environnement > fichier TOML > défaut produit. Les variables
-d'environnement historiques restent donc compatibles, mais `install.bat` ne les
-crée plus sur une nouvelle installation.
+d'environnement historiques restent donc compatibles avec les installations
+existantes.
 
 Le schéma v1 accepte les clés optionnelles `chroma_path` et
 `index_whole_folder`, donc tout fichier v1 existant reste valide. Par défaut,
