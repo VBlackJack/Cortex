@@ -10,6 +10,19 @@ This page summarizes user-visible changes. See the
 Interface controls are named as the current version shows them, including in entries
 about earlier versions, so a control quoted here can be found on screen today.
 
+<!-- release:2026-1204-00 -->
+## 2026.1204.00 - 2026-12-04
+
+- Default search retrieval switches from `vector` to bilingual `hybrid` (vector plus FTS5 RRF fusion) across `cortex_search`, `cortex search`, and the shared Cortex daemon after real-corpus calibration measured +30 points on `Recall@5` (`0.6000` to `0.9000`, zero recall regressions) at `137.81 ms` warm p50 latency.
+- Explicit `vector` and `rerank` modes remain available whenever lowest latency or cross-encoder precision is preferred; if a local lexical index is missing or incompatible, searches automatically fall back to `vector-only` with a structured degraded flag rather than failing.
+
+Paired Companion 2026.1204.00:
+
+- The `Auto (Default)` option in `Retrieval mode` automatically inherits Cortex's new `hybrid` default without extra configuration, while `Vector`, `Hybrid`, and `Hybrid + Rerank` remain selectable directly on the `Search` screen.
+- Updates the paired minimum CLI version floor to `2026.1204.00`.
+
+Upgrade Cortex and Companion together with the combined installer: Companion 2026.1204.00 requires Cortex 2026.1204.00 or newer.
+
 <!-- release:2026-1203-00 -->
 ## 2026.1203.00 - 2026-12-03
 
