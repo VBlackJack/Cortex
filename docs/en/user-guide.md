@@ -80,6 +80,9 @@ cortex search "deployment procedure" --section knowledge
 
 # Number of results
 cortex search "OSCARE" --top-k 10
+
+# Explicit retrieval mode (default: hybrid)
+cortex search "OSCARE" --retrieval-mode rerank
 ```
 
 Search responses use metadata schema v2. In addition to `section`, searches can
@@ -92,7 +95,7 @@ freshness verdict resolved in its own vault or ingestion domain.
 
 | Tool | Description |
 |---|---|
-| `cortex_search` | Hybrid search. Parameters: `query`, `section`, `top_k` (1-10), source/author filters, and occurred/updated date ranges. |
+| `cortex_search` | Bilingual hybrid search (`vector` + lexical RRF) by default; optional `retrieval_mode` (`hybrid`, `vector`, `rerank`). Parameters: `query`, `section`, `top_k` (1-10), source/author filters, and occurred/updated date ranges. |
 | `cortex_sync` | Triggers an incremental sync and includes the current document generation on a full sync. Parameter: `section` (optional). |
 | `cortex_list_sections` | Lists included sections and "out of policy" folders. |
 | `cortex_freshness` | Read-only vault and two-stage ingestion freshness. Parameters: `section` (optional), `include_entries` (`false` by default). |

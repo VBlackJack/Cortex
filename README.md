@@ -6,8 +6,8 @@
 
 Cortex is an MCP (Model Context Protocol) server that exposes semantic search
 over a local knowledge base. It lets Claude, Codex and Gemini find the right
-passage in your documents without wasting their context window. Search is
-semantic (by meaning, not keyword), in French and in English. Cortex processes
+passage in your documents without wasting their context window. Search is bilingual hybrid by default (combining semantic meaning and
+exact lexical matching), in French and in English. Cortex processes
 and indexes the knowledge base locally without sending its content; the MCP
 client may still pass requested chunks to its model under its own policy.
 The optional Confluence writer only downloads explicitly allowlisted spaces;
@@ -15,7 +15,7 @@ the generated Markdown, vector index, and lexical index remain local.
 
 Starting with 2026.0906.01, Companion offers a guided home screen, operation history and Confluence setup from one page or space link. Connection and measured scope confirmation stay in the flow; successful collection is followed by indexing. Use the combined installer to keep Cortex and Companion compatible.
 
-Since 2026.0909.02, Confluence updates preserve the served generation when subtree enumeration fails and apply changed target/classification settings on retry. Search uses multilingual vector retrieval by default; CLI and MCP callers can explicitly select hybrid or reranked search. The first successful collection after upgrading regenerates older publication revisions, and the following sync removes obsolete index entries.
+Since 2026.0909.02, Confluence updates preserve the served generation when subtree enumeration fails and apply changed target/classification settings on retry; the first successful collection after upgrading regenerates older publication revisions, and the following sync removes obsolete index entries. Since 2026.1204.00, search uses bilingual hybrid retrieval (vector + FTS5 lexical RRF) by default across CLI, MCP, and the shared daemon; callers can explicitly select `vector` or `rerank`.
 
 ## Guided document updates (2026.0909.00)
 
