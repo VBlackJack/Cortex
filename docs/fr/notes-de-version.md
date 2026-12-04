@@ -11,6 +11,19 @@ Les commandes de l'interface sont nommées comme la version actuelle les affiche
 compris dans les entrées des versions antérieures, afin qu'une commande citée ici se
 retrouve à l'écran aujourd'hui.
 
+<!-- release:2026-1204-00 -->
+## 2026.1204.00 - 2026-12-04
+
+- Le mode de recherche par défaut passe de `vector` à `hybrid` bilingue (fusion RRF vecteur + FTS5) dans `cortex_search`, `cortex search` et le démon partagé Cortex, suite au calibrage sur corpus réel mesurant +30 points sur `Recall@5` (`0.6000` à `0.9000`, aucune régression de rappel) pour une latence p50 à chaud de `137.81 ms`.
+- Les modes explicites `vector` et `rerank` restent disponibles selon le besoin de latence ou de précision par reranker ; si l'index lexical local est absent ou incompatible, la recherche bascule automatiquement en `vector-only` avec un indicateur de dégradation structuré au lieu d'échouer.
+
+Companion associé 2026.1204.00 :
+
+- L'option `Auto (par défaut)` du `Mode de recherche` hérite automatiquement du nouveau mode `hybrid` par défaut de Cortex sans réglage supplémentaire, tandis que les modes explicites et `Hybride + Rerank` restent sélectionnables directement dans `Recherche`.
+- Met à jour le plancher de version CLI minimale appairée à `2026.1204.00`.
+
+Mettre à jour Cortex et Companion ensemble avec l'installeur combiné : Companion 2026.1204.00 demande Cortex 2026.1204.00 ou plus récent.
+
 <!-- release:2026-1203-00 -->
 ## 2026.1203.00 - 2026-12-03
 

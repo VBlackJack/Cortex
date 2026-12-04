@@ -7,6 +7,8 @@ available in [French](docs/fr/notes-de-version.md) and
 
 ## [Unreleased]
 
+## [2026.1204.00] - 2026-12-04
+
 ### Changed
 - Switch `DEFAULT_RETRIEVAL_MODE` from `vector` to `hybrid` (bilingual vector + FTS5 RRF fusion) after real-corpus Lot E5 calibration showed +30 points on `Recall@5` (`0.6000` -> `0.9000`, zero recall losses across 30 queries) at `137.81 ms` warm p50 latency, with `vector` and `rerank` kept explicit.
 
