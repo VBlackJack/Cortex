@@ -4,8 +4,10 @@
 
 [Back to the table of contents](index.md)
 
-These additions are available in unreleased source builds. An older installed
-version may not provide the desktop JSON contract.
+The desktop JSON search contract, bilingual hybrid default (since 2026.1204.00),
+and read-only calibration harness are shipped in current Cortex releases. An
+older installed version may not provide the desktop JSON contract or default to
+hybrid retrieval.
 
 The desktop search contract is available through:
 

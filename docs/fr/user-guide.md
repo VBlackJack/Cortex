@@ -84,6 +84,9 @@ cortex search "procedure de deploiement" --section knowledge
 
 # Nombre de resultats
 cortex search "OSCARE" --top-k 10
+
+# Mode de recherche explicite (par defaut : hybrid)
+cortex search "OSCARE" --retrieval-mode rerank
 ```
 
 Les réponses de recherche utilisent le schema de métadonnées v2. En plus de
@@ -97,7 +100,7 @@ domaine vault ou ingestion.
 
 | Outil | Description |
 |---|---|
-| `cortex_search` | Recherche hybride. Paramètres : `query`, `section`, `top_k` (1-10), filtres source/auteur et plages de dates de création/mise à jour. |
+| `cortex_search` | Recherche hybride bilingue (vectoriel + lexical RRF) par défaut ; `retrieval_mode` facultatif (`hybrid`, `vector`, `rerank`). Paramètres : `query`, `section`, `top_k` (1-10), filtres source/auteur et plages de dates de création/mise à jour. |
 | `cortex_sync` | Déclenche un sync incrémental et inclut la génération documentaire courante sur un sync complet. Paramètre : `section` (optionnel). |
 | `cortex_list_sections` | Liste les sections incluses et les dossiers "out of policy". |
 | `cortex_freshness` | Fraîcheur du vault et de l'ingestion en deux étages, en lecture seule. Paramètres : `section` (optionnel), `include_entries` (`false` par défaut). |

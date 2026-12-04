@@ -4,8 +4,10 @@
 
 [Retour au sommaire](index.md)
 
-Ces fonctionnalités sont présentes dans les sources non encore publiées. Une
-ancienne installation ne fournit pas nécessairement le nouveau contrat JSON.
+Le contrat JSON de recherche bureau, le mode hybride bilingue par défaut (depuis
+2026.1204.00) et le harnais de calibration en lecture seule sont livrés dans les
+releases Cortex actuelles. Une ancienne installation ne fournit pas
+nécessairement le contrat JSON bureau ni le défaut hybride.
 
 ## Recherche depuis Companion ou la console
 

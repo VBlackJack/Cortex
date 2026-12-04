@@ -5,8 +5,8 @@
 Cortex est un serveur MCP (Model Context Protocol) qui expose une recherche
 sémantique sur une base de connaissance locale. Il permet à Claude, Codex et
 Gemini de retrouver le bon passage dans vos documents sans consommer inutilement
-leur fenêtre de contexte. La recherche est sémantique (par sens, pas par
-mot-clé), en français comme en anglais. Cortex traite et indexe la base en local
+leur fenêtre de contexte. La recherche est hybride bilingue par défaut
+(combinant sens sémantique et correspondance lexicale exacte), en français comme en anglais. Cortex traite et indexe la base en local
 sans envoyer son contenu ; le client MCP peut toutefois transmettre au modèle
 les passages qu'il a demandés, selon sa propre politique.
 Le writer Confluence optionnel ne télécharge que les espaces explicitement
@@ -15,7 +15,7 @@ locaux.
 
 Depuis 2026.0906.01, Companion propose un accueil guidé, un historique et l'ajout Confluence par un seul lien de page ou d'espace. La connexion et le choix du nombre de pages restent dans le parcours ; la collecte réussie est suivie de l'indexation. Utiliser l'installeur combiné pour garder Cortex et Companion compatibles.
 
-Depuis 2026.0909.02, les mises à jour Confluence conservent la génération servie si un sous-arbre ne peut pas être énuméré et réappliquent les changements de cible/classification lors de la reprise. La recherche utilise le vectoriel multilingue par défaut ; les clients CLI et MCP peuvent choisir explicitement les modes hybride ou rerank. La première collecte réussie après mise à jour régénère les anciennes révisions, puis la synchronisation retire les entrées obsolètes de l'index.
+Depuis 2026.0909.02, les mises à jour Confluence conservent la génération servie si un sous-arbre ne peut pas être énuméré et réappliquent les changements de cible/classification lors de la reprise ; la première collecte réussie après mise à jour régénère les anciennes révisions, puis la synchronisation retire les entrées obsolètes de l'index. Depuis 2026.1204.00, la recherche utilise le mode hybride bilingue (vectoriel + FTS5 lexical RRF) par défaut en CLI, en MCP et via le démon partagé ; les clients peuvent choisir explicitement `vector` ou `rerank`.
 
 ## Mise à jour documentaire guidée (2026.0909.00)
 
