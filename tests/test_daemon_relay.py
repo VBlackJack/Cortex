@@ -28,6 +28,7 @@ import daemon_relay
 from _version import __version__
 from daemon_contract import (
     RELAY_FAILURE_LIMIT,
+    RELAY_HEALTHY_CONNECTION_SECONDS,
     RELAY_INTERRUPTED_ERROR_CODE,
     environment_fingerprint,
 )
@@ -311,18 +312,62 @@ def _patch_reconnect(relay: Relay, monkeypatch: pytest.MonkeyPatch, *, reachable
     monkeypatch.setattr(relay, "connect", connect)
 
 
-async def test_idle_loss_followed_by_a_clean_reconnect_is_not_counted(
+class _Clock:
+    """Injectable monotonic clock; time only moves when a test advances it."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_long_lived_idle_loss_followed_by_a_clean_reconnect_is_not_counted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(daemon_relay.time, "monotonic", clock)
     relay = _relay(tmp_path)
     relay._track_client(_INITIALIZE)
     _patch_reconnect(relay, monkeypatch, reachable=True)
+    relay._connected_at = clock.now
 
     for _ in range(RELAY_FAILURE_LIMIT + 1):
+        clock.now += RELAY_HEALTHY_CONNECTION_SECONDS + 1.0
         await relay._next_backend(request_lost=False)
 
     assert relay.in_process is False
     assert len(relay._failures) == 0
+
+
+async def test_short_lived_idle_losses_reach_the_limit_and_fall_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(daemon_relay.time, "monotonic", clock)
+    relay = _relay(tmp_path)
+    relay._track_client(_INITIALIZE)
+    _patch_reconnect(relay, monkeypatch, reachable=True)
+    local = _Backend([b'{"jsonrpc":"2.0","id":0,"result":{}}\n'])
+
+    class FakeInProcess:
+        async def start(self) -> None:
+            return None
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(local, name)
+
+    monkeypatch.setattr(daemon_relay, "InProcessBackend", FakeInProcess)
+    relay._connected_at = clock.now
+
+    for _ in range(RELAY_FAILURE_LIMIT - 1):
+        clock.now += 1.0
+        await relay._next_backend(request_lost=False)
+        assert relay.in_process is False
+    clock.now += 1.0
+    await relay._next_backend(request_lost=False)
+
+    assert relay.in_process is True
 
 
 async def test_idle_loss_without_a_reconnect_is_counted_and_falls_back(

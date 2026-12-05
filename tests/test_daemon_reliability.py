@@ -11,15 +11,17 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Daemon reliability: unreadable config, shared-delete reads and oversized replies."""
+"""Daemon reliability: unreadable config and oversized replies."""
 
 from __future__ import annotations
 
 import json
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import anyio
 import mcp.types as types
 import pytest
 
@@ -132,3 +134,62 @@ def test_oversized_notification_is_dropped() -> None:
     )
 
     assert daemon_server._oversized_reply(notification) is None
+
+
+_OUTBOUND_WAIT_SECONDS = 10.0
+_OUTBOUND_POLL_SECONDS = 0.01
+
+
+class _RecordingWriter:
+    def __init__(self) -> None:
+        self.lines: list[bytes] = []
+
+    def write(self, data: bytes) -> None:
+        self.lines.append(data)
+
+    async def drain(self) -> None:
+        return None
+
+
+async def test_session_outbound_loop_replaces_an_oversized_response() -> None:
+    import asyncio
+
+    from mcp.shared.message import SessionMessage
+
+    huge = "x" * MESSAGE_MAX_BYTES
+    writer = _RecordingWriter()
+    reader = asyncio.StreamReader()
+    reader.feed_eof()
+    connection: Any = SimpleNamespace(reader=reader, writer=writer)
+
+    async def run_session(_read: Any, write: Any) -> None:
+        big_response = types.JSONRPCResponse(jsonrpc="2.0", id=9, result={"big": huge})
+        big_notification = types.JSONRPCNotification(
+            jsonrpc="2.0", method="notifications/message", params={"big": huge}
+        )
+        small = types.JSONRPCResponse(jsonrpc="2.0", id=10, result={})
+        for root in (big_response, big_notification, small):
+            await write.send(SessionMessage(types.JSONRPCMessage(root)))
+        deadline = asyncio.get_running_loop().time() + _OUTBOUND_WAIT_SECONDS
+        while len(writer.lines) < 2 and asyncio.get_running_loop().time() < deadline:
+            await anyio.sleep(_OUTBOUND_POLL_SECONDS)
+
+    runtime = _runtime(Path("unused-config.toml"))
+    runtime._server = SimpleNamespace(run_session=run_session)  # type: ignore[assignment]
+    runtime._ready.set()
+
+    await asyncio.wait_for(runtime._serve_session(connection), _OUTBOUND_WAIT_SECONDS * 2)
+
+    assert all(len(line) <= MESSAGE_MAX_BYTES for line in writer.lines)
+    decoded = [json.loads(line) for line in writer.lines]
+    assert [item["id"] for item in decoded] == [9, 10]
+    assert decoded[0]["error"]["code"] == JSONRPC_ERROR_RESPONSE_TOO_LARGE
+    assert decoded[1]["result"] == {}
+
+
+def test_oversized_server_request_is_dropped() -> None:
+    request = _message(
+        types.JSONRPCRequest(jsonrpc="2.0", id=3, method="sampling/createMessage", params={})
+    )
+
+    assert daemon_server._oversized_reply(request) is None

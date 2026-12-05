@@ -34,8 +34,8 @@ source-specific producer supplies one.
 Frontmatter edge cases: a timestamp written without a UTC offset is read as UTC,
 and a UTF-8 byte order mark at the start of a note no longer hides its
 frontmatter. Both apply to notes indexed after this change; editing a note
-re-indexes it. A date-only `occurred_at_to` bound (for example `2026-03-31`)
-includes the whole day.
+re-indexes it. A date-only `*_to` bound (`occurred_at_to` or `updated_at_to`, for example
+`2026-03-31`) includes the whole day.
 
 ## One-pass migration
 

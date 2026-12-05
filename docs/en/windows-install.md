@@ -115,8 +115,8 @@ if ($LASTEXITCODE -ne 0) { throw "Cortex synchronization failed." }
 
 Silent mode defaults to `/INDEXMODE=whole`. It also defaults to the shared
 server (`/SERVERMODE=shared`: one per-user daemon serves every MCP client). Pass
-`/SERVERMODE=per-client` to keep one server per client instead; any other value
-selects shared:
+`/SERVERMODE=per-client` to keep one server per client instead. Any other value
+stops the installation with an error; omitting the switch selects shared:
 
 ```powershell
 Cortex-Setup.exe /VERYSILENT /KBPATH="C:\Docs\Cortex-KB" /SERVERMODE=per-client

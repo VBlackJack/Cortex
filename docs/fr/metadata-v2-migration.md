@@ -35,7 +35,7 @@ une.
 Cas limites du frontmatter : un horodatage écrit sans décalage UTC est lu comme
 UTC, et une marque d'ordre des octets UTF-8 en tête de note ne masque plus son
 frontmatter. Les deux s'appliquent aux notes indexées après ce changement ;
-modifier une note la réindexe. Une borne `occurred_at_to` sans heure (par
+modifier une note la réindexe. Une borne `*_to` sans heure (`occurred_at_to` ou `updated_at_to`, par
 exemple `2026-03-31`) inclut la journée entière.
 
 ## Migration en une passe

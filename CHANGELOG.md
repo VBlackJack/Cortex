@@ -18,7 +18,7 @@ available in [French](docs/fr/notes-de-version.md) and
 - Stop `cortex purge` from reading `CORTEX_CHROMA_PATH`, keep full precision for `write_lock_timeout_seconds`, and make `write_user_config_atomic` take the mutation lock.
 - Derive index health and the sync recommendation from every error code seen, not the sample capped at 50.
 - Normalize lexical queries and text to NFC, run the lexical rebuild in one explicit transaction, and read the freshness generation pointer once.
-- Read naive frontmatter timestamps as UTC and stop a UTF-8 BOM from hiding frontmatter (both apply to notes chunked after this change; an edit re-indexes the note), and make a date-only `occurred_at_to` bound include the whole day.
+- Read naive frontmatter timestamps as UTC and stop a UTF-8 BOM from hiding frontmatter (both apply to notes chunked after this change; an edit re-indexes the note), and make a date-only `*_to` filter bound (`occurred_at_to`, `updated_at_to`) include the whole day.
 - Accept an attested fastembed migration (stored to runtime only) when reading bundles.
 - Make the frozen launcher's single failed relay attempt final, so `cli.main` no longer repeats it.
 - Clean the Companion and Converters folders on upgrade so files a newer build no longer ships do not survive.

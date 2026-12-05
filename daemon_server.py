@@ -119,11 +119,14 @@ def _oversized_reply(message: Any) -> bytes | None:
 
     The relay drops the connection on any line over `MESSAGE_MAX_BYTES` (newline
     included), which it treats as a daemon loss. A message with an id is answered
-    with an error carrying that id; an oversized notification is dropped.
+    with an error carrying that id; an oversized notification or server-initiated
+    request is dropped.
     """
     root = getattr(message, "root", None)
     request_id = getattr(root, "id", None)
-    if request_id is None:
+    is_answer = hasattr(root, "result") or hasattr(root, "error")
+    if request_id is None or not is_answer or hasattr(root, "method"):
+        # A notification or a server-initiated request: nobody waits for an error.
         _LOG.warning("daemon_message_too_large_dropped limit=%s", MESSAGE_MAX_BYTES)
         return None
     _LOG.warning("daemon_response_too_large limit=%s", MESSAGE_MAX_BYTES)

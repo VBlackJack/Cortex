@@ -130,6 +130,9 @@ RELAY_FAILURE_LIMIT: Final = 3
 RELAY_FAILURE_WINDOW_SECONDS: Final = 300.0
 """After this many lost connections within the window, the relay serves in-process."""
 
+RELAY_HEALTHY_CONNECTION_SECONDS: Final = 60.0
+"""An idle loss after a connection this old is a planned drain, not a failure."""
+
 DRAIN_TIMEOUT_SECONDS: Final = 30.0
 """How long a draining daemon waits for in-flight read requests before closing sessions."""
 

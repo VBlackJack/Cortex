@@ -18,6 +18,7 @@ from __future__ import annotations
 import dataclasses
 import threading
 from pathlib import Path
+from typing import Any
 
 import filelock
 import pytest
@@ -72,20 +73,30 @@ def _lock_path(target: Path) -> Path:
 
 
 def test_atomic_write_waits_for_a_concurrent_creator_and_does_not_overwrite(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = _config(tmp_path)
     target = tmp_path / "written" / "config.toml"
     target.parent.mkdir()
     holder = filelock.FileLock(_lock_path(target))
     holder.acquire()
+    waiting = threading.Event()
+    real_acquire = filelock.FileLock.acquire
+
+    def signalling_acquire(self: filelock.FileLock, *args: Any, **kwargs: Any) -> Any:
+        waiting.set()
+        return real_acquire(self, *args, **kwargs)
+
+    monkeypatch.setattr(filelock.FileLock, "acquire", signalling_acquire)
     outcome: list[bool] = []
     worker = threading.Thread(
         target=lambda: outcome.append(user_config.write_user_config_atomic(target, config)),
         daemon=True,
     )
     worker.start()
-    # The competing creator wins while the writer is blocked on the lock.
+    # The writer has passed its first existence check and is about to take the lock;
+    # the competing creator wins while it is blocked there.
+    assert waiting.wait(_THREAD_JOIN_TIMEOUT_SECONDS)
     target.write_text("schema_version = 1\n# creator\n", encoding="utf-8")
     holder.release()
     worker.join(_THREAD_JOIN_TIMEOUT_SECONDS)

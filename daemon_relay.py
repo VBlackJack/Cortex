@@ -66,6 +66,7 @@ from daemon_contract import (
     REJECT_TOKEN,
     RELAY_FAILURE_LIMIT,
     RELAY_FAILURE_WINDOW_SECONDS,
+    RELAY_HEALTHY_CONNECTION_SECONDS,
     RELAY_INTERRUPTED_ERROR_CODE,
     RELAY_INTERRUPTED_MESSAGE,
     RELAY_RETRY_INITIAL_DELAY_SECONDS,
@@ -242,6 +243,7 @@ class Relay:
         self._failures: collections.deque[float] = collections.deque()
         self._last_activity = time.monotonic()
         self._lines: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._connected_at: float | None = None
         self.in_process = False
 
     # -- Reaching the daemon ---------------------------------------------------
@@ -451,10 +453,19 @@ class Relay:
         """Return the next backend after a loss.
 
         A loss counts toward the in-process fallback when a request was in flight
-        (a crashing daemon) or when the reconnection and replay do not succeed. An
-        idle connection lost to a planned drain, with a clean reconnect, does not.
+        (a crashing daemon), when the lost connection was short-lived, or when the
+        reconnection and replay do not succeed. Only an idle connection that stayed
+        healthy for RELAY_HEALTHY_CONNECTION_SECONDS and reconnects cleanly (a
+        planned drain) is not counted.
         """
         if not self.in_process:
+            connected_at = self._connected_at
+            healthy = (
+                connected_at is not None
+                and time.monotonic() - connected_at >= RELAY_HEALTHY_CONNECTION_SECONDS
+            )
+            if not healthy:
+                request_lost = True
             exhausted = self._record_failure() if request_lost else False
             if not exhausted:
                 connection = await self.connect()
@@ -463,6 +474,7 @@ class Relay:
                     with contextlib.suppress(TimeoutError):
                         if await self._replay(backend):
                             _LOG.info("relay_reconnected")
+                            self._connected_at = time.monotonic()
                             return backend
                     await backend.close()
                 if not request_lost:
@@ -479,6 +491,7 @@ class Relay:
         """Relay the whole stdio session, starting on an established daemon connection."""
         self._start_stdin_reader()
         backend: Backend = PipeBackend(connection)
+        self._connected_at = time.monotonic()
         while True:
             client_closed = await self._pump(backend)
             await backend.close()

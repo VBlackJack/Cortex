@@ -122,8 +122,9 @@ if ($LASTEXITCODE -ne 0) { throw "Cortex synchronization failed." }
 
 Le défaut silencieux est `/INDEXMODE=whole`. Le serveur partagé est aussi le
 défaut (`/SERVERMODE=shared` : un démon par utilisateur sert tous les clients
-MCP). Passer `/SERVERMODE=per-client` pour garder un serveur par client ; toute
-autre valeur choisit le mode partagé :
+MCP). Passer `/SERVERMODE=per-client` pour garder un serveur par client. Toute
+autre valeur arrête l'installation avec une erreur ; omettre le paramètre choisit
+le mode partagé :
 
 ```powershell
 Cortex-Setup.exe /VERYSILENT /KBPATH="C:\Docs\Cortex-KB" /SERVERMODE=per-client
