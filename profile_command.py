@@ -50,6 +50,12 @@ from confluence_writer.constants import (
     EXIT_LOCKED,
     EXIT_OK,
 )
+from ingestion.credentials import (
+    CORTEX_CREDENTIAL_USER_NAME,
+    CredentialOwnerReader,
+    CredentialReadError,
+    WindowsCredentialOwnerReader,
+)
 from profile_contract import (
     ProfileConfluence,
     ProfileConfluenceSpace,
@@ -81,6 +87,22 @@ _MSG_CONNECTION_CHANGE_REFUSED = (
     "Profile changes the Confluence connection ({fields}); a profile is an untrusted file "
     "and the stored credential would be sent to the new server. "
     f"Review the change and pass {_FLAG_ALLOW_CONNECTION_CHANGE} to accept it."
+)
+_MSG_STORED_CREDENTIAL_NEW_SERVER = (
+    "Profile sets Confluence base_url ({url!r}) while a credential is already stored at "
+    "{target!r}; a profile is an untrusted file and that credential would be sent to the new "
+    f"server. Review the change and pass {_FLAG_ALLOW_CONNECTION_CHANGE} to accept it."
+)
+_MSG_FOREIGN_CREDENTIAL_TARGET = (
+    "Profile sets Confluence credential_target {target!r}, which holds a credential not "
+    "written by Cortex; a profile is an untrusted file and that foreign secret would be sent "
+    f"to the Confluence server. Review the change and pass {_FLAG_ALLOW_CONNECTION_CHANGE} "
+    "to accept it."
+)
+_MSG_CREDENTIAL_UNVERIFIABLE = (
+    "Profile sets Confluence {field} but the stored credential at {target!r} could not be "
+    "inspected; a profile is an untrusted file. Pass "
+    f"{_FLAG_ALLOW_CONNECTION_CHANGE} to accept the change without that check."
 )
 _MSG_BASE_URL_WITH_SPACES = (
     "Profile changes Confluence base_url while existing spaces remain; "
@@ -363,9 +385,7 @@ def _handle_export(
     cfg_path = user_config_path(environ)
     user_snap = read_user_config_snapshot(cfg_path, environ=environ)
     if not user_snap.present or user_snap.config is None:
-        raise ProfileError(
-            "Valid local user configuration is required to export a team profile."
-        )
+        raise ProfileError("Valid local user configuration is required to export a team profile.")
     cfg = user_snap.config
     if cfg.section_roots:
         warnings.append(
@@ -477,8 +497,7 @@ def _plan_user_update(profile: TeamProfile, snapshot: UserConfigSnapshot) -> _Pl
         or next_exclude_files != base.exclude_files
     )
     restart_required = (
-        next_mode != base.server_mode
-        or next_idle != base.server_idle_timeout_seconds
+        next_mode != base.server_mode or next_idle != base.server_idle_timeout_seconds
     )
     return _PlannedUserUpdate(changed, snapshot.content_hash, reindex_required, restart_required)
 
@@ -535,12 +554,65 @@ def _detect_connection_changes(
     return ProfileConnectionChanges(base_url=base_url_change, credential_target=target_change)
 
 
+def _default_owner_reader() -> CredentialOwnerReader | None:
+    """Return the vault owner reader, or None where no vault reader exists.
+
+    On non-Windows platforms there is no Credential Manager to inspect, so the
+    stored-credential consent checks are skipped there and only the existing
+    overwrite rule applies. Tests inject a stub reader on every platform.
+    """
+    return WindowsCredentialOwnerReader() if sys.platform == "win32" else None
+
+
+def _check_stored_credential_consent(
+    profile_cf: ProfileConfluence,
+    existing: ConfluenceSettings | None,
+    connection_changes: ProfileConnectionChanges,
+    owner_reader: CredentialOwnerReader | None,
+) -> None:
+    """Refuse a profile whose new connection would expose a credential already stored.
+
+    Two cases need consent even though no existing value is overwritten: a first
+    base_url paired with a credential that already exists at the effective target,
+    and a credential_target that points at a credential Cortex did not write.
+    A read failure fails closed. Absent credentials (fresh install) are allowed.
+    """
+    if owner_reader is None:
+        return
+    effective_target = (
+        profile_cf.credential_target
+        if profile_cf.credential_target is not None
+        else (existing.credential_target if existing is not None else DEFAULT_CREDENTIAL_TARGET)
+    )
+    url_change = connection_changes.base_url
+    first_url = url_change is not None and url_change.old is None
+    target_change = connection_changes.credential_target
+    if not first_url and target_change is None:
+        return
+    try:
+        user_name = owner_reader.read_user_name(effective_target)
+    except CredentialReadError as exc:
+        field = _FIELD_BASE_URL if first_url else _FIELD_CREDENTIAL_TARGET
+        raise ProfileError(
+            _MSG_CREDENTIAL_UNVERIFIABLE.format(field=field, target=effective_target)
+        ) from exc
+    if user_name is None:
+        return
+    if target_change is not None and user_name != CORTEX_CREDENTIAL_USER_NAME:
+        raise ProfileError(_MSG_FOREIGN_CREDENTIAL_TARGET.format(target=effective_target))
+    if first_url and url_change is not None:
+        raise ProfileError(
+            _MSG_STORED_CREDENTIAL_NEW_SERVER.format(url=url_change.new, target=effective_target)
+        )
+
+
 def _plan_confluence_update(
     profile_cf: ProfileConfluence | None,
     confluence_path: Path,
     *,
     replace_spaces: bool,
     allow_connection_change: bool,
+    owner_reader: CredentialOwnerReader | None = None,
 ) -> _PlannedConfluenceUpdate:
     if profile_cf is None:
         return _PlannedConfluenceUpdate(False, None, None, 0, 0, 0, _NO_CONNECTION_CHANGES)
@@ -557,6 +629,8 @@ def _plan_confluence_update(
                 fields=", ".join(f"{name}: {old!r} -> {new!r}" for name, old, new in overwritten)
             )
         )
+    if not allow_connection_change:
+        _check_stored_credential_consent(profile_cf, existing, connection_changes, owner_reader)
     if (
         existing is not None
         and existing.spaces
@@ -673,6 +747,7 @@ def _next_steps(
 def _handle_apply(
     namespace: argparse.Namespace,
     environ: Mapping[str, str],
+    owner_reader: CredentialOwnerReader | None = None,
 ) -> tuple[int, ProfileApplyReport]:
     profile_path = Path(namespace.file)
     profile = load_profile(profile_path)
@@ -686,6 +761,7 @@ def _handle_apply(
         cf_path,
         replace_spaces=bool(namespace.replace_spaces),
         allow_connection_change=bool(namespace.allow_connection_change),
+        owner_reader=owner_reader,
     )
 
     if not namespace.dry_run:
@@ -744,6 +820,7 @@ def main(
     *,
     prog: str | None = None,
     environ: Mapping[str, str] | None = None,
+    credential_owner_reader: CredentialOwnerReader | None = None,
 ) -> int:
     """CLI entrypoint for `cortex profile`."""
     del prog
@@ -765,9 +842,7 @@ def main(
             if namespace.json and exp_report is not None:
                 sys.stdout.write(exp_report.model_dump_json(indent=2) + "\n")
             elif (
-                exp_report is not None
-                and exp_report.output_path is None
-                and raw_toml is not None
+                exp_report is not None and exp_report.output_path is None and raw_toml is not None
             ):
                 sys.stdout.write(raw_toml.decode("utf-8"))
             elif exp_report is not None:
@@ -776,7 +851,13 @@ def main(
                     sys.stderr.write(f"Warning: {warning}\n")
             return code
 
-        code, apply_report = _handle_apply(namespace, values)
+        code, apply_report = _handle_apply(
+            namespace,
+            values,
+            credential_owner_reader
+            if credential_owner_reader is not None
+            else _default_owner_reader(),
+        )
     except (UserConfigLockedError, ConfluenceConfigLockedError) as exc:
         sys.stderr.write(f"Cortex profile error: {exc}\n")
         return EXIT_LOCKED

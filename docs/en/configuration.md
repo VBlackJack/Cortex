@@ -251,8 +251,14 @@ A profile that would change an existing Confluence `base_url` or
 `credential_target` is refused (nothing is written), because
 redirecting a configured connection could send the stored token to another
 server. Review the change, then pass `--allow-connection-change` to accept it.
-First-time values on a machine without a Confluence connection are applied
-without the flag. Add `--include-connection-changes` to the `--json` report to
+The flag is also required when a profile sets a first `base_url` while a
+credential is already stored at the target that would be used (the stored token
+would follow the new server), or sets a `credential_target` whose credential
+exists but was not written by Cortex (a foreign secret would be read and sent).
+If the stored credential cannot be inspected, the profile is refused too. On a
+machine with no stored credential, first-time values are applied without the
+flag; on non-Windows systems, where there is no credential vault to inspect,
+only the overwrite rule applies. Add `--include-connection-changes` to the `--json` report to
 get a `connection_changes` object that lists the old and new values; it is
 omitted by default.
 

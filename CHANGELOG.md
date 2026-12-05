@@ -8,7 +8,7 @@ available in [French](docs/fr/notes-de-version.md) and
 ## [Unreleased]
 
 ### Security
-- Make `cortex profile apply` refuse a team profile that changes an existing Confluence `base_url` or `credential_target` unless `--allow-connection-change` is passed, so a shared profile cannot silently redirect a stored token to another server. Add the opt-in `--include-connection-changes` flag to expose a `connection_changes` object in the `--json` report. The Windows installer `/PROFILE=` option passes `--allow-connection-change`, since the administrator supplies the file.
+- Make `cortex profile apply` refuse a team profile that changes an existing Confluence `base_url` or `credential_target` unless `--allow-connection-change` is passed, so a shared profile cannot silently redirect a stored token to another server. The same consent is required when a profile sets a first `base_url` while a credential is already stored at the effective credential target, or sets a `credential_target` whose credential exists but was not written by Cortex (a read failure refuses too; a fresh install with no stored credential is unaffected, and non-Windows keeps the overwrite rule only). Add the opt-in `--include-connection-changes` flag to expose a `connection_changes` object in the `--json` report. The Windows installer `/PROFILE=` option passes `--allow-connection-change`, since the administrator supplies the file.
 - Make `cortex purge` delete a non-default Confluence credential target only when its stored `UserName` is `Cortex`; other entries are kept and reported as `skipped_foreign_owner` or `skipped_owner_unverified`.
 
 ### Fixed
