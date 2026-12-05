@@ -11,6 +11,25 @@ Les commandes de l'interface sont nommées comme la version actuelle les affiche
 compris dans les entrées des versions antérieures, afin qu'une commande citée ici se
 retrouve à l'écran aujourd'hui.
 
+<!-- release:2026-1205-00 -->
+## 2026.1205.00 - 2026-12-05
+
+- Les sorties de Cortex envoyées vers un tube ou un fichier sont désormais toujours en UTF-8, dans l'exécutable installé comme dans une installation source : les chemins et titres Confluence accentués ne cassent plus les écrans de Companion sur un poste qui utilise une ancienne page de codes Windows.
+- `cortex profile apply` refuse un profil d'équipe qui change le serveur Confluence (`base_url`) ou l'entrée d'identifiants Windows (`credential_target`) sans `--allow-connection-change`, et `--include-connection-changes` expose les anciennes et nouvelles valeurs dans `--json`. `cortex purge` ne supprime plus une entrée d'identifiants non par défaut que si Cortex l'a écrite.
+- Les PDF du coffre sont signalés à jour et s'ouvrent depuis les résultats de recherche, et les notes qui déclarent `source_kind` à `doc` ou `message` restent gérées par la synchronisation du coffre. Aucune réindexation n'est nécessaire.
+- Corrections de recherche et d'indexation : les requêtes sont normalisées en NFC, une borne `occurred_at_to` ou `updated_at_to` donnée en date seule inclut toute la journée, et la santé de l'index reflète tous les codes d'erreur rencontrés. Les horodatages de frontmatter sans fuseau sont lus en UTC et un BOM UTF-8 ne masque plus le frontmatter ; ces deux corrections s'appliquent aux notes indexées après cette version (modifier une note la réindexe).
+- Le démon partagé et ses relais sont plus robustes : un drain planifié ne bascule plus les clients en mode intégré, la rotation des journaux est sûre entre processus concurrents, et `cortex doctor --json` limite chaque ligne d'erreur récente à 500 caractères.
+- L'installeur Windows supprime les fichiers obsolètes de Companion et des convertisseurs lors d'une mise à jour, et la documentation utilisateur décrit l'option `/SERVERMODE=shared|per-client` ainsi que l'arrêt du service partagé avant une désinstallation ou une reconstruction.
+
+Companion associé 2026.1205.00 :
+
+- L'import d'un profil d'équipe affiche l'ancien et le nouveau serveur Confluence et l'entrée d'identifiants avant confirmation, avertit que l'identifiant stocké sera envoyé au nouveau serveur, et applique exactement le fichier prévisualisé.
+- La carte `Outils IA et santé` ne signale plus un échec systématique, et une inscription réussie des outils IA n'est plus annoncée en échec quand le contrôle de santé qui suit échoue.
+- L'annulation de synchronisation, le démarrage du worker et l'arrêt du service d'arrière-plan sont plus fiables ; les erreurs de profil et les messages de version et d'état du service sont traduits et formulés simplement ; les boutons de ligne et l'arbre des sources ont des noms accessibles, et les annonces de progression sont espacées pour les lecteurs d'écran.
+- Met à jour le plancher de version CLI minimale appairée à `2026.1205.00`.
+
+Mettre à jour Cortex et Companion ensemble avec l'installeur combiné : Companion 2026.1205.00 demande Cortex 2026.1205.00 ou plus récent.
+
 <!-- release:2026-1204-00 -->
 ## 2026.1204.00 - 2026-12-04
 

@@ -10,6 +10,25 @@ This page summarizes user-visible changes. See the
 Interface controls are named as the current version shows them, including in entries
 about earlier versions, so a control quoted here can be found on screen today.
 
+<!-- release:2026-1205-00 -->
+## 2026.1205.00 - 2026-12-05
+
+- Cortex output sent to a pipe or a file is now always UTF-8, in both the installed executable and source installs, so accented paths and Confluence titles no longer break Companion screens on machines that use a legacy Windows code page.
+- `cortex profile apply` refuses a team profile that changes the Confluence server (`base_url`) or the Windows credential entry (`credential_target`) unless `--allow-connection-change` is passed, and `--include-connection-changes` reports the old and new values in `--json`. `cortex purge` now deletes a non-default credential entry only when Cortex wrote it.
+- Vault PDFs are reported fresh and can be opened from search results, and notes that declare `source_kind` as `doc` or `message` stay managed by vault sync. No reindex is required.
+- Search and indexing fixes: queries are normalized to NFC, a date-only `occurred_at_to` or `updated_at_to` bound includes the whole day, and index health reflects every error code seen. Naive frontmatter timestamps are read as UTC and a UTF-8 BOM no longer hides frontmatter; both apply to notes indexed after this release (editing a note re-indexes it).
+- The shared daemon and its relays are more resilient: planned drains no longer push clients to the in-process fallback, log rotation is safe across concurrent processes, and `cortex doctor --json` caps each recent error line at 500 characters.
+- The Windows installer removes stale Companion and Converters files on upgrade, and the user documentation now covers the `/SERVERMODE=shared|per-client` switch and stopping the shared service before an uninstall or a rebuild.
+
+Paired Companion 2026.1205.00:
+
+- Importing a team profile shows the old and new Confluence server and credential entry before you confirm, warns that the stored credential will be sent to the new server, and applies exactly the previewed file.
+- The `AI tools and health` card no longer always reports a failure, and a successful AI client registration is no longer reported as a failure when the follow-up health check fails.
+- Sync cancellation, worker startup and background service stop are more reliable; profile errors, version and service status messages are localized and plain-language; row buttons and the source tree have accessible names, and sync progress announcements are throttled for screen readers.
+- Updates the paired minimum CLI version floor to `2026.1205.00`.
+
+Upgrade Cortex and Companion together with the combined installer: Companion 2026.1205.00 requires Cortex 2026.1205.00 or newer.
+
 <!-- release:2026-1204-00 -->
 ## 2026.1204.00 - 2026-12-04
 
