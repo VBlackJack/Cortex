@@ -138,6 +138,12 @@ jobs:
           python packaging/build_executable.py --clean
           --python-license "${CORTEX_CPYTHON_LICENSE}"
 
+      - name: Check the frozen executable writes UTF-8 on pipes
+        shell: bash
+        env:
+          CORTEX_BINARY: ${{ matrix.binary }}
+        run: python scripts/smoke_frozen_utf8.py "${CORTEX_BINARY}"
+
       - name: Check the frozen executable reports the source version
         shell: bash
         env:

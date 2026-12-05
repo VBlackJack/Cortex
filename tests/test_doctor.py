@@ -988,3 +988,23 @@ def test_doctor_build_parser_parses_json_and_python_flags() -> None:
 
     assert parsed.json is True
     assert parsed.python == "python.exe"
+
+
+def test_recent_errors_clip_very_long_lines(tmp_path: Path) -> None:
+    context = _baseline(tmp_path)
+    logs = tmp_path / "local" / "Cortex" / "logs"
+    logs.mkdir()
+    prefix = "2026-07-11T06:41:00+0000 ERROR cortex.sync reason="
+    short = f"{prefix}short"
+    long_line = prefix + "x" * 5000
+    (logs / "cortex.log").write_text(f"{long_line}\n{short}\n", encoding="utf-8")
+
+    report = run_doctor(context)
+
+    check = _checks(report)["logs.recent_errors"]
+    lines = check["details"]["lines"]
+    assert len(lines) == 2
+    assert len(lines[0]) == doctor.MAX_ERROR_LINE_CHARS
+    assert lines[0].endswith(doctor.ERROR_LINE_TRUNCATION_MARKER)
+    assert lines[0].startswith(prefix)
+    assert lines[1] == short

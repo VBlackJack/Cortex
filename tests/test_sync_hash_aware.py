@@ -1136,3 +1136,177 @@ def test_lexical_batch_commit_failure_preserves_chroma_authority(
     assert [(e.code, e.phase) for e in errors] == [
         ("lexical_publication_failed", "publish_lexical")
     ]
+
+
+def _domain_sync(
+    collection: Collection,
+    vault_root: Path,
+    vault_section: str,
+    ingestion_root: Path | None,
+    lexical: LexicalIndex,
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Run the vault domain, then the ingestion domain, like one indexer pass."""
+    snapshot = sync_hash_aware.load_collection_sync_snapshot(collection)
+    vault_stats = _sync_section_locked(
+        collection,
+        vault_root,
+        vault_section,
+        lexical_index=lexical,
+        preloaded_existing=sync_hash_aware.partition_snapshot_for_domain(
+            snapshot, vault_section, source_kind=None
+        ),
+    )
+    document_stats: dict[str, int] = {}
+    if ingestion_root is not None:
+        document_stats = sync_ingestion_documents(
+            collection,
+            ingestion_root,
+            retention_generations=3,
+            lexical_index=lexical,
+        )
+    return vault_stats, document_stats
+
+
+def _vault_kind_note(root: Path, kind: str, body: str) -> Path:
+    note = root / "knowledge" / f"declared-{kind}.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text(
+        f"---\nsource_kind: {kind}\ntitle: Declared {kind}\n---\n\n# Declared\n\n"
+        + (f"{body} " * 40),
+        encoding="utf-8",
+    )
+    return note
+
+
+def _configure_real_chunker(
+    monkeypatch: pytest.MonkeyPatch, root: Path
+) -> None:
+    import chunker as chunker_module
+
+    monkeypatch.setattr(chunker_module, "KB_PATH", str(root))
+    monkeypatch.setattr(sync_hash_aware, "SECTION_ROOTS", {})
+
+
+@pytest.mark.parametrize("kind", ["doc", "message"])
+def test_vault_note_declaring_a_source_kind_stays_in_the_vault_domain(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    root = tmp_path / "kb"
+    _configure_real_chunker(monkeypatch, root)
+    note = _vault_kind_note(root, kind, "first body")
+    collection = Collection()
+    lexical = LexicalIndex(tmp_path / "lexical.db")
+    lexical.rebuild(collection)
+
+    first, _ = _domain_sync(collection, root, "knowledge", None, lexical)
+    assert first["published_files"] == 1
+    first_ids = set(collection.rows)
+    assert {row["metadata"]["source_kind"] for row in collection.rows.values()} == {kind}
+    assert lexical.ids() == first_ids
+
+    # Steady state: nothing is republished.
+    steady, _ = _domain_sync(collection, root, "knowledge", None, lexical)
+    assert steady["published_files"] == 0
+    assert steady["skipped_files"] == 1
+    assert set(collection.rows) == first_ids
+
+    # An edit replaces the old chunks in both indexes instead of leaving them.
+    note.write_text(
+        note.read_text(encoding="utf-8").replace("first body", "second body"),
+        encoding="utf-8",
+    )
+    edited, _ = _domain_sync(collection, root, "knowledge", None, lexical)
+    assert edited["published_files"] == 1
+    assert set(collection.rows).isdisjoint(first_ids)
+    assert lexical.ids() == set(collection.rows)
+
+    # A delete removes every chunk from both indexes.
+    note.unlink()
+    removed, _ = _domain_sync(collection, root, "knowledge", None, lexical)
+    assert removed["removed_files"] == 1
+    assert collection.rows == {}
+    assert lexical.ids() == set()
+
+
+@pytest.mark.parametrize("kind", ["doc", "message"])
+def test_whole_folder_ingestion_pass_does_not_delete_a_declared_kind_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    root = tmp_path / "kb"
+    _configure_real_chunker(monkeypatch, root)
+    _vault_kind_note(root, kind, "whole folder body")
+    ingestion_root = tmp_path / "ingestion"
+    storage = IngestionStorage(ingestion_root, "doc", retention_generations=3)
+    _publish_generation(
+        storage,
+        (_ingestion_document("page", "Ingested page body.", observed_at=_NOW),),
+        frozenset({"page"}),
+        observed_at=_NOW,
+    )
+    collection = Collection()
+    lexical = LexicalIndex(tmp_path / "lexical.db")
+    lexical.rebuild(collection)
+
+    for _ in range(3):
+        vault_stats, document_stats = _domain_sync(
+            collection, root, ROOT_SECTION, ingestion_root, lexical
+        )
+        assert vault_stats["errors"] == 0
+        assert document_stats["errors"] == 0
+        assert vault_stats["removed_files"] == 0
+        assert document_stats["removed_files"] == 0
+
+    assert vault_stats["published_files"] == 0
+    assert vault_stats["skipped_files"] == 1
+    assert document_stats["skipped_files"] == 1
+    by_path = {row["metadata"]["path"] for row in collection.rows.values()}
+    assert "knowledge/declared-" + kind + ".md" in by_path
+    assert lexical.ids() == set(collection.rows)
+
+
+@pytest.mark.parametrize("vault_section", [ROOT_SECTION, "knowledge"])
+def test_legacy_ingestion_rows_labelled_with_the_root_section_are_not_orphaned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vault_section: str
+) -> None:
+    root = tmp_path / "kb"
+    _configure_real_chunker(monkeypatch, root)
+    (root / "knowledge").mkdir(parents=True)
+    ingestion_root = tmp_path / "ingestion"
+    storage = IngestionStorage(ingestion_root, "doc", retention_generations=3)
+    _publish_generation(
+        storage,
+        (_ingestion_document("legacy", "Legacy ingested body.", observed_at=_NOW),),
+        frozenset({"legacy"}),
+        observed_at=_NOW,
+    )
+    collection = Collection()
+    lexical = LexicalIndex(tmp_path / "lexical.db")
+    lexical.rebuild(collection)
+    sync_ingestion_documents(
+        collection, ingestion_root, retention_generations=3, lexical_index=lexical
+    )
+    expected_ids = set(collection.rows)
+    assert expected_ids
+    # Simulate rows labelled with the root section instead of the ingestion one.
+    for row in collection.rows.values():
+        row["metadata"]["section"] = ROOT_SECTION
+
+    vault_stats, document_stats = _domain_sync(
+        collection, root, vault_section, ingestion_root, lexical
+    )
+
+    assert vault_stats["errors"] == 0
+    assert document_stats["errors"] == 0
+    assert set(collection.rows) == expected_ids
+    assert {row["metadata"]["section"] for row in collection.rows.values()} == {
+        "sources"
+    }
+    assert lexical.ids() == expected_ids
+    # Once relabelled, the next pass is a pure no-op.
+    again_vault, again_documents = _domain_sync(
+        collection, root, vault_section, ingestion_root, lexical
+    )
+    assert again_vault["removed_files"] == 0
+    assert again_documents["removed_files"] == 0
+    assert again_documents["skipped_files"] == 1
+    assert set(collection.rows) == expected_ids

@@ -43,15 +43,21 @@ from daemon_client import DaemonPaths, DaemonRejectedError, open_daemon, wait_fo
 from daemon_contract import FRAME_KIND_STOP, STOP_WAIT_TIMEOUT_SECONDS, DaemonFrameError
 from daemon_transport import EndpointForeignError, EndpointUnavailableError
 from ingestion.credentials import (
+    CORTEX_CREDENTIAL_USER_NAME,
     CredentialDeleteError,
     CredentialDeleter,
+    CredentialOwnerReader,
+    CredentialReadError,
     WindowsCredentialDeleter,
+    WindowsCredentialOwnerReader,
 )
 from user_config import local_data_home, user_config_path
 
 _MODEL_CACHE_DIRNAME = "models"
 _INGESTION_DIRNAME = "ingestion"
 _REPARSE_POINT_FLAG = 0x400
+_CRED_STATUS_FOREIGN_OWNER = "skipped_foreign_owner"
+_CRED_STATUS_OWNER_UNVERIFIED = "skipped_owner_unverified"
 _OUT_OF_SCOPE_NOTES: tuple[str, ...] = (
     "Source knowledge-base directories (kb_path and [section_roots]) are never modified.",
     "CortexCompanion desktop state and Windows Scheduled Tasks are removed separately "
@@ -544,22 +550,39 @@ def _probe_active_locks(lock_files: Sequence[Path]) -> list[str]:
     return held
 
 
+def _owner_skip_status(target: str, owner_reader: CredentialOwnerReader) -> str | None:
+    """Return a skip status when a non-default target is not provably Cortex-owned."""
+    if target == DEFAULT_CREDENTIAL_TARGET:
+        return None
+    try:
+        user_name = owner_reader.read_user_name(target)
+    except CredentialReadError:
+        return _CRED_STATUS_OWNER_UNVERIFIED
+    if user_name is None or user_name == CORTEX_CREDENTIAL_USER_NAME:
+        return None
+    return _CRED_STATUS_FOREIGN_OWNER
+
+
 def _delete_credentials(
     targets: Sequence[str],
     *,
     keep_credentials: bool,
     dry_run: bool,
     deleter: CredentialDeleter,
+    owner_reader: CredentialOwnerReader,
 ) -> tuple[list[dict[str, str]], bool]:
     results: list[dict[str, str]] = []
     had_failure = False
     for target in targets:
         if keep_credentials:
             results.append({"target": target, "status": "skipped_keep"})
+        elif not _is_windows():
+            status = "would_delete" if dry_run else "skipped_non_windows"
+            results.append({"target": target, "status": status})
+        elif (skip_status := _owner_skip_status(target, owner_reader)) is not None:
+            results.append({"target": target, "status": skip_status})
         elif dry_run:
             results.append({"target": target, "status": "would_delete"})
-        elif not _is_windows():
-            results.append({"target": target, "status": "skipped_non_windows"})
         else:
             try:
                 deleted = deleter.delete(target)
@@ -610,6 +633,7 @@ def _dry_run_report(
     include_models: bool,
     keep_credentials: bool,
     deleter: CredentialDeleter,
+    owner_reader: CredentialOwnerReader,
 ) -> PurgeReport:
     planned_remove: list[str] = []
     planned_skip: list[str] = []
@@ -641,6 +665,7 @@ def _dry_run_report(
         keep_credentials=keep_credentials,
         dry_run=True,
         deleter=deleter,
+        owner_reader=owner_reader,
     )
     return PurgeReport(
         dry_run=True,
@@ -702,12 +727,16 @@ def run_purge(
     environ: Mapping[str, str] | None = None,
     stop_daemon_fn: Callable[[Mapping[str, str]], str] = _default_stop_daemon,
     credential_deleter: CredentialDeleter | None = None,
+    credential_owner_reader: CredentialOwnerReader | None = None,
     unregister_fn: Callable[[Mapping[str, str], bool], list[str]] | None = None,
 ) -> tuple[int, PurgeReport | None]:
     """Execute or dry-run `cortex purge` and return `(exit_code, report)`."""
     namespace = build_parser().parse_args(argv)
     values = dict(os.environ if environ is None else environ)
     deleter: CredentialDeleter = credential_deleter or WindowsCredentialDeleter()
+    owner_reader: CredentialOwnerReader = (
+        credential_owner_reader or WindowsCredentialOwnerReader()
+    )
     if not _confirm_execution(namespace):
         return EXIT_INVALID_INPUT, None
 
@@ -722,6 +751,7 @@ def run_purge(
             include_models=namespace.include_models,
             keep_credentials=namespace.keep_credentials,
             deleter=deleter,
+            owner_reader=owner_reader,
         )
 
     daemon_status = stop_daemon_fn(values)
@@ -759,6 +789,7 @@ def run_purge(
         keep_credentials=namespace.keep_credentials,
         dry_run=False,
         deleter=deleter,
+        owner_reader=owner_reader,
     )
 
     unregistered: list[str] = []

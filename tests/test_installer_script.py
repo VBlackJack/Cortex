@@ -390,7 +390,9 @@ def test_installer_supports_validated_profile_switch_and_apply_step() -> None:
     assert "Pos('\"', ProfilePath) > 0" in script
     assert "FileExists(ProfilePath)" in script
     assert "procedure RunProfileApply;" in script
-    assert "'profile apply \"' + ProfilePath + '\"'" in script
+    assert (
+        "'profile apply \"' + ProfilePath + '\" --allow-connection-change'" in script
+    )
     prepare = script[
         script.index("function PrepareToInstall") : script.index("function NormalizePathEntry")
     ]

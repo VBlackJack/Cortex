@@ -28,7 +28,8 @@ from confluence_writer.config_mutation import (
     read_confluence_config_snapshot,
     render_confluence_settings,
 )
-from confluence_writer.constants import EXIT_INVALID_INPUT, EXIT_OK
+from confluence_writer.constants import DEFAULT_CREDENTIAL_TARGET, EXIT_INVALID_INPUT, EXIT_OK
+from ingestion.credentials import CORTEX_CREDENTIAL_USER_NAME, CredentialReadError
 from profile_contract import MAX_PROFILE_FILE_BYTES, ProfileError, load_profile
 from user_config import user_config_path
 from user_config_mutation import read_user_config_snapshot
@@ -60,8 +61,8 @@ def _seed_user_environment(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
         'schema_version = 1\n[confluence]\npat = "secret"\n',
         'schema_version = 1\n[confluence]\nauth_expires_at = "2027-01-01T00:00:00Z"\n',
         'schema_version = 1\n[knowledge_base]\nincluded_sections = ["../../Windows"]\n',
-        'schema_version = 1\n[knowledge_base]\nindex_whole_folder = 1\n',
-        'schema_version = 1\n[server]\nidle_timeout_seconds = true\n',
+        "schema_version = 1\n[knowledge_base]\nindex_whole_folder = 1\n",
+        "schema_version = 1\n[server]\nidle_timeout_seconds = true\n",
         'schema_version = 1\n[confluence]\nbase_url = "http://wiki.corp.local"\n',
         (
             'schema_version = 1\n[confluence]\nbase_url = "https://wiki.corp.local"\n'
@@ -275,7 +276,7 @@ def test_apply_refuses_base_url_switch_and_section_root_conflicts(
 
     conflict_profile = tmp_path / "conflict.toml"
     conflict_profile.write_text(
-        'schema_version = 1\n[knowledge_base]\nindex_whole_folder = true\n',
+        "schema_version = 1\n[knowledge_base]\nindex_whole_folder = true\n",
         encoding="utf-8",
     )
     assert (
@@ -290,12 +291,400 @@ def test_apply_refuses_base_url_switch_and_section_root_conflicts(
         'classification = "pro-confidentiel"\nselection = "whole_space"\n',
         encoding="utf-8",
     )
+    assert profile_command.main(["apply", str(url_profile)], environ=environ) == EXIT_INVALID_INPUT
     assert (
-        profile_command.main(["apply", str(url_profile)], environ=environ)
+        profile_command.main(["apply", str(url_profile), "--replace-spaces"], environ=environ)
         == EXIT_INVALID_INPUT
     )
-    assert profile_command.main(
-        ["apply", str(url_profile), "--replace-spaces"],
-        environ=environ,
-    ) == EXIT_OK
+    assert (
+        profile_command.main(
+            ["apply", str(url_profile), "--replace-spaces", "--allow-connection-change"],
+            environ=environ,
+        )
+        == EXIT_OK
+    )
     assert os.path.isfile(cf_path)
+
+
+_OLD_URL = "https://wiki-a.example"
+_NEW_URL = "https://wiki-b.example"
+_OLD_TARGET = "personal-pat"
+_FOREIGN_TARGET = "git:https://github.com"
+_SPACES_BLOCK = (
+    '[[spaces]]\nspace_key = "A"\ntarget = "a"\nclassification = "pro-confidentiel"\n'
+    'selection = "whole_space"\n'
+)
+_APPLY_KEYS = {
+    "contract_version",
+    "operation",
+    "dry_run",
+    "profile_path",
+    "profile_name",
+    "config_changed",
+    "confluence_changed",
+    "spaces_added",
+    "spaces_updated",
+    "spaces_preserved",
+    "restart_required",
+    "reindex_required",
+    "next_steps",
+}
+
+
+def _write_confluence(environ: dict[str, str], body: str) -> Path:
+    cf_path = user_config_path(environ).with_name("confluence.toml")
+    cf_path.write_text(body, encoding="utf-8")
+    return cf_path
+
+
+def _write_profile(tmp_path: Path, confluence_body: str) -> Path:
+    profile_file = tmp_path / "conn.toml"
+    profile_file.write_text(
+        f"schema_version = 1\n[confluence]\n{confluence_body}",
+        encoding="utf-8",
+    )
+    return profile_file
+
+
+def _existing_config(*, with_spaces: bool) -> str:
+    body = f'schema_version = 2\nbase_url = "{_OLD_URL}"\ncredential_target = "{_OLD_TARGET}"\n'
+    return body + (_SPACES_BLOCK if with_spaces else "")
+
+
+@pytest.mark.parametrize("with_spaces", [False, True])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_apply_refuses_base_url_change_without_consent_whatever_the_spaces(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    with_spaces: bool,
+    dry_run: bool,
+) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    cf_path = _write_confluence(environ, _existing_config(with_spaces=with_spaces))
+    before = cf_path.read_bytes()
+    profile_file = _write_profile(tmp_path, f'base_url = "{_NEW_URL}"\n')
+    argv = ["apply", str(profile_file), "--json", *(["--dry-run"] if dry_run else [])]
+
+    code = profile_command.main(argv, environ=environ)
+
+    captured = capsys.readouterr()
+    assert code == EXIT_INVALID_INPUT
+    assert captured.out == ""
+    assert "--allow-connection-change" in captured.err
+    assert _NEW_URL in captured.err
+    assert cf_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("with_spaces", [False, True])
+@pytest.mark.parametrize("replace_spaces", [False, True])
+def test_apply_refuses_credential_target_change_with_or_without_spaces_and_replace(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    with_spaces: bool,
+    replace_spaces: bool,
+) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    cf_path = _write_confluence(environ, _existing_config(with_spaces=with_spaces))
+    before = cf_path.read_bytes()
+    profile_file = _write_profile(tmp_path, f'credential_target = "{_FOREIGN_TARGET}"\n')
+    argv = ["apply", str(profile_file), *(["--replace-spaces"] if replace_spaces else [])]
+
+    code = profile_command.main(argv, environ=environ)
+
+    assert code == EXIT_INVALID_INPUT
+    assert "credential_target" in capsys.readouterr().err
+    assert cf_path.read_bytes() == before
+
+
+def test_apply_allows_connection_change_with_explicit_flag(tmp_path: Path) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    cf_path = _write_confluence(environ, _existing_config(with_spaces=False))
+    profile_file = _write_profile(
+        tmp_path,
+        f'base_url = "{_NEW_URL}"\ncredential_target = "{_FOREIGN_TARGET}"\n',
+    )
+
+    code = profile_command.main(
+        ["apply", str(profile_file), "--allow-connection-change"], environ=environ
+    )
+
+    assert code == EXIT_OK
+    settings = read_confluence_config_snapshot(cf_path).settings
+    assert settings.base_url == _NEW_URL
+    assert settings.credential_target == _FOREIGN_TARGET
+
+
+def test_apply_allows_connection_values_on_a_fresh_config_without_flag(tmp_path: Path) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    cf_path = user_config_path(environ).with_name("confluence.toml")
+    assert not cf_path.exists()
+    profile_file = _write_profile(
+        tmp_path,
+        f'base_url = "{_NEW_URL}"\ncredential_target = "{_OLD_TARGET}"\n',
+    )
+
+    code = profile_command.main(["apply", str(profile_file)], environ=environ)
+
+    assert code == EXIT_OK
+    settings = read_confluence_config_snapshot(cf_path).settings
+    assert settings.base_url == _NEW_URL
+    assert settings.credential_target == _OLD_TARGET
+
+
+def test_apply_accepts_a_profile_that_repeats_the_stored_connection(tmp_path: Path) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    _write_confluence(environ, _existing_config(with_spaces=True))
+    profile_file = _write_profile(
+        tmp_path,
+        f'base_url = "{_OLD_URL}/"\ncredential_target = "{_OLD_TARGET}"\n',
+    )
+
+    assert profile_command.main(["apply", str(profile_file)], environ=environ) == EXIT_OK
+
+
+def test_apply_json_is_unchanged_without_include_flag_and_adds_changes_with_it(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    _write_confluence(environ, _existing_config(with_spaces=False))
+    profile_file = _write_profile(
+        tmp_path,
+        f'base_url = "{_NEW_URL}"\ncredential_target = "{_FOREIGN_TARGET}"\n',
+    )
+    base = ["apply", str(profile_file), "--dry-run", "--json", "--allow-connection-change"]
+
+    assert profile_command.main(base, environ=environ) == EXIT_OK
+    default_text = capsys.readouterr().out
+    default_payload = json.loads(default_text)
+    assert set(default_payload) == _APPLY_KEYS
+    assert default_payload["contract_version"] == 1
+    assert list(default_payload) == [
+        "contract_version",
+        "operation",
+        "dry_run",
+        "profile_path",
+        "profile_name",
+        "config_changed",
+        "confluence_changed",
+        "spaces_added",
+        "spaces_updated",
+        "spaces_preserved",
+        "restart_required",
+        "reindex_required",
+        "next_steps",
+    ]
+
+    assert (
+        profile_command.main([*base, "--include-connection-changes"], environ=environ) == EXIT_OK
+    )
+    extended = json.loads(capsys.readouterr().out)
+    assert extended.pop("connection_changes") == {
+        "base_url": {"old": _OLD_URL, "new": _NEW_URL},
+        "credential_target": {"old": _OLD_TARGET, "new": _FOREIGN_TARGET},
+    }
+    assert extended == default_payload
+
+
+def test_connection_changes_marks_unchanged_fields_null_and_fresh_old_values_null(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    profile_file = _write_profile(tmp_path, f'base_url = "{_NEW_URL}"\n')
+    argv = ["apply", str(profile_file), "--dry-run", "--json", "--include-connection-changes"]
+
+    assert profile_command.main(argv, environ=environ) == EXIT_OK
+    fresh = json.loads(capsys.readouterr().out)
+    assert fresh["connection_changes"] == {
+        "base_url": {"old": None, "new": _NEW_URL},
+        "credential_target": None,
+    }
+
+    _write_confluence(environ, _existing_config(with_spaces=False))
+    same = _write_profile(tmp_path, f'base_url = "{_OLD_URL}"\n')
+    argv = ["apply", str(same), "--dry-run", "--json", "--include-connection-changes"]
+    assert profile_command.main(argv, environ=environ) == EXIT_OK
+    unchanged = json.loads(capsys.readouterr().out)
+    assert unchanged["connection_changes"] == {"base_url": None, "credential_target": None}
+
+
+def test_profile_parser_accepts_the_connection_flags() -> None:
+    namespace = profile_command.build_parser().parse_args(
+        ["apply", "team.toml", "--allow-connection-change", "--include-connection-changes"]
+    )
+    assert namespace.allow_connection_change is True
+    assert namespace.include_connection_changes is True
+
+
+class _StubOwnerReader:
+    """Vault stand-in: maps a target to its UserName, None (absent) or a read failure."""
+
+    def __init__(
+        self, entries: dict[str, str | None] | None = None, *, fail: bool = False
+    ) -> None:
+        self._entries = entries or {}
+        self._fail = fail
+        self.reads: list[str] = []
+
+    def read_user_name(self, target_name: str) -> str | None:
+        self.reads.append(target_name)
+        if self._fail:
+            raise CredentialReadError("vault unavailable")
+        return self._entries.get(target_name)
+
+
+@pytest.fixture(autouse=True)
+def _never_touch_the_real_vault(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(profile_command, "_default_owner_reader", lambda: _StubOwnerReader())
+
+
+_NO_URL_CONFIG = f'schema_version = 2\ncredential_target = "{_OLD_TARGET}"\n'
+_FOREIGN_OWNER = "git"
+
+
+def test_base_url_guard_still_requires_replace_spaces_once_consent_is_given(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    cf_path = _write_confluence(environ, _existing_config(with_spaces=True))
+    before = cf_path.read_bytes()
+    profile_file = _write_profile(tmp_path, f'base_url = "{_NEW_URL}"\n')
+
+    code = profile_command.main(
+        ["apply", str(profile_file), "--allow-connection-change"], environ=environ
+    )
+
+    assert code == EXIT_INVALID_INPUT
+    assert "--replace-spaces" in capsys.readouterr().err
+    assert cf_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_first_base_url_with_a_stored_credential_needs_consent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], dry_run: bool
+) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    cf_path = _write_confluence(environ, _NO_URL_CONFIG)
+    before = cf_path.read_bytes()
+    profile_file = _write_profile(tmp_path, f'base_url = "{_NEW_URL}"\n')
+    reader = _StubOwnerReader({_OLD_TARGET: CORTEX_CREDENTIAL_USER_NAME})
+    argv = ["apply", str(profile_file), *(["--dry-run"] if dry_run else [])]
+
+    refused = profile_command.main(argv, environ=environ, credential_owner_reader=reader)
+
+    assert refused == EXIT_INVALID_INPUT
+    err = capsys.readouterr().err
+    assert "base_url" in err
+    assert "--allow-connection-change" in err
+    assert cf_path.read_bytes() == before
+    assert reader.reads == [_OLD_TARGET]
+
+    allowed = profile_command.main(
+        [*argv, "--allow-connection-change"], environ=environ, credential_owner_reader=reader
+    )
+    assert allowed == EXIT_OK
+    assert (cf_path.read_bytes() == before) is dry_run
+
+
+def test_first_base_url_uses_the_default_target_when_none_is_configured(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    profile_file = _write_profile(tmp_path, f'base_url = "{_NEW_URL}"\n')
+    reader = _StubOwnerReader({DEFAULT_CREDENTIAL_TARGET: CORTEX_CREDENTIAL_USER_NAME})
+
+    code = profile_command.main(
+        ["apply", str(profile_file)], environ=environ, credential_owner_reader=reader
+    )
+
+    assert code == EXIT_INVALID_INPUT
+    assert DEFAULT_CREDENTIAL_TARGET in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_foreign_credential_target_on_a_fresh_config_needs_consent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], dry_run: bool
+) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    cf_path = user_config_path(environ).with_name("confluence.toml")
+    profile_file = _write_profile(tmp_path, f'credential_target = "{_FOREIGN_TARGET}"\n')
+    reader = _StubOwnerReader({_FOREIGN_TARGET: _FOREIGN_OWNER})
+    argv = ["apply", str(profile_file), *(["--dry-run"] if dry_run else [])]
+
+    refused = profile_command.main(argv, environ=environ, credential_owner_reader=reader)
+
+    assert refused == EXIT_INVALID_INPUT
+    err = capsys.readouterr().err
+    assert "credential_target" in err
+    assert "--allow-connection-change" in err
+    assert not cf_path.exists()
+
+    allowed = profile_command.main(
+        [*argv, "--allow-connection-change"], environ=environ, credential_owner_reader=reader
+    )
+    assert allowed == EXIT_OK
+    assert cf_path.exists() is not dry_run
+
+
+def test_cortex_owned_credential_target_on_a_fresh_config_is_allowed(tmp_path: Path) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    profile_file = _write_profile(tmp_path, f'credential_target = "{_FOREIGN_TARGET}"\n')
+    reader = _StubOwnerReader({_FOREIGN_TARGET: CORTEX_CREDENTIAL_USER_NAME})
+
+    code = profile_command.main(
+        ["apply", str(profile_file)], environ=environ, credential_owner_reader=reader
+    )
+
+    assert code == EXIT_OK
+
+
+def test_absent_credential_keeps_a_fresh_install_free_of_the_flag(tmp_path: Path) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    profile_file = _write_profile(
+        tmp_path, f'base_url = "{_NEW_URL}"\ncredential_target = "{_FOREIGN_TARGET}"\n'
+    )
+    reader = _StubOwnerReader({_FOREIGN_TARGET: None})
+
+    code = profile_command.main(
+        ["apply", str(profile_file)], environ=environ, credential_owner_reader=reader
+    )
+
+    assert code == EXIT_OK
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_credential_read_error_fails_closed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], dry_run: bool
+) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    profile_file = _write_profile(tmp_path, f'base_url = "{_NEW_URL}"\n')
+    reader = _StubOwnerReader(fail=True)
+    argv = ["apply", str(profile_file), *(["--dry-run"] if dry_run else [])]
+
+    refused = profile_command.main(argv, environ=environ, credential_owner_reader=reader)
+
+    assert refused == EXIT_INVALID_INPUT
+    assert "could not be inspected" in capsys.readouterr().err
+    allowed = profile_command.main(
+        [*argv, "--allow-connection-change"], environ=environ, credential_owner_reader=reader
+    )
+    assert allowed == EXIT_OK
+
+
+def test_stored_credential_guard_leaves_the_default_json_unchanged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    _write_confluence(environ, _NO_URL_CONFIG)
+    profile_file = _write_profile(tmp_path, f'base_url = "{_NEW_URL}"\n')
+    reader = _StubOwnerReader({_OLD_TARGET: CORTEX_CREDENTIAL_USER_NAME})
+
+    code = profile_command.main(
+        ["apply", str(profile_file), "--dry-run", "--json", "--allow-connection-change"],
+        environ=environ,
+        credential_owner_reader=reader,
+    )
+
+    assert code == EXIT_OK
+    assert set(json.loads(capsys.readouterr().out)) == _APPLY_KEYS

@@ -112,9 +112,7 @@ def test_standalone_distribution_contract_is_declared() -> None:
     ) in release
     assert "78b12c3a81360b357002334f0e70ea0e92eebf7a9b358805c03c48484945f3bb" in release
     assert release.count('--python-license "${CORTEX_CPYTHON_LICENSE}"') == 2
-    assert "packaging\\build_executable.py" in WINDOWS_BUILD_SCRIPT.read_text(
-        encoding="utf-8"
-    )
+    assert "packaging\\build_executable.py" in WINDOWS_BUILD_SCRIPT.read_text(encoding="utf-8")
     assert "packaging/build_executable.py" in POSIX_BUILD_SCRIPT.read_text(encoding="utf-8")
     for artifact in (
         "cortex-windows-x64.zip",
@@ -190,6 +188,41 @@ def test_launcher_version_fast_path_skips_runtime_bootstrap(
     assert raised.value.code == 0
     assert capsys.readouterr().out == f"{__version__}\n"
     assert calls == []
+
+
+def test_launcher_forces_utf8_stdio_before_any_other_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    stdio_module = ModuleType("stdio_encoding")
+    setattr(stdio_module, "force_utf8_stdio", lambda: calls.append("utf8"))
+    truststore_module = ModuleType("truststore")
+    setattr(truststore_module, "inject_into_ssl", lambda: calls.append("inject"))
+    offline_models_module = ModuleType("offline_models")
+    setattr(offline_models_module, "activate_if_embedded", lambda: calls.append("offline"))
+    setattr(offline_models_module, "OfflineModelsError", OfflineModelsError)
+    cli_module = ModuleType("cli")
+    setattr(cli_module, "main", lambda: 0)
+    monkeypatch.setitem(sys.modules, "stdio_encoding", stdio_module)
+    monkeypatch.setitem(sys.modules, "truststore", truststore_module)
+    monkeypatch.setitem(sys.modules, "offline_models", offline_models_module)
+    monkeypatch.setitem(sys.modules, "cli", cli_module)
+
+    runpy.run_path(str(LAUNCHER), run_name="test_cortex_launcher")
+
+    assert calls == ["utf8", "inject", "offline"]
+
+
+def test_launcher_forces_utf8_stdio_before_every_fast_path() -> None:
+    launcher = LAUNCHER.read_text(encoding="utf-8")
+    call = launcher.index("\nforce_utf8_stdio()\n")
+    for marker in (
+        "\n_write_version_and_exit_if_requested(sys.argv",
+        "\n_relay_shared_serve_and_exit_if_configured(sys.argv",
+        '\n_run_early_subcommand_if_requested(sys.argv[1:], "purge"',
+        "\n_run_daemon_control_if_requested(sys.argv",
+    ):
+        assert call < launcher.index(marker), marker
 
 
 def test_launcher_reports_truststore_injection_failure_without_crashing(

@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from _version import __version__
+from stdio_encoding import force_utf8_stdio
 
 _VERSION_ARGUMENT = "--version"
 _EXIT_USAGE_ERROR = 2
@@ -93,6 +94,7 @@ def _run_daemon_control_if_requested(arguments: Sequence[str]) -> None:
     _run_early_subcommand_if_requested(arguments, "daemon", "daemon_command")
 
 
+force_utf8_stdio()
 _write_version_and_exit_if_requested(sys.argv[1:])
 _relay_shared_serve_and_exit_if_configured(sys.argv[1:])
 _run_early_subcommand_if_requested(sys.argv[1:], "purge", "purge_command")

@@ -92,3 +92,90 @@ def test_default_json_search_does_not_warm_the_unused_reranker(
     vector_payload = json.loads(capsys.readouterr().out)
     assert vector_payload["mode"] == "vector-only"
     assert vector_payload["degraded"] is False
+
+
+def test_open_target_covers_vault_pdf_but_not_ingested_documents(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import config
+
+    kb = tmp_path / "kb"
+    (kb / "knowledge").mkdir(parents=True)
+    pdf = kb / "knowledge" / "manual.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    note = kb / "knowledge" / "note.md"
+    note.write_text("# Note\n", encoding="utf-8")
+    (kb / "sources").mkdir()
+    ingested_twin = kb / "sources" / "page.md"
+    ingested_twin.write_text("# Same relative path in the vault\n", encoding="utf-8")
+    monkeypatch.setattr(config, "KB_PATH", str(kb))
+    monkeypatch.setattr(config, "SECTION_ROOTS", {})
+    monkeypatch.setattr("reranker.warmup_reranker", lambda: None)
+    hits = [
+        {
+            "id": "pdf",
+            "text": "pdf body",
+            "metadata": {
+                "path": "knowledge/manual.pdf",
+                "section": "knowledge",
+                "source_kind": "doc",
+                "format": "pdf",
+                "source_system": "vault",
+            },
+        },
+        {
+            "id": "pdf-lexical",
+            "text": "pdf body from the lexical index, which drops the format",
+            "metadata": {
+                "path": "knowledge/manual.pdf",
+                "section": "knowledge",
+                "source_kind": "doc",
+            },
+        },
+        {
+            "id": "note",
+            "text": "note body",
+            "metadata": {
+                "path": "knowledge/note.md",
+                "section": "knowledge",
+                "source_kind": "note",
+            },
+        },
+        {
+            "id": "ingested",
+            "text": "ingested body",
+            "metadata": {
+                "path": "page.md",
+                "section": config.INGESTION_DOCUMENT_SECTION,
+                "source_kind": "doc",
+            },
+        },
+        {
+            "id": "ingested-vault-path",
+            "text": "an ingested document must never open a vault file",
+            "metadata": {
+                "path": "sources/page.md",
+                "section": config.INGESTION_DOCUMENT_SECTION,
+                "source_kind": "doc",
+            },
+        },
+    ]
+    monkeypatch.setattr(
+        indexer,
+        "search",
+        lambda *a, **kw: indexer.SearchResults(hits, mode="hybrid"),
+    )
+
+    assert emit_search("manual", None, 5, None) == 0
+    results = {
+        item["id"]: item["open_target"]
+        for item in json.loads(capsys.readouterr().out)["results"]
+    }
+
+    assert results["pdf"] == str(pdf.resolve())
+    assert results["pdf-lexical"] == str(pdf.resolve())
+    assert results["note"] == str(note.resolve())
+    assert results["ingested"] is None
+    assert results["ingested-vault-path"] is None

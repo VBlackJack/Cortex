@@ -46,6 +46,12 @@ from config import (
     CortexConfigError,
     require_kb_path,
 )
+from index_contract import (
+    INGESTION_DOMAIN,
+    VAULT_DOMAIN,
+    IndexDomain,
+    classify_index_domain,
+)
 from ingestion.config import load_ingestion_settings
 from ingestion.constants import DOCUMENTS_DIRECTORY_NAME
 from ingestion.storage import IngestionStorage, IngestionStorageError
@@ -336,6 +342,14 @@ def _discover_excluded(
     return sorted(paths.items(), key=lambda item: item[0])
 
 
+def _index_domain(metadata: Mapping[str, Any]) -> IndexDomain:
+    return classify_index_domain(metadata, ingestion_section=INGESTION_DOCUMENT_SECTION)
+
+
+def _domain_of_source_kind(source_kind: str) -> IndexDomain:
+    return INGESTION_DOMAIN if source_kind == INGESTION_DOCUMENT_SOURCE_KIND else VAULT_DOMAIN
+
+
 def _indexed_metadata(
     collection: Any,
     section: str | None,
@@ -344,6 +358,7 @@ def _indexed_metadata(
 ) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
     indexed: dict[str, list[dict[str, Any]]] = defaultdict(list)
     invalid: dict[str, str] = {}
+    domain = _domain_of_source_kind(source_kind)
     for result in iter_collection_pages(
         collection,
         where={"section": section} if section else None,
@@ -353,11 +368,7 @@ def _indexed_metadata(
         for metadata in metadatas:
             if not metadata:
                 continue
-            indexed_kind = metadata.get("source_kind")
-            if source_kind == VAULT_SOURCE_KIND:
-                if indexed_kind not in {None, source_kind}:
-                    continue
-            elif indexed_kind != source_kind:
+            if _index_domain(metadata) != domain:
                 continue
             raw_path = metadata.get("path")
             normalized = _normalize_index_path(raw_path)
@@ -584,6 +595,13 @@ def _classify_unindexed(snapshot: FileSnapshot, source: Path) -> dict[str, str]:
     return {"path": snapshot.path, "status": "unindexed"}
 
 
+def _hit_source_domain(metadata: Mapping[str, Any]) -> str:
+    """Return the root key (vault or ingestion source kind) that owns one hit."""
+    if _index_domain(metadata) == INGESTION_DOMAIN:
+        return INGESTION_DOCUMENT_SOURCE_KIND
+    return VAULT_SOURCE_KIND
+
+
 def annotate_search_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Attach a per-hit freshness verdict to cortex_search results, in place.
 
@@ -592,12 +610,7 @@ def annotate_search_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     degrades that hit's verdict to "missing"/"error"/"unavailable" and the rest continue.
     Order and every existing key are preserved; only "freshness" is added.
     """
-    domains = {
-        INGESTION_DOCUMENT_SOURCE_KIND
-        if (hit.get("metadata") or {}).get("source_kind") == INGESTION_DOCUMENT_SOURCE_KIND
-        else VAULT_SOURCE_KIND
-        for hit in hits
-    }
+    domains = {_hit_source_domain(hit.get("metadata") or {}) for hit in hits}
     roots: dict[str, Path | None] = {}
     if VAULT_SOURCE_KIND in domains:
         try:
@@ -632,11 +645,7 @@ def annotate_search_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     verdict_cache: dict[tuple[str, str], str] = {}
     for hit in hits:
         metadata = hit.get("metadata") or {}
-        domain = (
-            INGESTION_DOCUMENT_SOURCE_KIND
-            if metadata.get("source_kind") == INGESTION_DOCUMENT_SOURCE_KIND
-            else VAULT_SOURCE_KIND
-        )
+        domain = _hit_source_domain(metadata)
         root = roots[domain]
         if root is None:
             hit["freshness"] = "unavailable"

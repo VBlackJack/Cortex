@@ -134,6 +134,11 @@ absent ou invalide) :
 Cortex-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB" /PROFILE="C:\Deploy\team-profile.toml"
 ```
 
+L'installeur applique le profil avec `--allow-connection-change` :
+l'administrateur qui fournit `/PROFILE` accepte explicitement tout `base_url` ou
+`credential_target` Confluence qu'il définit, y compris le remplacement d'une
+valeur existante.
+
 Le processus retourne un code non nul si la configuration automatique échoue.
 
 ## Réinstallation et remise à zéro

@@ -261,6 +261,27 @@ L'application préserve les chemins locaux, les montages `[section_roots]`
 (avec échec fermé en cas de conflit) et la date d'expiration personnelle, tout
 en fusionnant les espaces par `space_key` sauf si `--replace-spaces` est passé.
 
+Un profil qui modifierait un `base_url` ou un `credential_target` Confluence
+déjà configuré est refusé (rien n'est écrit), car rediriger
+une connexion existante pourrait envoyer le jeton stocké vers un autre serveur.
+Examiner le changement, puis passer `--allow-connection-change` pour
+l'accepter. Cette option est aussi exigée lorsqu'un profil définit un premier
+`base_url` alors qu'un identifiant est déjà stocké sous la cible qui sera
+utilisée (le jeton stocké suivrait le nouveau serveur), ou définit un
+`credential_target` dont l'identifiant existe mais n'a pas été écrit par
+Cortex (un secret étranger serait lu puis envoyé). Si l'identifiant stocké ne
+peut pas être inspecté, le profil est aussi refusé. Sur un poste sans
+identifiant stocké, les valeurs initiales s'appliquent sans cette option ; hors
+Windows, où il n'y a pas de coffre à inspecter, seule la règle d'écrasement
+s'applique. Ajouter `--include-connection-changes` au
+rapport `--json` pour obtenir un objet `connection_changes` qui liste les
+anciennes et nouvelles valeurs ; il est absent par défaut.
+
+```powershell
+cortex profile apply team-profile.toml --dry-run --json --include-connection-changes
+cortex profile apply team-profile.toml --allow-connection-change
+```
+
 ## Contrats d'index (non modifiables)
 
 Les contrats d'index restent centralisés dans `config.py` et ne sont pas

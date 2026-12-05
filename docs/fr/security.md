@@ -115,6 +115,11 @@ Pour nettoyer un poste ou lors du départ d'un collaborateur, exécuter
   PAT Confluence du Gestionnaire d'identifiants Windows (`--keep-credentials`
   les conserve), puis `%APPDATA%\Cortex` en dernier (`--keep-config` le conserve)
   afin qu'un essai partiel reste relançable.
+- Ne supprime une cible d'identifiants Confluence non standard que si l'entrée
+  stockée appartient à Cortex (son `UserName` vaut `Cortex`). Sinon l'entrée est
+  conservée et signalée `skipped_foreign_owner`, ou `skipped_owner_unverified`
+  quand le propriétaire n'a pas pu être lu : un profil ne peut donc pas faire
+  supprimer par purge l'identifiant d'une autre application.
 - Ne modifie jamais `kb_path` ni les dossiers de `[section_roots]`, et vérifie
   avant suppression l'absence de liens symboliques, jonctions NTFS ou
   recouvrement avec des répertoires protégés.

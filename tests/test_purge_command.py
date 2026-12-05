@@ -25,7 +25,30 @@ import pytest
 
 import purge_command
 from confluence_writer.constants import EXIT_ERROR, EXIT_INVALID_INPUT, EXIT_LOCKED, EXIT_OK
-from ingestion.credentials import CredentialDeleteError
+from ingestion.credentials import (
+    CORTEX_CREDENTIAL_USER_NAME,
+    CredentialDeleteError,
+    CredentialReadError,
+)
+
+
+class _OwnerReader:
+    """Stub for the credential UserName lookup; absent targets are not in the mapping."""
+
+    def __init__(self, owners: dict[str, str | None] | None = None) -> None:
+        self._owners = owners or {}
+
+    def read_user_name(self, target_name: str) -> str | None:
+        return self._owners.get(target_name)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_credential_vault(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        purge_command.WindowsCredentialOwnerReader,
+        "read_user_name",
+        lambda _self, _target: None,
+    )
 
 
 class _RecordingDeleter:
@@ -399,3 +422,107 @@ def test_purge_blocks_on_held_daemon_lock_when_daemon_stop_unavailable(
     assert exit_locked == EXIT_LOCKED
     assert report is None
     assert "daemon.lock" in capsys.readouterr().err
+
+
+def test_purge_skips_a_custom_target_owned_by_another_tool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environ, _paths = _seed_environment(tmp_path)
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+    deleter = _RecordingDeleter()
+
+    code, report = purge_command.run_purge(
+        ["--yes"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "stopped",
+        credential_deleter=deleter,
+        credential_owner_reader=_OwnerReader({"cortex-prod-pat": "git"}),
+    )
+
+    assert code == EXIT_OK
+    assert report is not None
+    assert deleter.calls == ["cortex-spike"]
+    assert report.credentials == [
+        {"target": "cortex-prod-pat", "status": "skipped_foreign_owner"},
+        {"target": "cortex-spike", "status": "deleted"},
+    ]
+
+
+def test_purge_deletes_a_custom_target_written_by_cortex(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environ, _paths = _seed_environment(tmp_path)
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+    deleter = _RecordingDeleter()
+
+    code, report = purge_command.run_purge(
+        ["--yes"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "stopped",
+        credential_deleter=deleter,
+        credential_owner_reader=_OwnerReader({"cortex-prod-pat": CORTEX_CREDENTIAL_USER_NAME}),
+    )
+
+    assert code == EXIT_OK
+    assert report is not None
+    assert deleter.calls == ["cortex-prod-pat", "cortex-spike"]
+    assert [entry["status"] for entry in report.credentials] == ["deleted", "deleted"]
+
+
+def test_purge_never_consults_the_owner_of_the_default_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environ, _paths = _seed_environment(tmp_path)
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+    deleter = _RecordingDeleter()
+
+    _code, report = purge_command.run_purge(
+        ["--yes"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "stopped",
+        credential_deleter=deleter,
+        credential_owner_reader=_OwnerReader(
+            {"cortex-prod-pat": "git", "cortex-spike": "someone-else"}
+        ),
+    )
+
+    assert report is not None
+    assert "cortex-spike" in deleter.calls
+    assert report.credentials[-1] == {"target": "cortex-spike", "status": "deleted"}
+
+
+def test_purge_dry_run_reports_foreign_owner_and_unverified_owner(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environ, _paths = _seed_environment(tmp_path)
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+
+    class _Unreadable:
+        def read_user_name(self, target_name: str) -> str | None:
+            raise CredentialReadError(target_name)
+
+    deleter = _RecordingDeleter()
+    _code, foreign = purge_command.run_purge(
+        ["--dry-run"],
+        environ=environ,
+        credential_deleter=deleter,
+        credential_owner_reader=_OwnerReader({"cortex-prod-pat": "git"}),
+    )
+    _code, unverified = purge_command.run_purge(
+        ["--yes"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "stopped",
+        credential_deleter=deleter,
+        credential_owner_reader=_Unreadable(),
+    )
+
+    assert foreign is not None
+    assert foreign.credentials[0]["status"] == "skipped_foreign_owner"
+    assert foreign.credentials[1]["status"] == "would_delete"
+    assert unverified is not None
+    assert unverified.credentials[0]["status"] == "skipped_owner_unverified"
+    assert deleter.calls == ["cortex-spike"]

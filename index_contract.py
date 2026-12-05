@@ -15,7 +15,8 @@
 
 from __future__ import annotations
 
-from typing import Final, Literal
+from collections.abc import Mapping
+from typing import Any, Final, Literal
 
 COLLECTION_NAME = "cortex"
 EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
@@ -49,6 +50,17 @@ ROOT_SECTION = "."
 # without loading the user configuration the chunker depends on.
 SOURCE_KINDS = frozenset({"note", "doc", "message"})
 
+IndexDomain = Literal["vault", "ingestion"]
+VAULT_DOMAIN: Final[IndexDomain] = "vault"
+INGESTION_DOMAIN: Final[IndexDomain] = "ingestion"
+
+# Chunk metadata values that identify a vault-native PDF. The PDF chunker stamps
+# every PDF with source_kind "doc", the same value ingested documents carry, so
+# the kind alone cannot tell the two origins apart.
+_DOC_SOURCE_KIND: Final = "doc"
+_PDF_FORMAT: Final = "pdf"
+_VAULT_PDF_SOURCE_SYSTEMS: Final = frozenset({None, "vault"})
+
 RetrievalMode = Literal["vector", "hybrid", "rerank"]
 RETRIEVAL_MODES: tuple[RetrievalMode, ...] = ("vector", "hybrid", "rerank")
 # Real-corpus calibration shows bilingual hybrid retrieval (vector + lexical
@@ -74,6 +86,34 @@ def is_attested_fastembed_migration(stored_version: object, runtime_version: str
     )
 
 
+def is_vault_pdf_metadata(metadata: Mapping[str, Any]) -> bool:
+    """Return True for vault-native PDF chunks, whose source_kind is "doc"."""
+    return (
+        metadata.get("format") == _PDF_FORMAT
+        and metadata.get("source_system") in _VAULT_PDF_SOURCE_SYSTEMS
+    )
+
+
+def classify_index_domain(
+    metadata: Mapping[str, Any], *, ingestion_section: str
+) -> IndexDomain:
+    """Return the ownership domain of one indexed chunk, decided by origin.
+
+    Published ingestion documents are rebased under ``ingestion_section`` and are
+    the only chunks that belong to the ingestion domain. Everything else is a
+    vault chunk, whatever its source_kind: a note may declare source_kind "doc"
+    or "message" in its own frontmatter, and a vault PDF carries "doc" by
+    construction, without either becoming an ingestion document.
+    """
+    if (
+        metadata.get("source_kind") == _DOC_SOURCE_KIND
+        and metadata.get("section") == ingestion_section
+        and not is_vault_pdf_metadata(metadata)
+    ):
+        return INGESTION_DOMAIN
+    return VAULT_DOMAIN
+
+
 __all__ = [
     "ATTESTED_EQUIVALENT_FASTEMBED_MIGRATIONS",
     "CHUNKING_CONTRACT_VERSION",
@@ -81,6 +121,8 @@ __all__ = [
     "DEFAULT_RETRIEVAL_MODE",
     "EMBEDDING_MODEL",
     "EMBEDDING_POOLING",
+    "INGESTION_DOMAIN",
+    "IndexDomain",
     "LEGACY_INDEX_EMBEDDING_MODEL",
     "LEGACY_INDEX_EMBEDDING_POOLING",
     "LEGACY_INDEX_FASTEMBED_VERSION",
@@ -90,6 +132,9 @@ __all__ = [
     "ROOT_SECTION",
     "RetrievalMode",
     "SOURCE_KINDS",
+    "VAULT_DOMAIN",
     "build_embedding_fingerprint",
+    "classify_index_domain",
+    "is_vault_pdf_metadata",
     "is_attested_fastembed_migration",
 ]

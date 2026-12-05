@@ -50,6 +50,12 @@ from confluence_writer.constants import (
     EXIT_LOCKED,
     EXIT_OK,
 )
+from ingestion.credentials import (
+    CORTEX_CREDENTIAL_USER_NAME,
+    CredentialOwnerReader,
+    CredentialReadError,
+    WindowsCredentialOwnerReader,
+)
 from profile_contract import (
     ProfileConfluence,
     ProfileConfluenceSpace,
@@ -73,6 +79,35 @@ from user_config_mutation import (
 )
 
 _REPARSE_POINT_FLAG = 0x400
+_FIELD_BASE_URL = "base_url"
+_FIELD_CREDENTIAL_TARGET = "credential_target"
+_FLAG_ALLOW_CONNECTION_CHANGE = "--allow-connection-change"
+_FLAG_INCLUDE_CONNECTION_CHANGES = "--include-connection-changes"
+_MSG_CONNECTION_CHANGE_REFUSED = (
+    "Profile changes the Confluence connection ({fields}); a profile is an untrusted file "
+    "and the stored credential would be sent to the new server. "
+    f"Review the change and pass {_FLAG_ALLOW_CONNECTION_CHANGE} to accept it."
+)
+_MSG_STORED_CREDENTIAL_NEW_SERVER = (
+    "Profile sets Confluence base_url ({url!r}) while a credential is already stored at "
+    "{target!r}; a profile is an untrusted file and that credential would be sent to the new "
+    f"server. Review the change and pass {_FLAG_ALLOW_CONNECTION_CHANGE} to accept it."
+)
+_MSG_FOREIGN_CREDENTIAL_TARGET = (
+    "Profile sets Confluence credential_target {target!r}, which holds a credential not "
+    "written by Cortex; a profile is an untrusted file and that foreign secret would be sent "
+    f"to the Confluence server. Review the change and pass {_FLAG_ALLOW_CONNECTION_CHANGE} "
+    "to accept it."
+)
+_MSG_CREDENTIAL_UNVERIFIABLE = (
+    "Profile sets Confluence {field} but the stored credential at {target!r} could not be "
+    "inspected; a profile is an untrusted file. Pass "
+    f"{_FLAG_ALLOW_CONNECTION_CHANGE} to accept the change without that check."
+)
+_MSG_BASE_URL_WITH_SPACES = (
+    "Profile changes Confluence base_url while existing spaces remain; "
+    "pass --replace-spaces to replace existing spaces."
+)
 
 
 class ProfileValidateReport(BaseModel):  # type: ignore[misc]
@@ -104,6 +139,35 @@ class ProfileExportReport(BaseModel):  # type: ignore[misc]
     warnings: list[str]
 
 
+class ProfileConnectionChange(BaseModel):  # type: ignore[misc]
+    """One Confluence connection field whose value the profile would change."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    old: str | None
+    new: str
+
+
+class ProfileConnectionChanges(BaseModel):  # type: ignore[misc]
+    """Connection fields a profile would change; null means the field is unchanged."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: ProfileConnectionChange | None
+    credential_target: ProfileConnectionChange | None
+
+    def overwritten(self) -> list[tuple[str, str, str]]:
+        """Return (field, old, new) for each change that replaces an existing value."""
+        entries: list[tuple[str, str, str]] = []
+        for name, change in (
+            (_FIELD_BASE_URL, self.base_url),
+            (_FIELD_CREDENTIAL_TARGET, self.credential_target),
+        ):
+            if change is not None and change.old is not None:
+                entries.append((name, change.old, change.new))
+        return entries
+
+
 class ProfileApplyReport(BaseModel):  # type: ignore[misc]
     """`cortex profile apply --json`, contract version 1."""
 
@@ -122,6 +186,8 @@ class ProfileApplyReport(BaseModel):  # type: ignore[misc]
     restart_required: bool
     reindex_required: bool
     next_steps: list[str]
+    # Only serialized when --include-connection-changes is passed (see _render_apply_json).
+    connection_changes: ProfileConnectionChanges | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +206,7 @@ class _PlannedConfluenceUpdate:
     spaces_added: int
     spaces_updated: int
     spaces_preserved: int
+    connection_changes: ProfileConnectionChanges
 
 
 def build_parser(prog: str = "cortex profile") -> argparse.ArgumentParser:
@@ -179,6 +246,16 @@ def build_parser(prog: str = "cortex profile") -> argparse.ArgumentParser:
         "--replace-spaces",
         action="store_true",
         help="Replace existing Confluence spaces instead of merging by space_key",
+    )
+    apply_p.add_argument(
+        _FLAG_ALLOW_CONNECTION_CHANGE,
+        action="store_true",
+        help="Accept a profile that changes the Confluence base_url or credential_target",
+    )
+    apply_p.add_argument(
+        _FLAG_INCLUDE_CONNECTION_CHANGES,
+        action="store_true",
+        help="Add a connection_changes object to the JSON report",
     )
     apply_p.add_argument("--json", action="store_true", help="Emit JSON output")
     return parser
@@ -308,9 +385,7 @@ def _handle_export(
     cfg_path = user_config_path(environ)
     user_snap = read_user_config_snapshot(cfg_path, environ=environ)
     if not user_snap.present or user_snap.config is None:
-        raise ProfileError(
-            "Valid local user configuration is required to export a team profile."
-        )
+        raise ProfileError("Valid local user configuration is required to export a team profile.")
     cfg = user_snap.config
     if cfg.section_roots:
         warnings.append(
@@ -422,8 +497,7 @@ def _plan_user_update(profile: TeamProfile, snapshot: UserConfigSnapshot) -> _Pl
         or next_exclude_files != base.exclude_files
     )
     restart_required = (
-        next_mode != base.server_mode
-        or next_idle != base.server_idle_timeout_seconds
+        next_mode != base.server_mode or next_idle != base.server_idle_timeout_seconds
     )
     return _PlannedUserUpdate(changed, snapshot.content_hash, reindex_required, restart_required)
 
@@ -455,19 +529,108 @@ def _upgrade_existing_space(mapping: SpaceMapping) -> SpaceMapping:
     )
 
 
+_NO_CONNECTION_CHANGES = ProfileConnectionChanges(base_url=None, credential_target=None)
+
+
+def _same_base_url(left: str, right: str) -> bool:
+    return left.rstrip("/").casefold() == right.rstrip("/").casefold()
+
+
+def _detect_connection_changes(
+    profile_cf: ProfileConfluence,
+    existing: ConfluenceSettings | None,
+) -> ProfileConnectionChanges:
+    """Compare the connection fields a profile sets with the stored ones."""
+    base_url_change: ProfileConnectionChange | None = None
+    old_url = existing.base_url if existing is not None else None
+    new_url = profile_cf.base_url
+    if new_url is not None and (old_url is None or not _same_base_url(old_url, new_url)):
+        base_url_change = ProfileConnectionChange(old=old_url, new=new_url)
+    target_change: ProfileConnectionChange | None = None
+    old_target = existing.credential_target if existing is not None else None
+    new_target = profile_cf.credential_target
+    if new_target is not None and new_target != old_target:
+        target_change = ProfileConnectionChange(old=old_target, new=new_target)
+    return ProfileConnectionChanges(base_url=base_url_change, credential_target=target_change)
+
+
+def _default_owner_reader() -> CredentialOwnerReader | None:
+    """Return the vault owner reader, or None where no vault reader exists.
+
+    On non-Windows platforms there is no Credential Manager to inspect, so the
+    stored-credential consent checks are skipped there and only the existing
+    overwrite rule applies. Tests inject a stub reader on every platform.
+    """
+    return WindowsCredentialOwnerReader() if sys.platform == "win32" else None
+
+
+def _check_stored_credential_consent(
+    profile_cf: ProfileConfluence,
+    existing: ConfluenceSettings | None,
+    connection_changes: ProfileConnectionChanges,
+    owner_reader: CredentialOwnerReader | None,
+) -> None:
+    """Refuse a profile whose new connection would expose a credential already stored.
+
+    Two cases need consent even though no existing value is overwritten: a first
+    base_url paired with a credential that already exists at the effective target,
+    and a credential_target that points at a credential Cortex did not write.
+    A read failure fails closed. Absent credentials (fresh install) are allowed.
+    """
+    if owner_reader is None:
+        return
+    effective_target = (
+        profile_cf.credential_target
+        if profile_cf.credential_target is not None
+        else (existing.credential_target if existing is not None else DEFAULT_CREDENTIAL_TARGET)
+    )
+    url_change = connection_changes.base_url
+    first_url = url_change is not None and url_change.old is None
+    target_change = connection_changes.credential_target
+    if not first_url and target_change is None:
+        return
+    try:
+        user_name = owner_reader.read_user_name(effective_target)
+    except CredentialReadError as exc:
+        field = _FIELD_BASE_URL if first_url else _FIELD_CREDENTIAL_TARGET
+        raise ProfileError(
+            _MSG_CREDENTIAL_UNVERIFIABLE.format(field=field, target=effective_target)
+        ) from exc
+    if user_name is None:
+        return
+    if target_change is not None and user_name != CORTEX_CREDENTIAL_USER_NAME:
+        raise ProfileError(_MSG_FOREIGN_CREDENTIAL_TARGET.format(target=effective_target))
+    if first_url and url_change is not None:
+        raise ProfileError(
+            _MSG_STORED_CREDENTIAL_NEW_SERVER.format(url=url_change.new, target=effective_target)
+        )
+
+
 def _plan_confluence_update(
     profile_cf: ProfileConfluence | None,
     confluence_path: Path,
     *,
     replace_spaces: bool,
+    allow_connection_change: bool,
+    owner_reader: CredentialOwnerReader | None = None,
 ) -> _PlannedConfluenceUpdate:
     if profile_cf is None:
-        return _PlannedConfluenceUpdate(False, None, None, 0, 0, 0)
+        return _PlannedConfluenceUpdate(False, None, None, 0, 0, 0, _NO_CONNECTION_CHANGES)
 
     existing_snap = (
         read_confluence_config_snapshot(confluence_path) if confluence_path.exists() else None
     )
     existing = existing_snap.settings if existing_snap is not None else None
+    connection_changes = _detect_connection_changes(profile_cf, existing)
+    overwritten = connection_changes.overwritten()
+    if overwritten and not allow_connection_change:
+        raise ProfileError(
+            _MSG_CONNECTION_CHANGE_REFUSED.format(
+                fields=", ".join(f"{name}: {old!r} -> {new!r}" for name, old, new in overwritten)
+            )
+        )
+    if not allow_connection_change:
+        _check_stored_credential_consent(profile_cf, existing, connection_changes, owner_reader)
     if (
         existing is not None
         and existing.spaces
@@ -476,10 +639,7 @@ def _plan_confluence_update(
         and existing.base_url.rstrip("/").casefold() != profile_cf.base_url.rstrip("/").casefold()
         and not replace_spaces
     ):
-        raise ProfileError(
-            "Profile changes Confluence base_url while existing spaces remain; "
-            "pass --replace-spaces to replace existing spaces."
-        )
+        raise ProfileError(_MSG_BASE_URL_WITH_SPACES)
 
     next_base_url = (
         profile_cf.base_url
@@ -562,6 +722,7 @@ def _plan_confluence_update(
         spaces_added=added,
         spaces_updated=updated,
         spaces_preserved=preserved,
+        connection_changes=connection_changes,
     )
 
 
@@ -586,6 +747,7 @@ def _next_steps(
 def _handle_apply(
     namespace: argparse.Namespace,
     environ: Mapping[str, str],
+    owner_reader: CredentialOwnerReader | None = None,
 ) -> tuple[int, ProfileApplyReport]:
     profile_path = Path(namespace.file)
     profile = load_profile(profile_path)
@@ -598,6 +760,8 @@ def _handle_apply(
         profile.confluence,
         cf_path,
         replace_spaces=bool(namespace.replace_spaces),
+        allow_connection_change=bool(namespace.allow_connection_change),
+        owner_reader=owner_reader,
     )
 
     if not namespace.dry_run:
@@ -634,8 +798,21 @@ def _handle_apply(
         restart_required=user_plan.restart_required,
         reindex_required=user_plan.reindex_required,
         next_steps=_next_steps(profile=profile, user_plan=user_plan, cf_plan=cf_plan),
+        connection_changes=(
+            cf_plan.connection_changes if namespace.include_connection_changes else None
+        ),
     )
     return EXIT_OK, report
+
+
+def _render_apply_json(report: ProfileApplyReport) -> str:
+    """Serialize the apply report; connection_changes appears only when it was requested."""
+    rendered: str
+    if report.connection_changes is None:
+        rendered = report.model_dump_json(indent=2, exclude={"connection_changes"})
+    else:
+        rendered = report.model_dump_json(indent=2)
+    return rendered
 
 
 def main(
@@ -643,6 +820,7 @@ def main(
     *,
     prog: str | None = None,
     environ: Mapping[str, str] | None = None,
+    credential_owner_reader: CredentialOwnerReader | None = None,
 ) -> int:
     """CLI entrypoint for `cortex profile`."""
     del prog
@@ -664,9 +842,7 @@ def main(
             if namespace.json and exp_report is not None:
                 sys.stdout.write(exp_report.model_dump_json(indent=2) + "\n")
             elif (
-                exp_report is not None
-                and exp_report.output_path is None
-                and raw_toml is not None
+                exp_report is not None and exp_report.output_path is None and raw_toml is not None
             ):
                 sys.stdout.write(raw_toml.decode("utf-8"))
             elif exp_report is not None:
@@ -675,7 +851,13 @@ def main(
                     sys.stderr.write(f"Warning: {warning}\n")
             return code
 
-        code, apply_report = _handle_apply(namespace, values)
+        code, apply_report = _handle_apply(
+            namespace,
+            values,
+            credential_owner_reader
+            if credential_owner_reader is not None
+            else _default_owner_reader(),
+        )
     except (UserConfigLockedError, ConfluenceConfigLockedError) as exc:
         sys.stderr.write(f"Cortex profile error: {exc}\n")
         return EXIT_LOCKED
@@ -694,7 +876,7 @@ def main(
         return EXIT_INVALID_INPUT if is_input else EXIT_ERROR
 
     if namespace.json:
-        sys.stdout.write(apply_report.model_dump_json(indent=2) + "\n")
+        sys.stdout.write(_render_apply_json(apply_report) + "\n")
     else:
         mode_label = "dry-run" if apply_report.dry_run else "applied"
         sys.stdout.write(
