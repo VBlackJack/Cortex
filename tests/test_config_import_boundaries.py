@@ -25,6 +25,8 @@ import pytest
 
 from confluence_writer.constants import EXIT_INVALID_INPUT, EXIT_OK
 
+SUBPROCESS_TIMEOUT_SECONDS = 120
+
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 _UTF8_BOM = b"\xef\xbb\xbf"
 _INVALID_CONFIGURATIONS = (
@@ -94,6 +96,7 @@ def _run_cli(
         capture_output=True,
         text=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
 
 
@@ -262,6 +265,7 @@ def test_doctor_import_chain_never_loads_user_configuration() -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
 
     assert completed.returncode == 0, completed.stderr
@@ -281,6 +285,7 @@ def test_stats_import_chain_never_loads_user_configuration() -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
 
     assert completed.returncode == 0, completed.stderr

@@ -27,6 +27,8 @@ from typing import cast
 import pytest
 import setuptools
 
+SUBPROCESS_TIMEOUT_SECONDS = 600
+
 _ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _ROOT / "packaging" / "build_executable.py"
 _GLOBALS = runpy.run_path(str(_SCRIPT), run_name="build_executable_test")
@@ -147,6 +149,7 @@ def test_build_path_rejects_a_link_to_an_external_directory(tmp_path: Path) -> N
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=SUBPROCESS_TIMEOUT_SECONDS,
             )
             if completed.returncode != 0:
                 pytest.skip(f"Could not create a Windows junction: {completed.stderr}")
@@ -196,6 +199,7 @@ def test_wheel_cleanup_rejects_a_linked_build_tree_without_touching_external_dat
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=SUBPROCESS_TIMEOUT_SECONDS,
             )
             if completed.returncode != 0:
                 pytest.skip(f"Could not create a Windows junction: {completed.stderr}")
@@ -385,6 +389,7 @@ def test_powershell_wrapper_falls_back_when_repository_venv_is_absent() -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
 
     assert completed.returncode == 0, completed.stderr

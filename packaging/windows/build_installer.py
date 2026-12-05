@@ -32,6 +32,7 @@ _REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 _DEFAULT_PAYLOAD: Final[Path] = _REPO_ROOT / "dist" / "cortex" / "cortex.exe"
 # PyInstaller directory bundle: the executable needs this runtime beside it.
 _PAYLOAD_RUNTIME_DIR_NAME: Final[str] = "_internal"
+_REBUILD_HINT: Final[str] = "Rebuild dist/cortex/cortex.exe before compiling the installer."
 _DEFAULT_COMPANION_PAYLOAD_DIR: Final[Path] = _REPO_ROOT / "dist-companion"
 _DEFAULT_CONVERTER_PAYLOAD_DIR: Final[Path] = _REPO_ROOT / "dist-converter"
 _COMPANION_EXECUTABLE_NAME: Final[str] = "CortexCompanion.exe"
@@ -78,14 +79,13 @@ def validate_payload(executable: Path, app_version: str) -> str:
     _validate_app_version(app_version)
     if not executable.is_file():
         raise InstallerBuildError(
-            f"Installer payload is missing: {executable}. "
-            "Rebuild dist/cortex/cortex.exe before compiling the installer."
+            f"Installer payload is missing: {executable}. {_REBUILD_HINT}"
         )
     runtime_dir = executable.parent / _PAYLOAD_RUNTIME_DIR_NAME
     if not runtime_dir.is_dir():
         raise InstallerBuildError(
             f"Installer payload has no {_PAYLOAD_RUNTIME_DIR_NAME} runtime directory: "
-            f"{runtime_dir}. Rebuild dist/cortex/cortex.exe before compiling the installer."
+            f"{runtime_dir}. {_REBUILD_HINT}"
         )
 
     try:
@@ -98,8 +98,7 @@ def validate_payload(executable: Path, app_version: str) -> str:
         )
     except OSError as exc:
         raise InstallerBuildError(
-            f"Could not execute installer payload '{executable}': {exc}. "
-            "Rebuild dist/cortex/cortex.exe before compiling the installer."
+            f"Could not execute installer payload '{executable}': {exc}. {_REBUILD_HINT}"
         ) from exc
 
     expected_output = app_version
@@ -109,15 +108,13 @@ def validate_payload(executable: Path, app_version: str) -> str:
         suffix = f" Output: {diagnostic}" if diagnostic else ""
         raise InstallerBuildError(
             f"Installer payload version check failed with exit code "
-            f"{completed.returncode}.{suffix} Rebuild dist/cortex/cortex.exe before "
-            "compiling the installer."
+            f"{completed.returncode}.{suffix} {_REBUILD_HINT}"
         )
     if actual_output != expected_output:
         displayed_output = actual_output or "<empty>"
         raise InstallerBuildError(
             f"Installer payload version mismatch: expected '{expected_output}', "
-            f"got '{displayed_output}'. Rebuild dist/cortex/cortex.exe before "
-            "compiling the installer."
+            f"got '{displayed_output}'. {_REBUILD_HINT}"
         )
     return actual_output
 

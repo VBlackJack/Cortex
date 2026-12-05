@@ -65,6 +65,8 @@ from user_config_mutation import (
     write_user_config_cas,
 )
 
+SUBPROCESS_TIMEOUT_SECONDS = 120
+
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 _SECTION = "_memory"
 _OTHER = "knowledge"
@@ -575,6 +577,7 @@ def _run_cli(environment: dict[str, str], *arguments: str) -> subprocess.Complet
         capture_output=True,
         text=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
 
 
