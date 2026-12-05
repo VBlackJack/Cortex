@@ -153,6 +153,36 @@ valeur existante.
 
 Le processus retourne un code non nul si la configuration automatique échoue.
 
+## Mise à jour
+
+Lancer un `Cortex-Setup.exe` plus récent sur une installation existante la met
+à jour sur place. Avec le choix par défaut Garder (voir Réinstallation et
+remise à zéro plus bas), elle conserve la configuration, l'index et le dossier
+de documents.
+
+Avant de commencer, quitter toutes les applications IA qui utilisent Cortex :
+Claude Desktop, Claude Code, VS Code, Codex, Gemini, LM Studio, Antigravity,
+Cursor et Windsurf. L'installeur arrête le service partagé et ferme les
+processus `cortex.exe` en cours, mais une application IA restée ouverte relance
+son serveur Cortex en quelques secondes. Ce nouveau processus verrouille
+`cortex.exe`, et la copie du fichier échoue :
+
+- l'assistant signale une erreur de fichier : quitter l'application, puis
+  relancer la copie (ne pas ignorer le fichier) ;
+- une installation silencieuse s'arrête avec le code de sortie 5 et annule ses
+  modifications. La version précédente reste installée et continue de
+  fonctionner.
+
+Vérifier qu'il ne reste aucun processus Cortex avant de lancer l'installeur :
+
+```powershell
+Get-Process cortex -ErrorAction SilentlyContinue
+```
+
+La commande n'affiche rien une fois tous les clients fermés et, si le service
+partagé est activé, après `cortex daemon stop --wait`. Rouvrir les applications
+IA une fois l'installeur terminé.
+
 ## Réinstallation et remise à zéro
 
 Si `%APPDATA%\Cortex\config.toml` existe déjà, l'assistant propose deux choix :

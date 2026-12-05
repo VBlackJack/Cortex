@@ -143,6 +143,34 @@ administrator who supplies `/PROFILE` explicitly accepts any Confluence
 
 The process returns a non-zero exit code if automatic setup fails.
 
+## Upgrade
+
+Running a newer `Cortex-Setup.exe` over an existing installation upgrades it in
+place. With the default Keep choice (see Reinstall and reset below), it keeps
+the configuration, the index, and the document folder.
+
+Quit every AI application that uses Cortex before you start: Claude Desktop,
+Claude Code, VS Code, Codex, Gemini, LM Studio, Antigravity, Cursor, and
+Windsurf. The installer stops the shared service and closes the running
+`cortex.exe` processes, but an AI application that stays open starts its
+Cortex server again within seconds. That new process locks `cortex.exe`, and
+the file copy fails:
+
+- the wizard reports a file error: quit the application, then retry the copy
+  (do not skip the file);
+- a silent install aborts with exit code 5 and rolls back. The previous version
+  stays installed and keeps working.
+
+Check that no Cortex process is left before you run the installer:
+
+```powershell
+Get-Process cortex -ErrorAction SilentlyContinue
+```
+
+The command prints nothing once every client is closed and, if the shared
+service is enabled, after `cortex daemon stop --wait`. Reopen the AI
+applications once the installer has finished.
+
 ## Reinstall and reset
 
 When `%APPDATA%\Cortex\config.toml` already exists, the wizard offers two
