@@ -120,7 +120,19 @@ if ($installation.ExitCode -ne 0) { throw "Cortex installation failed." }
 if ($LASTEXITCODE -ne 0) { throw "Cortex synchronization failed." }
 ```
 
-Le défaut silencieux est `/INDEXMODE=whole`. Pour le mode avancé :
+Le défaut silencieux est `/INDEXMODE=whole`. Le serveur partagé est aussi le
+défaut (`/SERVERMODE=shared` : un démon par utilisateur sert tous les clients
+MCP). Passer `/SERVERMODE=per-client` pour garder un serveur par client. Toute
+autre valeur arrête l'installation avec une erreur ; omettre le paramètre choisit
+le mode partagé :
+
+```powershell
+Cortex-Setup.exe /VERYSILENT /KBPATH="C:\Docs\Cortex-KB" /SERVERMODE=per-client
+```
+
+L'assistant interactif propose le même choix dans ses options avancées. Ce
+défaut de l'installeur diffère du défaut de la configuration (`per-client`) qui
+s'applique quand aucun installeur n'a tourné. Pour le mode avancé :
 
 ```powershell
 Cortex-Setup.exe /VERYSILENT /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE=sections /SECTIONS="knowledge,projects,notes"
@@ -161,12 +173,19 @@ Cortex-Setup.exe /VERYSILENT /RESETCONFIG /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE
 
 ## Désinstallation
 
-Désinstaller Cortex depuis `Parametres > Applications`. Le désinstalleur lance
-`cortex unregister --yes --clients all` avant de supprimer le binaire, puis
-retire uniquement son entrée du PATH utilisateur. Companion supprime aussi sa
-tâche planifiée seulement si son jeton d'appartenance correspond ; une tâche
-absente ou étrangère n'est jamais supprimée.
+Désinstaller Cortex depuis `Parametres > Applications`. Le désinstalleur :
+
+- supprime la tâche planifiée de Companion, seulement si son jeton
+  d'appartenance correspond ; une tâche absente ou étrangère n'est jamais
+  supprimée ;
+- arrête le service partagé (`cortex daemon stop`) ;
+- lance `cortex unregister --yes --clients all` avant de supprimer le binaire ;
+- supprime les fichiers installés, dont les modèles hors ligne sous
+  `%LOCALAPPDATA%\Cortex\models`, et le dossier du démon
+  `%LOCALAPPDATA%\Cortex\daemon` ;
+- retire uniquement sa propre entrée du PATH utilisateur.
 
 La configuration Cortex, les réglages locaux de Companion, l'index et le
 dossier de documents sont conservés afin de ne jamais détruire des données
-utilisateur pendant une désinstallation.
+utilisateur pendant une désinstallation. Lancer `cortex purge` avant la
+désinstallation pour supprimer aussi la configuration Cortex et l'index.

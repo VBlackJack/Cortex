@@ -27,6 +27,8 @@ from pathlib import Path
 
 from _version import __version__
 
+SUBPROCESS_TIMEOUT_SECONDS = 600
+
 _ROOT = Path(__file__).resolve().parents[1]
 _PYPROJECT = _ROOT / "pyproject.toml"
 _DEFERRED_MODULES = (
@@ -154,6 +156,7 @@ def test_built_wheel_installs_and_imports_outside_the_source_tree(tmp_path: Path
         check=False,
         capture_output=True,
         text=True,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
     assert build.returncode == 0, build.stdout + build.stderr
     wheels = list(wheel_dir.glob("*.whl"))
@@ -197,6 +200,7 @@ def test_built_wheel_installs_and_imports_outside_the_source_tree(tmp_path: Path
         check=False,
         capture_output=True,
         text=True,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
     assert install.returncode == 0, install.stdout + install.stderr
 
@@ -213,6 +217,7 @@ def test_built_wheel_installs_and_imports_outside_the_source_tree(tmp_path: Path
         check=False,
         capture_output=True,
         text=True,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
     assert alias_smoke.returncode == 0, alias_smoke.stdout + alias_smoke.stderr
     assert alias_smoke.stdout.strip() == __version__
@@ -239,6 +244,7 @@ def test_built_wheel_installs_and_imports_outside_the_source_tree(tmp_path: Path
         check=False,
         capture_output=True,
         text=True,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
 
     assert imported.returncode == 0, imported.stdout + imported.stderr

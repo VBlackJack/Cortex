@@ -24,6 +24,8 @@ from typing import cast
 
 import pytest
 
+SUBPROCESS_TIMEOUT_SECONDS = 600
+
 _ROOT = Path(__file__).resolve().parents[1]
 _BUILD_SCRIPT = _ROOT / "packaging" / "windows" / "build_installer.py"
 _INSTALLER_SCRIPT = _ROOT / "packaging" / "windows" / "cortex-installer.iss"
@@ -381,6 +383,7 @@ def test_installer_output_rejects_a_linked_directory(tmp_path: Path) -> None:
             capture_output=True,
             text=True,
             check=False,
+            timeout=SUBPROCESS_TIMEOUT_SECONDS,
         )
         if completed.returncode != 0:
             pytest.skip(f"Could not create a Windows junction: {completed.stderr}")

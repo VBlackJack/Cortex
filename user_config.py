@@ -557,7 +557,7 @@ def render_user_config(config: CortexUserConfig) -> str:
         f"max_markdown_file_size_bytes = {config.max_markdown_file_size_bytes}",
         f"max_pdf_size_bytes = {config.max_pdf_size_bytes}",
         f"write_lock_path = {_toml_literal(config.write_lock_path)}",
-        f"write_lock_timeout_seconds = {config.write_lock_timeout_seconds:g}",
+        f"write_lock_timeout_seconds = {_render_float(config.write_lock_timeout_seconds)}",
     ]
     if config.section_roots:
         # A TOML table closes the top-level keys, so it is always rendered last.
@@ -604,6 +604,12 @@ def _validate_rendered_config(
             "nothing was written.",
             target,
         )
+
+
+def _render_float(value: float) -> str:
+    """Render a float compactly (``30``) when that reads back exactly, else with repr."""
+    compact = format(value, "g")
+    return compact if float(compact) == value else repr(value)
 
 
 def write_user_config_atomic(path: Path, config: CortexUserConfig) -> bool:

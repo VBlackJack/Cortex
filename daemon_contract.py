@@ -130,6 +130,9 @@ RELAY_FAILURE_LIMIT: Final = 3
 RELAY_FAILURE_WINDOW_SECONDS: Final = 300.0
 """After this many lost connections within the window, the relay serves in-process."""
 
+RELAY_HEALTHY_CONNECTION_SECONDS: Final = 60.0
+"""An idle loss after a connection this old is a planned drain, not a failure."""
+
 DRAIN_TIMEOUT_SECONDS: Final = 30.0
 """How long a draining daemon waits for in-flight read requests before closing sessions."""
 
@@ -174,6 +177,8 @@ JSONRPC_ERROR_INVALID_REQUEST: Final = -32600
 JSONRPC_ERROR_METHOD_NOT_FOUND: Final = -32601
 JSONRPC_ERROR_INVALID_PARAMS: Final = -32602
 JSONRPC_ERROR_SERVER: Final = -32000
+JSONRPC_ERROR_RESPONSE_TOO_LARGE: Final = -32001
+RESPONSE_TOO_LARGE_MESSAGE: Final = "The response is larger than the daemon message limit."
 RELAY_INTERRUPTED_ERROR_CODE: Final = -32603
 RELAY_INTERRUPTED_MESSAGE: Final = (
     "The Cortex shared server connection closed while this request was in flight. "
@@ -204,7 +209,11 @@ def environment_fingerprint(environ: Mapping[str, str]) -> str:
 
 
 def config_fingerprint(path: Path) -> str:
-    """Hash the exact bytes of the user configuration file, or mark it absent."""
+    """Hash the exact bytes of the user configuration file, or mark it absent.
+
+    Any OSError other than a missing file propagates: the daemon decides how to
+    survive it (see `DaemonServer._check_config`).
+    """
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except FileNotFoundError:
@@ -263,7 +272,9 @@ __all__ = [
     "JSONRPC_ERROR_INVALID_REQUEST",
     "JSONRPC_ERROR_METHOD_NOT_FOUND",
     "JSONRPC_ERROR_PARSE",
+    "JSONRPC_ERROR_RESPONSE_TOO_LARGE",
     "JSONRPC_ERROR_SERVER",
+    "RESPONSE_TOO_LARGE_MESSAGE",
     "SERVER_MODES",
     "SERVER_MODE_PER_CLIENT",
     "SERVER_MODE_SHARED",

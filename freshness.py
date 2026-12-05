@@ -401,7 +401,7 @@ def cortex_ingestion_index_freshness_report(
         return {**base, "status": "unavailable", "generation_id": None, "summary": {}}
     try:
         generation_id = storage.current_generation_id()
-        manifest = storage.load_current_manifest()
+        manifest = storage.load_manifest(generation_id) if generation_id is not None else None
     except IngestionStorageError as exc:
         return {
             **base,

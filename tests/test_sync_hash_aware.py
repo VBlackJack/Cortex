@@ -35,7 +35,7 @@ from freshness import cortex_ingestion_index_freshness_report
 from ingestion.engine import GenerationEngine
 from ingestion.models import CollectedDocument, GenerationAttempt
 from ingestion.storage import IngestionStorage
-from lexical_index import LexicalIndex
+from lexical_index import LexicalIndex, prepare_lexical_index
 from sync_hash_aware import (
     _sync_section_locked,
     sync_file,
@@ -1310,3 +1310,42 @@ def test_legacy_ingestion_rows_labelled_with_the_root_section_are_not_orphaned(
     assert again_documents["removed_files"] == 0
     assert again_documents["skipped_files"] == 1
     assert set(collection.rows) == expected_ids
+
+
+def test_second_sync_rebuilds_lexical_ids_after_a_lexical_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "kb"
+    (root / "knowledge").mkdir(parents=True)
+    (root / "knowledge" / "note.md").write_text("source present", encoding="utf-8")
+    current = _chunks(content_hash="1" * 64)
+    collection = Collection()
+    monkeypatch.setitem(
+        sync_hash_aware.CHUNKERS,
+        ".md",
+        lambda _path: ChunkResult(status="ok", chunks=current),
+    )
+    lexical_path = tmp_path / "lexical.db"
+    lexical = LexicalIndex(lexical_path)
+    lexical.rebuild(Collection())
+
+    class FailingReplace(LexicalIndex):
+        def replace_file(self, _chunks: list[dict[str, Any]]) -> None:
+            raise RuntimeError("sqlite failed")
+
+    first = _sync_section_locked(
+        collection,
+        root,
+        "knowledge",
+        lexical_index=FailingReplace(lexical_path),
+    )
+    assert first["published_files"] == 1
+    assert first["errors"] == 1
+    assert lexical.ids() == set()
+
+    # Chroma now skips the unchanged file, so only the id comparison heals.
+    second = _sync_section_locked(collection, root, "knowledge", lexical_index=lexical)
+    assert second["published_files"] == 0
+    repaired = prepare_lexical_index(collection, lexical_path)
+    assert repaired.ids() == set(collection.rows)
+    assert repaired.ids() == {current[0]["id"]}

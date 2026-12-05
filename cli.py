@@ -44,7 +44,10 @@ _COMMANDS: tuple[tuple[str, str], ...] = (
     ("confluence", "Store the Confluence PAT or run the allowlisted writer."),
     ("bundle", "Describe or verify an encrypted portable archive."),
     ("config", "Read or change the configuration through the atomic JSON contract."),
-    ("daemon", "Run, inspect or stop the shared per-user server (opt-in shared mode)."),
+    (
+        "daemon",
+        "Run, inspect or stop the shared per-user server (installer: shared, config: per-client).",
+    ),
     ("doctor", "Diagnose the installation without writing anything."),
     ("profile", "Validate, export, or apply non-secret team configuration profiles."),
     ("purge", "Delete local Cortex indexes, snapshots, logs, config, and credentials."),
@@ -60,6 +63,12 @@ _COMMANDS: tuple[tuple[str, str], ...] = (
 # argparse exits with this status on a usage error. Cortex reserves 2 for lock
 # contention, so the dispatcher translates it before a machine client sees it.
 _ARGPARSE_USAGE_EXIT = 2
+
+# Set by the frozen launcher when it already tried the shared-daemon relay and fell
+# back, so `serve` does not repeat the relay (a second spawn and a second wait budget).
+# A module attribute, not an environment variable: the daemon config fingerprint
+# hashes every CORTEX_* variable.
+relay_already_attempted = False
 
 
 def _exit_code_from(exc: SystemExit) -> int:
@@ -193,7 +202,11 @@ def _dispatch(namespace: argparse.Namespace, arguments: list[str]) -> int:
 
         return stats_main(arguments)
 
-    if namespace.command == "serve" and _serve_mode() == SERVER_MODE_SHARED:
+    if (
+        namespace.command == "serve"
+        and not relay_already_attempted
+        and _serve_mode() == SERVER_MODE_SHARED
+    ):
         # The relay loads neither the server nor the model; it returns False,
         # having read nothing, when this process must serve per-client after all.
         from daemon_relay import run_relay

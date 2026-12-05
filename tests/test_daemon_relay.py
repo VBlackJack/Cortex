@@ -28,6 +28,7 @@ import daemon_relay
 from _version import __version__
 from daemon_contract import (
     RELAY_FAILURE_LIMIT,
+    RELAY_HEALTHY_CONNECTION_SECONDS,
     RELAY_INTERRUPTED_ERROR_CODE,
     environment_fingerprint,
 )
@@ -289,3 +290,189 @@ def test_wake_gap_clears_pre_sleep_failure_window(
         clock["now"] += 1.0
         outcomes.append(relay._record_failure())
     assert outcomes[-1] is True
+
+
+_BACKEND_TEST_TIMEOUT_SECONDS = 10.0
+
+
+def _patch_reconnect(relay: Relay, monkeypatch: pytest.MonkeyPatch, *, reachable: bool) -> None:
+    """Make connect() return a fake connection (or None) and replay succeed."""
+
+    class _FakePipe:
+        def __init__(self, _connection: Any) -> None:
+            self._daemon_side = _Backend([b'{"jsonrpc":"2.0","id":0,"result":{}}\n'])
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._daemon_side, name)
+
+    async def connect() -> Any:
+        return object() if reachable else None
+
+    monkeypatch.setattr(daemon_relay, "PipeBackend", _FakePipe)
+    monkeypatch.setattr(relay, "connect", connect)
+
+
+class _Clock:
+    """Injectable monotonic clock; time only moves when a test advances it."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+async def test_long_lived_idle_loss_followed_by_a_clean_reconnect_is_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(daemon_relay.time, "monotonic", clock)
+    relay = _relay(tmp_path)
+    relay._track_client(_INITIALIZE)
+    _patch_reconnect(relay, monkeypatch, reachable=True)
+    relay._connected_at = clock.now
+
+    for _ in range(RELAY_FAILURE_LIMIT + 1):
+        clock.now += RELAY_HEALTHY_CONNECTION_SECONDS + 1.0
+        await relay._next_backend(request_lost=False)
+
+    assert relay.in_process is False
+    assert len(relay._failures) == 0
+
+
+async def test_short_lived_idle_losses_reach_the_limit_and_fall_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _Clock()
+    monkeypatch.setattr(daemon_relay.time, "monotonic", clock)
+    relay = _relay(tmp_path)
+    relay._track_client(_INITIALIZE)
+    _patch_reconnect(relay, monkeypatch, reachable=True)
+    local = _Backend([b'{"jsonrpc":"2.0","id":0,"result":{}}\n'])
+
+    class FakeInProcess:
+        async def start(self) -> None:
+            return None
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(local, name)
+
+    monkeypatch.setattr(daemon_relay, "InProcessBackend", FakeInProcess)
+    relay._connected_at = clock.now
+
+    for _ in range(RELAY_FAILURE_LIMIT - 1):
+        clock.now += 1.0
+        await relay._next_backend(request_lost=False)
+        assert relay.in_process is False
+    clock.now += 1.0
+    await relay._next_backend(request_lost=False)
+
+    assert relay.in_process is True
+
+
+async def test_idle_loss_without_a_reconnect_is_counted_and_falls_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = _relay(tmp_path)
+    relay._track_client(_INITIALIZE)
+    _patch_reconnect(relay, monkeypatch, reachable=False)
+    local = _Backend([b'{"jsonrpc":"2.0","id":0,"result":{}}\n'])
+
+    class FakeInProcess:
+        async def start(self) -> None:
+            return None
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(local, name)
+
+    monkeypatch.setattr(daemon_relay, "InProcessBackend", FakeInProcess)
+
+    await relay._next_backend(request_lost=False)
+
+    assert len(relay._failures) == 1
+    assert relay.in_process is True
+
+
+async def test_loss_with_a_request_in_flight_still_reaches_the_failure_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = _relay(tmp_path)
+    relay._track_client(_INITIALIZE)
+    _patch_reconnect(relay, monkeypatch, reachable=True)
+    local = _Backend([b'{"jsonrpc":"2.0","id":0,"result":{}}\n'])
+
+    class FakeInProcess:
+        async def start(self) -> None:
+            return None
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(local, name)
+
+    monkeypatch.setattr(daemon_relay, "InProcessBackend", FakeInProcess)
+
+    for _ in range(RELAY_FAILURE_LIMIT - 1):
+        await relay._next_backend(request_lost=True)
+        assert relay.in_process is False
+    await relay._next_backend(request_lost=True)
+
+    assert relay.in_process is True
+
+
+async def test_serve_captures_the_in_flight_state_before_failing_the_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = _relay(tmp_path)
+    seen: list[bool] = []
+    pumps = iter([False, False, True])
+    written: list[bytes] = []
+
+    async def fake_pump(_backend: Any) -> bool:
+        return next(pumps)
+
+    async def fake_write(line: bytes) -> None:
+        written.append(line)
+
+    async def fake_next_backend(*, request_lost: bool = True) -> Any:
+        seen.append(request_lost)
+        return _Backend([])
+
+    monkeypatch.setattr(relay, "_start_stdin_reader", lambda: None)
+    monkeypatch.setattr(relay, "_pump", fake_pump)
+    monkeypatch.setattr(relay, "_write_client", fake_write)
+    monkeypatch.setattr(relay, "_next_backend", fake_next_backend)
+    relay._in_flight['"x"'] = b"{}"
+
+    await relay.serve(_Connection())  # type: ignore[arg-type]
+
+    assert seen == [True, False]
+    assert len(written) == 1
+
+
+async def test_in_process_replay_does_not_hang_when_the_session_dies_early(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    import offline_models
+
+    async def failing_session(_read: Any, _write: Any) -> None:
+        raise RuntimeError("lifespan failed")
+
+    fake_server = ModuleType("server")
+    fake_server.share_reopening_index = lambda: None  # type: ignore[attr-defined]
+    fake_server.run_session = failing_session  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "server", fake_server)
+    monkeypatch.setitem(sys.modules, "truststore", ModuleType("truststore"))
+    monkeypatch.setattr(offline_models, "activate_if_embedded", lambda *a, **k: None)
+    relay = _relay(tmp_path)
+    relay._track_client(_INITIALIZE)
+    local = daemon_relay.InProcessBackend()
+    await local.start()
+
+    async def replay() -> bool:
+        return await relay._replay(local)
+
+    result = await asyncio.wait_for(replay(), _BACKEND_TEST_TIMEOUT_SECONDS)
+
+    assert result is False
+    await local.close()

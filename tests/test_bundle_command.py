@@ -68,6 +68,8 @@ from index_contract import (
     METADATA_SCHEMA_VERSION,
 )
 
+SUBPROCESS_TIMEOUT_SECONDS = 120
+
 _ROOT = Path(__file__).resolve().parents[1]
 _PASSWORD = "correct horse battery staple"
 _COMMON_FIELDS = {
@@ -424,6 +426,7 @@ print(json.dumps({
         capture_output=True,
         text=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
     assert completed.returncode == 0, completed.stderr
     assert completed.stderr == ""
@@ -455,6 +458,7 @@ print(json.dumps({
         capture_output=True,
         text=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
     assert completed.returncode == 0, completed.stderr
     assert completed.stderr == ""

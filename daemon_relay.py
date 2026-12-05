@@ -66,6 +66,7 @@ from daemon_contract import (
     REJECT_TOKEN,
     RELAY_FAILURE_LIMIT,
     RELAY_FAILURE_WINDOW_SECONDS,
+    RELAY_HEALTHY_CONNECTION_SECONDS,
     RELAY_INTERRUPTED_ERROR_CODE,
     RELAY_INTERRUPTED_MESSAGE,
     RELAY_RETRY_INITIAL_DELAY_SECONDS,
@@ -134,6 +135,7 @@ class InProcessBackend:
     def __init__(self) -> None:
         self._inbound: Any = None
         self._outbound: Any = None
+        self._session_streams: tuple[Any, Any] = (None, None)
         self._task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -160,7 +162,21 @@ class InProcessBackend:
             SessionMessage | Exception
         ](0)
         write_stream, self._outbound = anyio.create_memory_object_stream[SessionMessage](0)
+        self._session_streams = (read_stream, write_stream)
         self._task = asyncio.create_task(server.run_session(read_stream, write_stream))
+        self._task.add_done_callback(self._close_session_streams)
+
+    def _close_session_streams(self, _task: asyncio.Task[None]) -> None:
+        """Release the session-side stream ends once the session task is over.
+
+        Closing only the relay-side ends does not unblock a pending send, because
+        the session side still counts as an open receiver. A session that dies early
+        (for example a failing lifespan) would otherwise hang the replay forever.
+        """
+        for stream in self._session_streams:
+            if stream is not None:
+                with contextlib.suppress(Exception):
+                    stream.close()
 
     async def send(self, line: bytes) -> bool:
         import anyio
@@ -227,6 +243,7 @@ class Relay:
         self._failures: collections.deque[float] = collections.deque()
         self._last_activity = time.monotonic()
         self._lines: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._connected_at: float | None = None
         self.in_process = False
 
     # -- Reaching the daemon ---------------------------------------------------
@@ -432,16 +449,36 @@ class Relay:
             self._failures.popleft()
         return len(self._failures) >= RELAY_FAILURE_LIMIT
 
-    async def _next_backend(self) -> Backend:
-        if not self.in_process and not self._record_failure():
-            connection = await self.connect()
-            if connection is not None:
-                backend = PipeBackend(connection)
-                with contextlib.suppress(TimeoutError):
-                    if await self._replay(backend):
-                        _LOG.info("relay_reconnected")
-                        return backend
-                await backend.close()
+    async def _next_backend(self, *, request_lost: bool = True) -> Backend:
+        """Return the next backend after a loss.
+
+        A loss counts toward the in-process fallback when a request was in flight
+        (a crashing daemon), when the lost connection was short-lived, or when the
+        reconnection and replay do not succeed. Only an idle connection that stayed
+        healthy for RELAY_HEALTHY_CONNECTION_SECONDS and reconnects cleanly (a
+        planned drain) is not counted.
+        """
+        if not self.in_process:
+            connected_at = self._connected_at
+            healthy = (
+                connected_at is not None
+                and time.monotonic() - connected_at >= RELAY_HEALTHY_CONNECTION_SECONDS
+            )
+            if not healthy:
+                request_lost = True
+            exhausted = self._record_failure() if request_lost else False
+            if not exhausted:
+                connection = await self.connect()
+                if connection is not None:
+                    backend = PipeBackend(connection)
+                    with contextlib.suppress(TimeoutError):
+                        if await self._replay(backend):
+                            _LOG.info("relay_reconnected")
+                            self._connected_at = time.monotonic()
+                            return backend
+                    await backend.close()
+                if not request_lost:
+                    self._record_failure()
         if not self.in_process:
             _LOG.warning("relay_fallback_in_process failures=%s", len(self._failures))
         self.in_process = True
@@ -454,16 +491,18 @@ class Relay:
         """Relay the whole stdio session, starting on an established daemon connection."""
         self._start_stdin_reader()
         backend: Backend = PipeBackend(connection)
+        self._connected_at = time.monotonic()
         while True:
             client_closed = await self._pump(backend)
             await backend.close()
             if client_closed:
                 return
+            request_lost = bool(self._in_flight)
             await self._fail_in_flight()
             if self.in_process:
                 _LOG.error("relay_in_process_backend_closed")
                 return
-            backend = await self._next_backend()
+            backend = await self._next_backend(request_lost=request_lost)
 
 
 async def _run(environ: Mapping[str, str]) -> bool:

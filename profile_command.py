@@ -81,6 +81,7 @@ from user_config_mutation import (
 _REPARSE_POINT_FLAG = 0x400
 _FIELD_BASE_URL = "base_url"
 _FIELD_CREDENTIAL_TARGET = "credential_target"
+_ENV_CREDENTIAL_TARGET = "CORTEX_CONFLUENCE_CREDENTIAL_TARGET"
 _FLAG_ALLOW_CONNECTION_CHANGE = "--allow-connection-change"
 _FLAG_INCLUDE_CONNECTION_CHANGES = "--include-connection-changes"
 _MSG_CONNECTION_CHANGE_REFUSED = (
@@ -569,6 +570,7 @@ def _check_stored_credential_consent(
     existing: ConfluenceSettings | None,
     connection_changes: ProfileConnectionChanges,
     owner_reader: CredentialOwnerReader | None,
+    environ: Mapping[str, str] | None = None,
 ) -> None:
     """Refuse a profile whose new connection would expose a credential already stored.
 
@@ -589,39 +591,41 @@ def _check_stored_credential_consent(
     target_change = connection_changes.credential_target
     if not first_url and target_change is None:
         return
-    try:
-        user_name = owner_reader.read_user_name(effective_target)
-    except CredentialReadError as exc:
-        field = _FIELD_BASE_URL if first_url else _FIELD_CREDENTIAL_TARGET
-        raise ProfileError(
-            _MSG_CREDENTIAL_UNVERIFIABLE.format(field=field, target=effective_target)
-        ) from exc
-    if user_name is None:
-        return
-    if target_change is not None and user_name != CORTEX_CREDENTIAL_USER_NAME:
-        raise ProfileError(_MSG_FOREIGN_CREDENTIAL_TARGET.format(target=effective_target))
-    if first_url and url_change is not None:
-        raise ProfileError(
-            _MSG_STORED_CREDENTIAL_NEW_SERVER.format(url=url_change.new, target=effective_target)
-        )
+    # The environment overrides the TOML at runtime, so the credential that would
+    # actually be sent is the one stored at the environment target.
+    targets = [effective_target]
+    env_target = (environ or {}).get(_ENV_CREDENTIAL_TARGET, "").strip()
+    if env_target and env_target != effective_target:
+        targets.append(env_target)
+    for target in targets:
+        try:
+            user_name = owner_reader.read_user_name(target)
+        except CredentialReadError as exc:
+            field = _FIELD_BASE_URL if first_url else _FIELD_CREDENTIAL_TARGET
+            raise ProfileError(
+                _MSG_CREDENTIAL_UNVERIFIABLE.format(field=field, target=target)
+            ) from exc
+        if user_name is None:
+            continue
+        if target_change is not None and user_name != CORTEX_CREDENTIAL_USER_NAME:
+            raise ProfileError(_MSG_FOREIGN_CREDENTIAL_TARGET.format(target=target))
+        if first_url and url_change is not None:
+            raise ProfileError(
+                _MSG_STORED_CREDENTIAL_NEW_SERVER.format(url=url_change.new, target=target)
+            )
 
 
-def _plan_confluence_update(
-    profile_cf: ProfileConfluence | None,
-    confluence_path: Path,
+def _enforce_confluence_guards(
+    profile_cf: ProfileConfluence,
+    existing: ConfluenceSettings | None,
+    connection_changes: ProfileConnectionChanges,
     *,
     replace_spaces: bool,
     allow_connection_change: bool,
-    owner_reader: CredentialOwnerReader | None = None,
-) -> _PlannedConfluenceUpdate:
-    if profile_cf is None:
-        return _PlannedConfluenceUpdate(False, None, None, 0, 0, 0, _NO_CONNECTION_CHANGES)
-
-    existing_snap = (
-        read_confluence_config_snapshot(confluence_path) if confluence_path.exists() else None
-    )
-    existing = existing_snap.settings if existing_snap is not None else None
-    connection_changes = _detect_connection_changes(profile_cf, existing)
+    owner_reader: CredentialOwnerReader | None,
+    environ: Mapping[str, str] | None,
+) -> None:
+    """Refuse a profile whose connection or space changes lack the required consent."""
     overwritten = connection_changes.overwritten()
     if overwritten and not allow_connection_change:
         raise ProfileError(
@@ -630,7 +634,9 @@ def _plan_confluence_update(
             )
         )
     if not allow_connection_change:
-        _check_stored_credential_consent(profile_cf, existing, connection_changes, owner_reader)
+        _check_stored_credential_consent(
+            profile_cf, existing, connection_changes, owner_reader, environ
+        )
     if (
         existing is not None
         and existing.spaces
@@ -640,6 +646,34 @@ def _plan_confluence_update(
         and not replace_spaces
     ):
         raise ProfileError(_MSG_BASE_URL_WITH_SPACES)
+
+
+def _plan_confluence_update(
+    profile_cf: ProfileConfluence | None,
+    confluence_path: Path,
+    *,
+    replace_spaces: bool,
+    allow_connection_change: bool,
+    owner_reader: CredentialOwnerReader | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> _PlannedConfluenceUpdate:
+    if profile_cf is None:
+        return _PlannedConfluenceUpdate(False, None, None, 0, 0, 0, _NO_CONNECTION_CHANGES)
+
+    existing_snap = (
+        read_confluence_config_snapshot(confluence_path) if confluence_path.exists() else None
+    )
+    existing = existing_snap.settings if existing_snap is not None else None
+    connection_changes = _detect_connection_changes(profile_cf, existing)
+    _enforce_confluence_guards(
+        profile_cf,
+        existing,
+        connection_changes,
+        replace_spaces=replace_spaces,
+        allow_connection_change=allow_connection_change,
+        owner_reader=owner_reader,
+        environ=environ,
+    )
 
     next_base_url = (
         profile_cf.base_url
@@ -762,6 +796,7 @@ def _handle_apply(
         replace_spaces=bool(namespace.replace_spaces),
         allow_connection_change=bool(namespace.allow_connection_change),
         owner_reader=owner_reader,
+        environ=environ,
     )
 
     if not namespace.dry_run:

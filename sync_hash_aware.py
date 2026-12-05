@@ -46,7 +46,7 @@ from ingestion.constants import DOCUMENTS_DIRECTORY_NAME
 from ingestion.storage import IngestionStorage, IngestionStorageError
 from lexical_index import LexicalIndex
 from section_roots import locate_section
-from sync_contract import SYNC_ERROR_SAMPLE_LIMIT, SyncError
+from sync_contract import SYNC_ERROR_SAMPLE_LIMIT, SyncError, SyncErrorLog
 from write_lock import chroma_write_lock
 
 # Receives (files processed so far, files to process) for one ownership
@@ -126,7 +126,13 @@ def _record_sync_error(
     phase: str,
     path: str | None,
 ) -> None:
-    """Append one ordered error sample without affecting exact counters."""
+    """Append one ordered error sample without affecting exact counters.
+
+    The code is always remembered when the log tracks it, even past the sample
+    limit, so index health never depends on the bounded sample.
+    """
+    if isinstance(errors, SyncErrorLog):
+        errors.note_code(code)
     if errors is not None and len(errors) < SYNC_ERROR_SAMPLE_LIMIT:
         errors.append(SyncError(code=code, phase=phase, path=path))
 

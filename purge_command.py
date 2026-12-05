@@ -262,11 +262,11 @@ def _is_safe_removable_path(
 
 
 def _resolve_custom_chroma_and_lexical(
-    environ: Mapping[str, str],
     raw_user_config: Mapping[str, Any],
     data_home: Path,
 ) -> list[Path]:
-    raw_chroma = environ.get("CORTEX_CHROMA_PATH") or raw_user_config.get("chroma_path")
+    # The runtime never reads a chroma path from the environment, so neither does purge.
+    raw_chroma = raw_user_config.get("chroma_path")
     if not isinstance(raw_chroma, str) or not raw_chroma.strip():
         return []
     chroma_path = Path(raw_chroma.strip())
@@ -344,7 +344,7 @@ def _build_purge_plan(
     models_preserved = (not include_models) and models_present
     system_guards, kb_guards = _collect_guards(environ, raw_user)
 
-    extra_data = _resolve_custom_chroma_and_lexical(environ, raw_user, data_home)
+    extra_data = _resolve_custom_chroma_and_lexical(raw_user, data_home)
     raw_lock = environ.get("CORTEX_WRITE_LOCK_PATH") or raw_user.get("write_lock_path")
     write_lock = (
         Path(raw_lock.strip())

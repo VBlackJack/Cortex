@@ -53,6 +53,8 @@ from sync_contract import (
 from user_config import CortexConfigError
 from write_lock import CortexWriteLockedError
 
+SUBPROCESS_TIMEOUT_SECONDS = 120
+
 
 @pytest.fixture(autouse=True)
 def _disable_logging_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,6 +111,7 @@ def test_sync_contract_import_survives_invalid_user_configuration(tmp_path: Path
         capture_output=True,
         text=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
 
     assert completed.returncode == 0, completed.stderr

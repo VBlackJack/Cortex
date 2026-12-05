@@ -143,7 +143,9 @@ class SharedRotatingFileHandler(logging.Handler):
         self._lock_timeout = lock_timeout
         self._rollover_retry_seconds = rollover_retry_seconds
         self._retry_deadline = 0.0
-        self._temp_path = Path(self.baseFilename).with_suffix(LOG_ROTATION_TEMP_SUFFIX)
+        self._temp_path = Path(self.baseFilename + LOG_ROTATION_TEMP_SUFFIX)
+        # Earlier versions used with_suffix(), which dropped ".log" from the name.
+        self._legacy_temp_path = Path(self.baseFilename).with_suffix(LOG_ROTATION_TEMP_SUFFIX)
 
     def emit(self, record: logging.LogRecord) -> None:
         """Write one record, rotating first when the size threshold is reached."""
@@ -227,33 +229,34 @@ class SharedRotatingFileHandler(logging.Handler):
             self._retry_deadline = monotonic() + self._rollover_retry_seconds
         finally:
             if acquired:
-                with suppress(Exception):
+                with suppress(*_HANDLED_ERRORS):
                     self._file_lock.release()
 
     def _rotate_locked(self, incoming: int) -> None:
-        if self._temp_path.exists():
-            # A previous rotation was interrupted after the rename: finish it.
-            self._archive_temp_file()
+        for leftover in (self._legacy_temp_path, self._temp_path):
+            if leftover.exists():
+                # A previous rotation was interrupted after the rename: finish it.
+                self._archive_temp_file(leftover)
         stream = self._current_stream()
         if os.fstat(stream.fileno()).st_size + incoming < self.maxBytes:
             return  # another process already rotated
         os.replace(self.baseFilename, self._temp_path)
         self._close_stream()
-        self._archive_temp_file()
+        self._archive_temp_file(self._temp_path)
 
     def _backup_path(self, index: int) -> str:
         return f"{self.baseFilename}.{index}"
 
-    def _archive_temp_file(self) -> None:
+    def _archive_temp_file(self, temp_path: Path) -> None:
         """Shift the numbered backups up and move the temporary file to slot 1."""
         if self.backupCount <= 0:
-            os.remove(self._temp_path)
+            os.remove(temp_path)
             return
         for index in range(self.backupCount - 1, 0, -1):
             source = self._backup_path(index)
             if os.path.exists(source):
                 os.replace(source, self._backup_path(index + 1))
-        os.replace(self._temp_path, self._backup_path(1))
+        os.replace(temp_path, self._backup_path(1))
 
 
 def configure_logging(

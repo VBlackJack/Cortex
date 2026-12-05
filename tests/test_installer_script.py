@@ -206,6 +206,9 @@ def test_installer_copies_the_validated_executable_directory_into_app() -> None:
     assert 'dist\\cortex.exe"' not in script
     install_delete = script[script.index("[InstallDelete]") : script.index("[Files]")]
     assert 'Type: filesandordirs; Name: "{app}\\_internal"' in install_delete
+    assert 'Type: filesandordirs; Name: "{app}\\Companion"' in install_delete
+    assert 'Type: filesandordirs; Name: "{app}\\Converters"' in install_delete
+    assert "models" not in install_delete.lower()
     assert "UninstallDisplayIcon={app}\\cortex.exe" in script
     assert "ExpandConstant('{app}\\cortex.exe')" in script
 

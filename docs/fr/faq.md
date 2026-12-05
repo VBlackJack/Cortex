@@ -70,11 +70,13 @@ Oui. Cortex n'installe pas de watcher de fichiers. Lance l'une de ces voies :
 cortex sync
 ```
 
-Tu peux aussi lancer `sync.bat` ou demander l'outil MCP `cortex_sync` depuis un
-client. Le sync est incrémental : il retraite les fichiers nouveaux ou modifiés
-et retire les fichiers supprimés, vides ou devenus exclus. Pour reconstruire de
-zéro après un changement de modèle ou une corruption, ferme les clients,
-supprime `%LOCALAPPDATA%\Cortex\chroma_db` puis relance un sync.
+Tu peux aussi utiliser la synchronisation de Companion ou demander l'outil MCP
+`cortex_sync` depuis un client. Le sync est incrémental : il retraite les
+fichiers nouveaux ou modifiés et retire les fichiers supprimés, vides ou
+devenus exclus. Pour reconstruire de zéro après un changement de modèle ou une
+corruption, ferme les clients, lance `cortex daemon stop --wait` si le serveur
+partagé est activé, supprime `%LOCALAPPDATA%\Cortex\chroma_db` puis relance un
+sync.
 
 <!-- faq:client-not-seeing-cortex -->
 ## Mon client ne voit pas Cortex. Que vérifier ?

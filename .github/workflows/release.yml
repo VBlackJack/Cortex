@@ -66,6 +66,8 @@ jobs:
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
@@ -155,11 +157,14 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          persist-credentials: false
 
       - name: Checkout matching Cortex Companion source
         if: runner.os == 'Windows'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
         with:
+          persist-credentials: false
           repository: VBlackJack/CortexCompanion
           ref: ${{ github.ref_type == 'tag' && github.ref_name || inputs.companion_ref || 'main' }}
           path: companion-source
@@ -809,6 +814,8 @@ jobs:
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6
@@ -950,6 +957,8 @@ jobs:
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5
+        with:
+          persist-credentials: false
 
       - name: Publish committed server metadata after PyPI
         run: bash scripts/mcp_registry_publish.sh

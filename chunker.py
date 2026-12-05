@@ -61,6 +61,7 @@ _split_fixed_size = split_fixed_size
 
 
 # The closing fence is "---" alone on its line; "----" or "---text" is content.
+_BYTE_ORDER_MARK = "\ufeff"
 _FRONTMATTER_CLOSING_FENCE = re.compile(r"\n---(?=\r?\n|\Z)")
 
 
@@ -70,6 +71,9 @@ def _parse_frontmatter(content: str) -> tuple[dict[str, object], str]:
     Returns (metadata_dict, remaining_content).
     """
     metadata: dict[str, object] = {}
+    # A leading byte order mark would hide the opening fence. Only the parsing
+    # view is stripped; hashes and chunk ids are computed from the raw bytes.
+    content = content.removeprefix(_BYTE_ORDER_MARK)
     if not content.startswith("---"):
         return metadata, content
 

@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -134,6 +134,25 @@ class SyncIngestion(SyncContractModel):
     indexed_generation_id: str | None
 
 
+class SyncErrorLog(list[SyncError]):
+    """Bounded-by-caller error sample that also remembers every code seen."""
+
+    def __init__(self, *args: SyncError) -> None:
+        super().__init__()
+        self.seen_codes: set[str] = set()
+        for error in args:
+            self.append(error)
+
+    def append(self, error: SyncError) -> None:
+        """Append one error and remember its code."""
+        self.seen_codes.add(error.code)
+        super().append(error)
+
+    def note_code(self, code: str) -> None:
+        """Remember a code whose error did not fit in the sample."""
+        self.seen_codes.add(code)
+
+
 class SyncReport(SyncContractModel):
     """Complete versioned result consumed by machine clients."""
 
@@ -158,6 +177,7 @@ def build_sync_report(
     ingestion: SyncIngestion,
     indexes: SyncIndexes,
     errors: list[SyncError],
+    error_codes: Collection[str] | None = None,
 ) -> SyncReport:
     """Derive status and recommendations from exact synchronization facts.
 
@@ -171,6 +191,9 @@ def build_sync_report(
       ``fix_configuration``; retrying cannot resolve a missing root.
     - Source kind only (both indexes ``ok``): ``partial`` and ``check_sources``.
     - No error and both indexes ``ok``: ``succeeded`` and ``none``.
+
+    ``error_codes`` is the full set of codes seen, independent of the bounded
+    ``errors`` sample; it defaults to the codes of the sample.
     """
     counter_model = SyncCounters.from_stats(counters)
     changed = (
@@ -181,9 +204,11 @@ def build_sync_report(
         > 0
     )
     successful_mutations = counter_model.published_files + counter_model.removed_files
-    # Error samples are bounded, as is the index health derived from them; an
-    # unsampled index error would already have marked an index unhealthy.
-    kinds = {classify_sync_error(error.code) for error in errors}
+    # The kinds come from every code seen during the run, not only from the
+    # bounded sample, so an index error past the sample limit still counts.
+    seen_codes = set(error_codes) if error_codes is not None else set()
+    seen_codes.update(error.code for error in errors)
+    kinds = {classify_sync_error(code) for code in seen_codes}
     indexes_healthy = indexes.chroma == "ok" and indexes.lexical == "ok"
     non_index_errors_only = (
         counter_model.errors > 0 and bool(errors) and "index" not in kinds and indexes_healthy
@@ -271,6 +296,7 @@ __all__ = [
     "SOURCE_ERROR_CODES",
     "SYNC_CLI_CONTRACT_VERSION",
     "SYNC_ERROR_SAMPLE_LIMIT",
+    "SyncErrorLog",
     "SYNC_RECOMMENDATION_ADVICE",
     "SyncErrorKind",
     "SyncRecommendation",

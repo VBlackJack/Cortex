@@ -189,17 +189,29 @@ def test_interrupted_rotation_is_completed_by_the_next_one(
         for index in range(10):
             handler.emit(_record(f"first {index} {FILLER}"))
     assert errors == []
-    assert (tmp_path / "cortex.rotating").exists()
+    assert (tmp_path / "cortex.log.rotating").exists()
 
     clock.now += RETRY_SECONDS + 1
     for index in range(10):
         handler.emit(_record(f"second {index} {FILLER}"))
     handler.close()
 
-    assert not (tmp_path / "cortex.rotating").exists()
+    assert not (tmp_path / "cortex.log.rotating").exists()
     text = _all_text(tmp_path)
     assert "old backup" in text
     assert "first 0" in text
+
+
+def test_legacy_rotation_temp_file_is_finished_by_the_next_rotation(tmp_path: Path) -> None:
+    handler = _handler(tmp_path, backups=50)
+    (tmp_path / "cortex.rotating").write_text("legacy interrupted\n", encoding="utf-8")
+
+    for index in range(10):
+        handler.emit(_record(f"line {index} {FILLER}"))
+    handler.close()
+
+    assert not (tmp_path / "cortex.rotating").exists()
+    assert "legacy interrupted" in _all_text(tmp_path)
 
 
 def test_two_handlers_keep_every_record_across_a_rotation(tmp_path: Path) -> None:

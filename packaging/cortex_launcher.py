@@ -24,6 +24,7 @@ from stdio_encoding import force_utf8_stdio
 
 _VERSION_ARGUMENT = "--version"
 _EXIT_USAGE_ERROR = 2
+_relay_attempted = False
 
 
 def _write_version_and_exit_if_requested(arguments: Sequence[str]) -> None:
@@ -52,6 +53,8 @@ def _relay_shared_serve_and_exit_if_configured(arguments: Sequence[str]) -> None
 
     from daemon_relay import run_relay
 
+    global _relay_attempted
+    _relay_attempted = True
     if run_relay():
         raise SystemExit(0)
 
@@ -121,7 +124,11 @@ except OfflineModelsError as exc:
     print(f"[cortex] embedded model payload rejected: {exc}", file=sys.stderr)
     raise SystemExit(EXIT_INVALID_INPUT) from None
 
+import cli  # noqa: E402
 from cli import main  # noqa: E402
+
+# The fast path above already spent the relay budget; do not repeat it in `cli`.
+cli.relay_already_attempted = _relay_attempted
 
 if __name__ == "__main__":
     raise SystemExit(main())

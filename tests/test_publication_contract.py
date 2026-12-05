@@ -26,6 +26,8 @@ from packaging.version import Version
 
 from _version import __version__
 
+SUBPROCESS_TIMEOUT_SECONDS = 120
+
 _ROOT = Path(__file__).resolve().parents[1]
 _SERVER_JSON = _ROOT / "server.json"
 _CI_WORKFLOW = _ROOT / ".github" / "workflows" / "ci.yml"
@@ -57,6 +59,7 @@ def _find_gnu_bash() -> str:
             capture_output=True,
             text=True,
             check=False,
+            timeout=SUBPROCESS_TIMEOUT_SECONDS,
         )
         if completed.returncode == 0 and "GNU bash" in completed.stdout:
             return str(candidate)
@@ -251,6 +254,7 @@ def test_registry_script_has_safe_bash_syntax() -> None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
     assert completed.returncode == 0, completed.stderr
     script = _PUBLISH_SCRIPT.read_text(encoding="utf-8")

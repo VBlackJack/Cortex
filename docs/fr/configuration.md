@@ -144,7 +144,7 @@ disponibles.
 
 1. Exporter la section sous le dossier `kb_path` configuré.
 2. Ajouter son nom à `included_sections` dans `config.toml`.
-3. Lancer `sync.bat` (ou `cortex_sync` depuis Claude).
+3. Lancer `cortex sync` (ou `cortex_sync` depuis Claude).
 
 Sans cet opt-in, le dossier reste visible comme "out of policy" mais n'est
 jamais envoyé au modèle d'embedding.

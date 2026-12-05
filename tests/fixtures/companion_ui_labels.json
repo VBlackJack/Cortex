@@ -369,33 +369,33 @@
     },
     {
       "key": "HandshakeLaunchFailed",
-      "fr": "CLI : lancement impossible - lecture seule",
-      "en": "CLI: could not be started - read-only"
+      "fr": "Cortex : lancement impossible - lecture seule",
+      "en": "Cortex: could not be started - read-only"
     },
     {
       "key": "HandshakeNonZeroExit",
-      "fr": "CLI : commande en échec - lecture seule",
-      "en": "CLI: command failed - read-only"
+      "fr": "Cortex : commande en échec - lecture seule",
+      "en": "Cortex: command failed - read-only"
     },
     {
       "key": "HandshakeNotConfigured",
-      "fr": "CLI : non configuré - lecture seule",
-      "en": "CLI: not configured - read-only"
+      "fr": "Cortex : non configuré - lecture seule",
+      "en": "Cortex: not configured - read-only"
     },
     {
       "key": "HandshakePending",
-      "fr": "CLI : vérification en cours - lecture seule",
-      "en": "CLI: check in progress - read-only"
+      "fr": "Cortex : vérification en cours - lecture seule",
+      "en": "Cortex: check in progress - read-only"
     },
     {
       "key": "HandshakeTimedOut",
-      "fr": "CLI : délai dépassé - lecture seule",
-      "en": "CLI: timed out - read-only"
+      "fr": "Cortex : délai dépassé - lecture seule",
+      "en": "Cortex: timed out - read-only"
     },
     {
       "key": "HandshakeUnparseable",
-      "fr": "CLI : version non reconnue - lecture seule",
-      "en": "CLI: version not recognized - read-only"
+      "fr": "Cortex : version non reconnue - lecture seule",
+      "en": "Cortex: version not recognized - read-only"
     },
     {
       "key": "HistoryCheckSources",
@@ -739,7 +739,7 @@
     },
     {
       "key": "PagesCliOutsideAllowlist",
-      "fr": "La page appartient à un espace hors allowlist.",
+      "fr": "La page appartient à un espace hors de la liste autorisée.",
       "en": "The page belongs to a space outside the allowlist."
     },
     {
@@ -1280,57 +1280,77 @@
     {
       "key": "SettingsDaemonChecking",
       "fr": "Vérification de l'état du service partagé...",
-      "en": "Checking shared daemon status..."
+      "en": "Checking the shared background service..."
     },
     {
       "key": "SettingsDaemonNotRunningOutcome",
       "fr": "Aucun service partagé n'était en cours d'exécution.",
-      "en": "No shared daemon was running."
+      "en": "No shared background service was running."
     },
     {
       "key": "SettingsDaemonStateUnavailable",
       "fr": "L'état du service partagé apparaît une fois Cortex connecté.",
-      "en": "Shared daemon status appears once Cortex is connected."
+      "en": "Shared background service status appears once Cortex is connected."
     },
     {
       "key": "SettingsDaemonStatusRefresh",
       "fr": "Actualiser l'état du service",
-      "en": "Refresh daemon status"
+      "en": "Refresh background service status"
     },
     {
       "key": "SettingsDaemonStop",
       "fr": "Arrêter le service partagé",
-      "en": "Stop shared daemon"
+      "en": "Stop shared background service"
     },
     {
       "key": "SettingsDaemonStopCancelled",
       "fr": "Le service partagé reste actif.",
-      "en": "The shared daemon was left running."
+      "en": "The shared background service was left running."
     },
     {
       "key": "SettingsDaemonStopConfirmTitle",
       "fr": "Arrêter le service partagé Cortex",
-      "en": "Stop shared Cortex daemon"
+      "en": "Stop the shared Cortex background service"
+    },
+    {
+      "key": "SettingsDaemonStopReasonConnectionError",
+      "fr": "le service est injoignable",
+      "en": "the service could not be reached"
+    },
+    {
+      "key": "SettingsDaemonStopReasonEndpointForeign",
+      "fr": "un autre programme utilise l'adresse du service",
+      "en": "another program is using the service address"
+    },
+    {
+      "key": "SettingsDaemonStopReasonMalformedReply",
+      "fr": "le service a envoyé une réponse illisible",
+      "en": "the service sent an unreadable reply"
+    },
+    {
+      "key": "SettingsDaemonStopReasonUnknown",
+      "fr": "motif non reconnu, consultez le journal de l'application",
+      "en": "reason not recognized, see the application log"
     },
     {
       "key": "SettingsDaemonStopped",
       "fr": "Service arrêté.",
-      "en": "Daemon stopped."
+      "en": "Background service stopped."
     },
     {
       "key": "SettingsDaemonStoppedOutcome",
       "fr": "Le service partagé s'est arrêté proprement.",
-      "en": "The shared daemon stopped cleanly."
+      "en": "The shared background service stopped cleanly."
     },
     {
       "key": "SettingsDaemonStopping",
       "fr": "Arrêt du service partagé Cortex...",
-      "en": "Stopping shared Cortex daemon..."
+      "en": "Stopping the shared Cortex background service..."
     },
     {
       "key": "SettingsDaemonStoppingOutcome",
       "fr": "Arrêt demandé ; le service partagé se termine.",
-      "en": "Stop requested; the shared daemon is draining."
+      "en": "Stop requested; the shared background service is shutting down."
     },
     {
       "key": "SettingsGoToConfluence",
@@ -1738,6 +1758,11 @@
       "en": "Search for a space or a page"
     },
     {
+      "key": "SourcesTreeAccessibleName",
+      "fr": "Pages de l'espace",
+      "en": "Pages of the space"
+    },
+    {
       "key": "SourcesTreeCancelled",
       "fr": "Lecture des pages interrompue. Vos choix sont conservés.",
       "en": "Page loading cancelled. Your selection is preserved."
@@ -1869,8 +1894,8 @@
     },
     {
       "key": "SyncLaunchFailed",
-      "fr": "Le worker de synchronisation n'a pas pu être lancé.",
-      "en": "The synchronization worker could not be started."
+      "fr": "Le processus de synchronisation n'a pas pu être lancé.",
+      "en": "The synchronization process could not be started."
     },
     {
       "key": "SyncLoading",
@@ -1884,7 +1909,7 @@
     },
     {
       "key": "SyncNoRunResult",
-      "fr": "Aucun run Companion enregistré.",
+      "fr": "Aucune exécution Companion enregistrée.",
       "en": "No Companion run recorded."
     },
     {
@@ -1919,8 +1944,8 @@
     },
     {
       "key": "SyncStarting",
-      "fr": "Démarrage du worker de synchronisation...",
-      "en": "Starting the synchronization worker..."
+      "fr": "Démarrage du processus de synchronisation...",
+      "en": "Starting the synchronization process..."
     },
     {
       "key": "SyncStateCancelled",

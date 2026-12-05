@@ -28,6 +28,8 @@ from typing import Any, cast
 
 import pytest
 
+SUBPROCESS_TIMEOUT_SECONDS = 600
+
 _ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _ROOT / "packaging" / "license_bundle.py"
 _UPSTREAM_ROOT = _ROOT / "packaging" / "licenses" / "upstream"
@@ -355,6 +357,7 @@ def test_linked_directory_inside_bundle_is_rejected(tmp_path: Path) -> None:
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=SUBPROCESS_TIMEOUT_SECONDS,
             )
             if completed.returncode != 0:
                 pytest.skip(f"Could not create a Windows junction: {completed.stderr}")
@@ -395,6 +398,7 @@ def test_generation_rejects_a_linked_output_parent(tmp_path: Path) -> None:
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=SUBPROCESS_TIMEOUT_SECONDS,
             )
             if completed.returncode != 0:
                 pytest.skip(f"Could not create a Windows junction: {completed.stderr}")
@@ -442,6 +446,7 @@ def test_verification_rejects_a_junction_in_its_parent_chain(tmp_path: Path) -> 
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=SUBPROCESS_TIMEOUT_SECONDS,
             )
             if completed.returncode != 0:
                 pytest.skip(f"Could not create a Windows junction: {completed.stderr}")

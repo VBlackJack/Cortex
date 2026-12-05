@@ -35,6 +35,8 @@ from confluence_writer.constants import (
 from user_config import load_user_config, render_user_config
 from user_config_mutation import user_config_backup_path
 
+SUBPROCESS_TIMEOUT_SECONDS = 120
+
 _REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 _LOCK_WORKER = Path(__file__).parent / "fixtures" / "confluence_config_mutation_worker.py"
 _INVALID_CONFIGURATIONS = (
@@ -87,6 +89,7 @@ def _run_cli(
         capture_output=True,
         text=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
 
 
@@ -351,6 +354,7 @@ def test_config_modules_import_with_invalid_user_config(
         capture_output=True,
         text=True,
         check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
     )
 
     assert completed.returncode == EXIT_OK, completed.stderr

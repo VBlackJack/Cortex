@@ -13,53 +13,16 @@ Le writer Confluence optionnel ne télécharge que les espaces explicitement
 autorisés ; le Markdown généré, l'index vectoriel et l'index lexical restent
 locaux.
 
-Depuis 2026.0906.01, Companion propose un accueil guidé, un historique et l'ajout Confluence par un seul lien de page ou d'espace. La connexion et le choix du nombre de pages restent dans le parcours ; la collecte réussie est suivie de l'indexation. Utiliser l'installeur combiné pour garder Cortex et Companion compatibles.
-
-Depuis 2026.0909.02, les mises à jour Confluence conservent la génération servie si un sous-arbre ne peut pas être énuméré et réappliquent les changements de cible/classification lors de la reprise ; la première collecte réussie après mise à jour régénère les anciennes révisions, puis la synchronisation retire les entrées obsolètes de l'index. Depuis 2026.1204.00, la recherche utilise le mode hybride bilingue (vectoriel + FTS5 lexical RRF) par défaut en CLI, en MCP et via le démon partagé ; les clients peuvent choisir explicitement `vector` ou `rerank`.
-
-## Mise à jour documentaire guidée (2026.0909.00)
-
-Companion réunit les documents locaux et Confluence dans **Mes sources**, avec une action **Mettre à jour mes documents**. L'aperçu de recherche est redimensionnable, les grands arbres réalisent les lignes visibles et l'annulation de la préparation conserve le brouillon. La disponibilité suit désormais le dossier et la configuration enregistrés, y compris après redémarrage. Lancer une mise à jour documentaire après la mise à niveau pour établir cette preuve sur les anciens index. Voir les [notes de version](docs/fr/notes-de-version.md).
-
-## Périmètre mesuré sans énumérer l'espace (2026.0907.00)
-
-L'ajout d'une source Confluence mesure les périmètres page, sous-arbre et espace
-entier avec un comptage indexé chacun, au lieu de parcourir l'espace page par
-page. Sur un espace de 5916 pages, cette mesure prenait 3 min 19 s, au-delà du
-délai de tout appelant graphique, et Companion n'affichait rien du tout. Elle
-répond désormais en une seconde environ, à contrat inchangé.
-
-Deux nombres de l'espace entier varient de un : la page résolue n'est plus
-ajoutée au total de l'espace, et un espace sans page visible affiche zéro au lieu
-de un. Un déploiement dont la recherche ne renvoie pas de total ne peut pas
-mesurer un périmètre et le signale comme un échec permanent, non comme un échec
-à réessayer. Voir [les contrats](docs/fr/writer-confluence.md).
-
-Le Companion apparié 2026.0907.00 rétablit le contraste de la fenêtre de
-périmètre, dont les options s'affichaient dans la couleur de texte du système, et
-cesse de présenter un délai dépassé comme une panne de connexion ou de conseiller
-une augmentation qui revient en arrière sans le dire.
-
-## Gestion des sources dans Companion (2026.0906.02)
-
-Ce parcours inclut recherche, arborescence distante, aperçu des changements,
-états vérifiés, enregistrement avec mise à jour, annulation du dernier retrait
-et actions de récupération. Voir [les contrats](docs/fr/writer-confluence.md).
-
-
-La version appariée 2026.0906.02 propose **Mes sources**, un éditeur pré-rempli,
-le retrait confirmé de pages ou d'espaces et l'ouverture des originaux dans
-Confluence. Les retraits modifient uniquement le suivi Cortex et prennent effet
-dans la recherche après une collecte et une indexation réussies.
-
-Le retrait de la dernière source écrit explicitement `spaces = []` dans une
-configuration schema v2 ou v3. Cette liste volontairement vide autorise une
-publication vide avec les tombstones des anciens documents. Une clé `spaces`
-absente reste une configuration incomplète et la collecte est refusée.
-Les validations de connexion, de credentials et les protections de publication
-restent applicables. Cette capacité requiert Cortex et Companion 2026.0906.02 ou ultérieurs ;
-elle n'est pas disponible dans la release installée 2026.0906.01.
-
+Companion propose un accueil guidé, un historique des opérations, **Mes sources**
+(documents locaux et pages ou espaces Confluence, ajoutés depuis un seul lien) et
+une action unique `Mettre à jour mes documents` ; la collecte Confluence est
+suivie de l'indexation. La recherche utilise le mode hybride bilingue (vectoriel
++ FTS5 lexical RRF) par défaut en CLI, en MCP et via le démon partagé ; les
+clients peuvent choisir explicitement `vector` ou `rerank`. Utiliser l'installeur
+combiné pour garder Cortex et Companion compatibles. Voir les
+[contrats Confluence](docs/fr/writer-confluence.md) et les
+[notes de version](docs/fr/notes-de-version.md) pour les changements de chaque
+version.
 
 ## Installation
 
@@ -177,7 +140,7 @@ Le paquet installé expose une commande unique :
 | `cortex ingestion` | Affiche la santé d'une source et indique si un rattrapage est dû. |
 | `cortex confluence` | Stocke le PAT interactivement ou lance le writer sur liste blanche. |
 | `cortex config` | Lit ou modifie la configuration via un contrat JSON atomique, notamment pour Companion. |
-| `cortex daemon` | Lance, inspecte ou arrête le serveur partagé par utilisateur utilisé quand `[server] mode = "shared"` (sur option). |
+| `cortex daemon` | Lance, inspecte ou arrête le serveur partagé par utilisateur utilisé quand `[server] mode = "shared"` (défaut de la configuration `per-client` ; l'installeur Windows choisit `shared`). |
 | `cortex bundle` | Décrit ou vérifie une archive portable chiffrée. |
 | `cortex doctor` | Diagnostic de l'installation (lecture seule). |
 | `cortex profile` | Valide, exporte ou applique des profils d'équipe partageables sans secret. |

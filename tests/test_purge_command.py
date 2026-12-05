@@ -235,6 +235,32 @@ def test_purge_include_models_removes_everything_and_deletes_custom_paths(
     assert (paths["kb_path"] / "guide.md").is_file()
 
 
+def test_purge_ignores_a_chroma_path_environment_variable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    environ, _paths = _seed_environment(tmp_path)
+    stray_store = tmp_path / "stray_store"
+    stray_chroma = stray_store / "chroma_stray"
+    stray_chroma.mkdir(parents=True)
+    (stray_chroma / "keep.bin").write_bytes(b"data")
+    (stray_store / "lexical.db").write_bytes(b"lex")
+    environ["CORTEX_CHROMA_PATH"] = str(stray_chroma)
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+
+    code, report = purge_command.run_purge(
+        ["--yes", "--keep-config", "--keep-credentials"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "not_running",
+        credential_deleter=_RecordingDeleter(),
+    )
+
+    assert code == EXIT_OK
+    assert report is not None
+    assert (stray_chroma / "keep.bin").is_file()
+    assert (stray_store / "lexical.db").is_file()
+
+
 def test_purge_refuses_kb_overlap_and_ancestor_or_symlink_targets(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

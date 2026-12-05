@@ -26,6 +26,8 @@ from typing import Any, cast
 
 import pytest
 
+SUBPROCESS_TIMEOUT_SECONDS = 600
+
 _ROOT = Path(__file__).resolve().parents[1]
 _PACKAGING = _ROOT / "packaging"
 sys.path.insert(0, str(_PACKAGING))
@@ -239,6 +241,7 @@ def test_archive_inventory_rejects_a_linked_license_directory(
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=SUBPROCESS_TIMEOUT_SECONDS,
             )
             if completed.returncode != 0:
                 pytest.skip(f"Could not create a Windows junction: {completed.stderr}")
@@ -281,6 +284,7 @@ def test_cli_output_rejects_a_junction_in_the_output_chain(
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=SUBPROCESS_TIMEOUT_SECONDS,
             )
             if completed.returncode != 0:
                 pytest.skip(f"Could not create a Windows junction: {completed.stderr}")

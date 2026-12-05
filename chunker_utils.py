@@ -14,6 +14,11 @@
 
 """
 chunker_utils.py - Shared utilities for markdown and PDF chunkers.
+
+Frontmatter timestamps without a UTC offset are read as UTC. This applies to
+notes chunked after that rule was introduced; an already indexed note keeps its
+metadata until it is next modified and re-chunked. Search filter values stay
+strict and still refuse offset-less timestamps.
 """
 
 from __future__ import annotations
@@ -134,6 +139,9 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+_DATE_ONLY_LENGTH = 10
+
+
 def normalize_rfc3339(value: Any) -> str | None:
     """Normalize an offset timestamp or ISO date to RFC 3339 UTC."""
     if isinstance(value, datetime):
@@ -145,7 +153,7 @@ def normalize_rfc3339(value: Any) -> str | None:
         if not candidate:
             return None
         try:
-            if len(candidate) == 10:
+            if len(candidate) == _DATE_ONLY_LENGTH:
                 parsed_date = date.fromisoformat(candidate)
                 parsed = datetime(
                     parsed_date.year,
@@ -179,9 +187,38 @@ def _string_value(value: Any) -> str | None:
     return cleaned or None
 
 
+def _naive_datetime(value: Any) -> datetime | None:
+    """Return a timezone-less datetime from a frontmatter value, else None."""
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        candidate = value.strip()
+        if len(candidate) <= _DATE_ONLY_LENGTH:
+            return None
+        try:
+            parsed = datetime.fromisoformat(candidate)
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        return parsed
+    return None
+
+
 def _first_timestamp(frontmatter: dict[str, Any], *keys: str) -> str | None:
+    """Return the first usable frontmatter timestamp; naive values mean UTC.
+
+    The UTC reading lives here only: ``normalize_rfc3339`` is shared with the
+    search filters, which must keep refusing offset-less values.
+    """
     for key in keys:
-        normalized = normalize_rfc3339(frontmatter.get(key))
+        value = frontmatter.get(key)
+        normalized = normalize_rfc3339(value)
+        if normalized is None:
+            naive = _naive_datetime(value)
+            if naive is not None:
+                normalized = normalize_rfc3339(naive.replace(tzinfo=UTC))
         if normalized is not None:
             return normalized
     return None

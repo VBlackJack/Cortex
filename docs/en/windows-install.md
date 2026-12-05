@@ -113,7 +113,18 @@ if ($installation.ExitCode -ne 0) { throw "Cortex installation failed." }
 if ($LASTEXITCODE -ne 0) { throw "Cortex synchronization failed." }
 ```
 
-Silent mode defaults to `/INDEXMODE=whole`. For advanced sections:
+Silent mode defaults to `/INDEXMODE=whole`. It also defaults to the shared
+server (`/SERVERMODE=shared`: one per-user daemon serves every MCP client). Pass
+`/SERVERMODE=per-client` to keep one server per client instead. Any other value
+stops the installation with an error; omitting the switch selects shared:
+
+```powershell
+Cortex-Setup.exe /VERYSILENT /KBPATH="C:\Docs\Cortex-KB" /SERVERMODE=per-client
+```
+
+The interactive wizard offers the same choice under its advanced options. This
+installer default differs from the configuration default (`per-client`) that
+applies when no installer ran. For advanced sections:
 
 ```powershell
 Cortex-Setup.exe /VERYSILENT /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE=sections /SECTIONS="knowledge,projects,notes"
@@ -153,11 +164,18 @@ Cortex-Setup.exe /VERYSILENT /RESETCONFIG /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE
 
 ## Uninstallation
 
-Uninstall Cortex from `Settings > Apps`. The uninstaller runs
-`cortex unregister --yes --clients all` before deleting the binary, then removes
-only its entry from the user PATH. Companion also removes its scheduled task
-only when the ownership token matches; an absent or foreign task is never
-deleted.
+Uninstall Cortex from `Settings > Apps`. The uninstaller:
+
+- removes Companion's scheduled task, only when the ownership token matches; an
+  absent or foreign task is never deleted;
+- stops the shared service (`cortex daemon stop`);
+- runs `cortex unregister --yes --clients all` before deleting the binary;
+- deletes the installed files, including the offline models under
+  `%LOCALAPPDATA%\Cortex\models`, and the daemon folder
+  `%LOCALAPPDATA%\Cortex\daemon`;
+- removes only its own entry from the user PATH.
 
 The Cortex configuration, local Companion settings, index, and document folder
-are preserved so that an uninstall never destroys user data.
+are preserved so that an uninstall never destroys user data. Run
+`cortex purge` before uninstalling to also remove the Cortex configuration
+and index.

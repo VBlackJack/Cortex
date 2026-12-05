@@ -46,6 +46,11 @@ SCANNED_PATTERNS = (
     "tests/**/*.py",
     ".github/workflows/*.yml",
     "sync.bat",
+    "scripts/*.sh",
+    "scripts/*.ps1",
+    "scripts/*.bat",
+    "*.toml",
+    "server.json",
 )
 
 EXCLUDED_DIRECTORIES = frozenset({"local", "build", ".git", "__pycache__"})

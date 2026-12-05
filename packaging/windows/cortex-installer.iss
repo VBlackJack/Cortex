@@ -170,6 +170,9 @@ french.ProfilePageLabel=Fichier de profil d'équipe (.toml) :
 [InstallDelete]
 ; Drop the runtime of a previous directory build so no stale module survives an upgrade.
 Type: filesandordirs; Name: "{app}\_internal"
+; Both payload folders are reinstalled recursively by the files section; clearing them drops files a newer build no longer ships.
+Type: filesandordirs; Name: "{app}\Companion"
+Type: filesandordirs; Name: "{app}\Converters"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\Cortex\daemon"

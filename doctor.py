@@ -39,7 +39,7 @@ from urllib.parse import urlsplit
 
 from _version import __version__
 from daemon_contract import SERVER_MODE_SHARED
-from data_home import LOG_TIMESTAMP_FORMAT, migration_state
+from data_home import LOG_ROTATION_TEMP_SUFFIX, LOG_TIMESTAMP_FORMAT, migration_state
 
 if TYPE_CHECKING:
     from daemon_command import DaemonStatusReport
@@ -71,6 +71,10 @@ MINIMUM_PYTHON_VERSION = (3, 11)
 SECTION_ROOTS_CHECK_ID = "config.section_roots"
 # The client probes and the MCP handshake, which run concurrently.
 _SUBPROCESS_PROBE_WORKERS = 2
+# Sort groups for log files, oldest content first.
+_LOG_ORDER_OTHER = 0
+_LOG_ORDER_NUMBERED = 1
+_LOG_ORDER_LIVE = 2
 _FINGERPRINT_KEYS = ("embedding_model", "fastembed_version", "pooling")
 _FRESHNESS_KEYS = (
     "path",
@@ -1001,15 +1005,28 @@ def _log_error_check(
         now = now.replace(tzinfo=UTC)
     cutoff = now - timedelta(days=max_age_days)
 
-    def rotation_order(path: Path) -> tuple[int, int, float]:
-        if path.name == "cortex.log":
-            return (2, 0, path.stat().st_mtime)
-        suffix = path.name.removeprefix("cortex.log.")
-        if suffix.isdigit():
-            return (1, -int(suffix), path.stat().st_mtime)
-        return (0, 0, path.stat().st_mtime)
+    live_name = "cortex.log"
+    rotating_name = live_name + LOG_ROTATION_TEMP_SUFFIX
 
-    files = sorted(log_dir.glob("cortex.log*"), key=rotation_order)
+    def rotation_order(path: Path) -> tuple[int, int, float]:
+        mtime = path.stat().st_mtime
+        if path.name == live_name:
+            return (_LOG_ORDER_LIVE, 0, mtime)
+        if path.name == rotating_name:
+            # Holds the most recent rotated content: after every numbered backup.
+            return (_LOG_ORDER_NUMBERED, 0, mtime)
+        suffix = path.name.removeprefix(live_name + ".")
+        if suffix.isdigit():
+            return (_LOG_ORDER_NUMBERED, -int(suffix), mtime)
+        return (_LOG_ORDER_OTHER, 0, mtime)
+
+    keyed: list[tuple[tuple[int, int, float], Path]] = []
+    for candidate in log_dir.glob(live_name + "*"):
+        try:
+            keyed.append((rotation_order(candidate), candidate))
+        except OSError:
+            continue  # renamed or removed by a concurrent rotation between glob and stat
+    files = [path for _key, path in sorted(keyed, key=lambda item: item[0])]
     errors: list[str] = []
     older = 0
     try:
