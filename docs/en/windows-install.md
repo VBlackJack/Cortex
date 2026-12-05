@@ -126,6 +126,10 @@ To apply a shareable non-secret team profile right after setup succeeds, pass
 Cortex-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB" /PROFILE="C:\Deploy\team-profile.toml"
 ```
 
+The installer applies the profile with `--allow-connection-change`: the
+administrator who supplies `/PROFILE` explicitly accepts any Confluence
+`base_url` or `credential_target` it sets, including replacing an existing one.
+
 The process returns a non-zero exit code if automatic setup fails.
 
 ## Reinstall and reset

@@ -7,6 +7,16 @@ available in [French](docs/fr/notes-de-version.md) and
 
 ## [Unreleased]
 
+### Security
+- Make `cortex profile apply` refuse a team profile that changes an existing Confluence `base_url` or `credential_target` unless `--allow-connection-change` is passed, so a shared profile cannot silently redirect a stored token to another server. Add the opt-in `--include-connection-changes` flag to expose a `connection_changes` object in the `--json` report. The Windows installer `/PROFILE=` option passes `--allow-connection-change`, since the administrator supplies the file.
+- Make `cortex purge` delete a non-default Confluence credential target only when its stored `UserName` is `Cortex`; other entries are kept and reported as `skipped_foreign_owner` or `skipped_owner_unverified`.
+
+### Fixed
+- Force UTF-8 on stdout and stderr when Cortex output is piped, in both the frozen executable and source installs, so non-ASCII text no longer breaks on legacy Windows code pages.
+- Classify vault and ingestion chunks by origin so vault PDFs are reported fresh and can be opened, and notes that declare `source_kind` as `doc` or `message` stay managed by vault sync. No reindex is required.
+- Make log rotation safe under concurrent processes on Windows through a `cortex.lock` file next to `cortex.log`.
+- Cap each `logs.recent_errors` line in the `cortex doctor --json` report at 500 characters.
+
 ## [2026.1204.00] - 2026-12-04
 
 ### Changed

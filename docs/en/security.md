@@ -108,6 +108,11 @@ auditable report):
   `lexical.db*` / `ingestion` roots, Confluence PAT entries in Windows
   Credential Manager (`--keep-credentials` keeps them), and `%APPDATA%\Cortex`
   last (`--keep-config` keeps it) so failed runs remain retryable.
+- Deletes a non-default Confluence credential target only when the stored entry
+  belongs to Cortex (its `UserName` is `Cortex`). Otherwise the entry is kept and
+  reported as `skipped_foreign_owner`, or `skipped_owner_unverified` when the
+  owner could not be read, so a profile cannot make purge delete another
+  application's credential.
 - Never modifies `kb_path` or `[section_roots]` source folders and verifies
   symlink/NTFS-junction and ancestor-overlap boundaries before deletion.
 - Scope boundary: desktop Companion state and Windows Scheduled Tasks are stored
