@@ -15,7 +15,7 @@ available in [French](docs/fr/notes-de-version.md) and
 - Harden the shared relay and daemon: a planned drain followed by a successful reconnect no longer counts as a relay failure (a loss with a request in flight still does), the in-process backend unblocks pending sends when its session dies, an oversized daemon response becomes a JSON-RPC error with the same id, and the daemon config monitor survives transient `OSError`s on `config.toml`.
 - Check `CORTEX_CONFLUENCE_CREDENTIAL_TARGET` too when `cortex profile apply` decides whether consent is required, since it overrides the stored target at run time.
 - Rotate logs through `cortex.log.rotating`, read by `cortex doctor` in order, and stop `doctor` from crashing when a log file vanishes during the scan.
-- Stop `cortex purge` from reading `CORTEX_CHROMA_PATH`, keep full precision for `write_lock_timeout_seconds`, and make `write_user_config_atomic` take the mutation lock.
+- Stop `cortex purge` from reading `CORTEX_CHROMA_PATH`, and keep full precision for `write_lock_timeout_seconds`.
 - Derive index health and the sync recommendation from every error code seen, not the sample capped at 50.
 - Normalize lexical queries and text to NFC, run the lexical rebuild in one explicit transaction, and read the freshness generation pointer once.
 - Read naive frontmatter timestamps as UTC and stop a UTF-8 BOM from hiding frontmatter (both apply to notes chunked after this change; an edit re-indexes the note), and make a date-only `*_to` filter bound (`occurred_at_to`, `updated_at_to`) include the whole day.
