@@ -71,6 +71,41 @@ def test_serve_dispatches_server_stdio(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == ["serve"]
 
 
+def _patch_shared_serve(monkeypatch: pytest.MonkeyPatch, calls: list[str]) -> None:
+    relay_module = ModuleType("daemon_relay")
+    relay_module.run_relay = lambda: calls.append("relay") or False  # type: ignore[attr-defined]
+    server_module = ModuleType("server")
+    server_module.run_stdio = lambda: calls.append("serve")  # type: ignore[attr-defined]
+    offline_module = ModuleType("offline_models")
+    offline_module.activate_if_embedded = lambda: None  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "daemon_relay", relay_module)
+    monkeypatch.setitem(sys.modules, "server", server_module)
+    monkeypatch.setitem(sys.modules, "offline_models", offline_module)
+    monkeypatch.setattr(cli, "_serve_mode", lambda: cli.SERVER_MODE_SHARED)
+
+
+def test_shared_serve_tries_the_relay_once_when_not_attempted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    _patch_shared_serve(monkeypatch, calls)
+    monkeypatch.setattr(cli, "relay_already_attempted", False)
+
+    assert cli.main(["serve"]) == 0
+    assert calls == ["relay", "serve"]
+
+
+def test_shared_serve_skips_the_relay_the_launcher_already_attempted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    _patch_shared_serve(monkeypatch, calls)
+    monkeypatch.setattr(cli, "relay_already_attempted", True)
+
+    assert cli.main(["serve"]) == 0
+    assert calls == ["serve"]
+
+
 @pytest.mark.parametrize(
     ("command", "expected"),
     [

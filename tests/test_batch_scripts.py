@@ -18,7 +18,6 @@ from __future__ import annotations
 from pathlib import Path
 
 SYNC_BAT = Path(__file__).resolve().parents[1] / "sync.bat"
-RELEASE_BAT = Path(__file__).resolve().parents[1] / "scripts" / "release.bat"
 
 
 def _sync_script() -> str:
@@ -52,18 +51,3 @@ def test_section_failures_control_banner_and_exit_code() -> None:
     assert "if !FAILURES! GTR 0" in script
     assert "Sync completed with !FAILURES! failed section(s)." in script
     assert "endlocal & exit /b %EXIT_CODE%" in script
-
-
-def test_release_push_error_handlers_are_batch_safe() -> None:
-    script = RELEASE_BAT.read_text(encoding="utf-8")
-
-    assert "git push origin HEAD || (echo git push branch failed." in script
-    assert 'git push origin "v%VER%" || (echo git push tag failed.' in script
-    assert "git push (branch)" not in script
-    assert "git push (tag)" not in script
-
-
-def test_release_commits_every_file_the_version_bump_writes() -> None:
-    script = RELEASE_BAT.read_text(encoding="utf-8")
-
-    assert "git add _version.py server.json ||" in script

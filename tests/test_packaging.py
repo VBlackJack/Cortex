@@ -339,6 +339,27 @@ def test_launcher_runs_full_bootstrap_when_shared_relay_falls_back(
     runpy.run_path(str(LAUNCHER), run_name="test_cortex_launcher")
 
     assert calls == ["relay", "inject", "offline"]
+    assert cli_module.relay_already_attempted is True  # type: ignore[attr-defined]
+
+
+def test_launcher_does_not_flag_a_relay_it_never_attempted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    truststore_module = ModuleType("truststore")
+    truststore_module.inject_into_ssl = lambda: None  # type: ignore[attr-defined]
+    offline_models_module = ModuleType("offline_models")
+    offline_models_module.activate_if_embedded = lambda: None  # type: ignore[attr-defined]
+    offline_models_module.OfflineModelsError = OfflineModelsError  # type: ignore[attr-defined]
+    cli_module = ModuleType("cli")
+    cli_module.main = lambda: 0  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "truststore", truststore_module)
+    monkeypatch.setitem(sys.modules, "offline_models", offline_models_module)
+    monkeypatch.setitem(sys.modules, "cli", cli_module)
+    monkeypatch.setattr(sys, "argv", ["cortex.exe", "handshake"])
+
+    runpy.run_path(str(LAUNCHER), run_name="test_cortex_launcher")
+
+    assert cli_module.relay_already_attempted is False  # type: ignore[attr-defined]
 
 
 def test_launcher_purge_fast_path_skips_truststore_and_models(
