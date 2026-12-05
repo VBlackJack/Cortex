@@ -1458,6 +1458,21 @@
       "en": "Applying team profile..."
     },
     {
+      "key": "SettingsProfilesCliInvalidInput",
+      "fr": "Cortex a refusé le profil d'équipe.",
+      "en": "Cortex refused the team profile."
+    },
+    {
+      "key": "SettingsProfilesConnectionBaseUrl",
+      "fr": "Serveur Confluence",
+      "en": "Confluence server"
+    },
+    {
+      "key": "SettingsProfilesConnectionCredentialTarget",
+      "fr": "Entrée d'identifiants Windows",
+      "en": "Windows credential entry"
+    },
+    {
       "key": "SettingsProfilesExport",
       "fr": "Exporter un profil d'équipe...",
       "en": "Export team profile..."
