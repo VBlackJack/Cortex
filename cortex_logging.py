@@ -17,18 +17,99 @@ from __future__ import annotations
 
 import logging
 import sys
+from contextlib import suppress
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from time import monotonic
+
+from filelock import FileLock, Timeout
 
 from config import (
     CORTEX_LOG_DIR,
     LOG_BACKUP_COUNT,
     LOG_FILE_NAME,
+    LOG_LOCK_FILE_NAME,
+    LOG_LOCK_TIMEOUT_SECONDS,
     LOG_MAX_BYTES,
+    LOG_ROLLOVER_RETRY_SECONDS,
 )
 from data_home import LOG_TIMESTAMP_FORMAT
 
 _HANDLER_MARKER = "_cortex_managed_handler"
+
+
+class SharedRotatingFileHandler(RotatingFileHandler):
+    """Rotating file handler safe to share between concurrent Cortex processes.
+
+    Every record is written under a cross-process file lock and the log file is
+    opened only for the duration of that write, so a long-lived process never
+    keeps cortex.log open between records. Rotation happens only while the lock
+    is held. When the rename still fails (a foreign process such as an antivirus
+    holds the file), the failure is not reported as a logging error: rotation is
+    retried after a backoff and the record is written regardless.
+    """
+
+    def __init__(
+        self,
+        filename: str | Path,
+        *,
+        max_bytes: int,
+        backup_count: int,
+        lock_path: str | Path,
+        lock_timeout: float = LOG_LOCK_TIMEOUT_SECONDS,
+        rollover_retry_seconds: float = LOG_ROLLOVER_RETRY_SECONDS,
+    ) -> None:
+        super().__init__(
+            filename,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+            delay=True,
+        )
+        self._file_lock = FileLock(str(lock_path))
+        self._lock_timeout = lock_timeout
+        self._rollover_retry_seconds = rollover_retry_seconds
+        self._retry_deadline = 0.0
+        self._lock_held = False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Write one record under the cross-process lock, then release the file."""
+        try:
+            self._file_lock.acquire(timeout=self._lock_timeout)
+            self._lock_held = True
+        except Timeout:
+            self._lock_held = False
+        except OSError:
+            self.handleError(record)
+            return
+        try:
+            super().emit(record)
+        finally:
+            self._release_stream()
+            if self._lock_held:
+                self._lock_held = False
+                self._file_lock.release()
+
+    def shouldRollover(self, record: logging.LogRecord) -> bool:
+        """Allow rollover only under the lock and outside a failure backoff."""
+        if not self._lock_held or monotonic() < self._retry_deadline:
+            return False
+        return bool(super().shouldRollover(record))
+
+    def doRollover(self) -> None:
+        """Rotate, deferring to a later record when the rename is refused."""
+        try:
+            super().doRollover()
+        except OSError:
+            self._retry_deadline = monotonic() + self._rollover_retry_seconds
+
+    def _release_stream(self) -> None:
+        """Close the log file so no handle outlives the record being written."""
+        stream = self.stream
+        setattr(self, "stream", None)
+        if stream is not None:
+            with suppress(OSError):
+                stream.close()
 
 
 def configure_logging(
@@ -63,11 +144,11 @@ def configure_logging(
     stderr_handler.setFormatter(formatter)
     setattr(stderr_handler, _HANDLER_MARKER, True)
 
-    file_handler = RotatingFileHandler(
+    file_handler = SharedRotatingFileHandler(
         directory / LOG_FILE_NAME,
-        maxBytes=max_bytes,
-        backupCount=backup_count,
-        encoding="utf-8",
+        max_bytes=max_bytes,
+        backup_count=backup_count,
+        lock_path=directory / LOG_LOCK_FILE_NAME,
     )
     file_handler.setFormatter(formatter)
     setattr(file_handler, _HANDLER_MARKER, True)
