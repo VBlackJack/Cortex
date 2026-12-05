@@ -75,3 +75,26 @@ def test_embedding_fingerprint_delegates_with_patchable_runtime_version(
         "fastembed_version": "fixture-version",
         "pooling": index_contract.EMBEDDING_POOLING,
     }
+
+
+def test_domain_classification_follows_origin_not_frontmatter_kind() -> None:
+    section = config.INGESTION_DOCUMENT_SECTION
+    classify = index_contract.classify_index_domain
+    vault = index_contract.VAULT_DOMAIN
+    ingestion = index_contract.INGESTION_DOMAIN
+
+    ingested = {"source_kind": config.INGESTION_DOCUMENT_SOURCE_KIND, "section": section}
+    assert classify(ingested, ingestion_section=section) == ingestion
+    # A legacy row without a section or a kind is a vault row.
+    assert classify({}, ingestion_section=section) == vault
+    for declared in ("note", "doc", "message"):
+        note = {"source_kind": declared, "section": "knowledge"}
+        assert classify(note, ingestion_section=section) == vault
+        assert classify({**note, "section": "."}, ingestion_section=section) == vault
+    vault_pdf = {"source_kind": "doc", "format": "pdf", "source_system": "vault"}
+    assert classify({**vault_pdf, "section": "knowledge"}, ingestion_section=section) == vault
+    # Even inside a vault folder that shares the ingestion label.
+    assert classify({**vault_pdf, "section": section}, ingestion_section=section) == vault
+    assert index_contract.is_vault_pdf_metadata({"format": "pdf"})
+    confluence_pdf = {"format": "pdf", "source_system": "confluence"}
+    assert not index_contract.is_vault_pdf_metadata(confluence_pdf)

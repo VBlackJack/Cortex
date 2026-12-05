@@ -13,7 +13,14 @@ from time import perf_counter
 from typing import Any
 from urllib.parse import urlsplit
 
-from index_contract import DEFAULT_RETRIEVAL_MODE, RETRIEVAL_MODES, SOURCE_KINDS, RetrievalMode
+from index_contract import (
+    DEFAULT_RETRIEVAL_MODE,
+    RETRIEVAL_MODES,
+    SOURCE_KINDS,
+    VAULT_DOMAIN,
+    RetrievalMode,
+    classify_index_domain,
+)
 from section_roots import resolve_logical_path
 
 CONTRACT_VERSION = 1
@@ -138,7 +145,7 @@ def execute_search_payload(
     valid_query, valid_section, valid_top_k, valid_source, valid_mode = _normalize_search_args(
         query, section, top_k, source_kind, retrieval_mode
     )
-    from config import KB_PATH, SECTION_ROOTS
+    from config import INGESTION_DOCUMENT_SECTION, KB_PATH, SECTION_ROOTS
     from indexer import search
     from usage_metrics import record_search_event
 
@@ -166,7 +173,11 @@ def execute_search_payload(
         present_hit(
             hit,
             Path(KB_PATH)
-            if KB_PATH and hit.get("metadata", {}).get("source_kind", "note") == "note"
+            if KB_PATH
+            and classify_index_domain(
+                hit.get("metadata") or {}, ingestion_section=INGESTION_DOCUMENT_SECTION
+            )
+            == VAULT_DOMAIN
             else None,
             SECTION_ROOTS,
         )

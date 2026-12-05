@@ -41,6 +41,7 @@ from config import (
     SECTION_ROOTS,
     VAULT_SOURCE_KIND,
 )
+from index_contract import INGESTION_DOMAIN, classify_index_domain
 from ingestion.constants import DOCUMENTS_DIRECTORY_NAME
 from ingestion.storage import IngestionStorage, IngestionStorageError
 from lexical_index import LexicalIndex
@@ -232,7 +233,9 @@ def sync_file(
     return len(chunks), deleted
 
 
-def _existing_filters(section: str) -> tuple[dict[str, str] | None, ...]:
+def _existing_filters(
+    section: str, source_kind: str | None
+) -> tuple[dict[str, str] | None, ...]:
     """Return the metadata filters that select every chunk a section may own.
 
     A chunk is labelled with the section that published it: the folder name in
@@ -240,7 +243,12 @@ def _existing_filters(section: str) -> tuple[dict[str, str] | None, ...]:
     label, so after a change of mode the same path exists under both. Reading the
     current label alone left the other generation invisible, and a file changed
     between the two modes kept a stale generation nobody removed.
+
+    Ingestion documents are always published under their own section, so that
+    domain reads that section alone and never claims a vault label.
     """
+    if source_kind is not None:
+        return ({"section": section},)
     if section == ROOT_SECTION:
         return (None,)
     return ({"section": section}, {"section": ROOT_SECTION})
@@ -250,34 +258,36 @@ def _section_owns(path: str, section: str) -> bool:
     return section == ROOT_SECTION or path.startswith(f"{section}/")
 
 
-def _is_vault_pdf_metadata(metadata: Mapping[str, Any]) -> bool:
-    """Return True for vault-native PDFs whose schema marks source_kind='doc'."""
-    return metadata.get("format") == "pdf" and metadata.get("source_system") in {
-        None,
-        "vault",
-    }
-
-
 def _belongs_to_sync_domain(
     metadata: Mapping[str, Any], source_kind: str | None
 ) -> bool:
-    indexed_kind = metadata.get("source_kind")
-    if source_kind is None:
-        return (
-            indexed_kind in {None, VAULT_SOURCE_KIND}
-            or _is_vault_pdf_metadata(metadata)
-        )
-    return indexed_kind == source_kind and not _is_vault_pdf_metadata(metadata)
+    """Decide ownership from the chunk's origin, never from its frontmatter kind."""
+    is_ingestion = (
+        classify_index_domain(metadata, ingestion_section=INGESTION_DOCUMENT_SECTION)
+        == INGESTION_DOMAIN
+    )
+    return is_ingestion if source_kind is not None else not is_ingestion
 
 
-def _lexical_delete_source_kind(
+def _lexical_kinds(
     source_kind: str | None, old_metadata: list[dict[str, Any]]
-) -> str | None:
+) -> set[str]:
+    """Return the lexical source kinds a path may own, as stored by the indexer."""
     if source_kind is not None:
-        return source_kind
-    if old_metadata and any(_is_vault_pdf_metadata(meta) for meta in old_metadata):
-        return INGESTION_DOCUMENT_SOURCE_KIND
-    return None
+        return {source_kind}
+    return {str(meta.get("source_kind") or VAULT_SOURCE_KIND) for meta in old_metadata} or {
+        VAULT_SOURCE_KIND
+    }
+
+
+def _delete_lexical_path(
+    lexical_index: LexicalIndex,
+    rel_path: str,
+    source_kind: str | None,
+    old_metadata: list[dict[str, Any]],
+) -> None:
+    for kind in sorted(_lexical_kinds(source_kind, old_metadata)):
+        lexical_index.delete_path(rel_path, source_kind=kind)
 
 
 def _existing_by_path(
@@ -289,7 +299,7 @@ def _existing_by_path(
     existing: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
     # Two filters may return the same chunk; a set keeps the check O(1).
     seen_ids: set[str] = set()
-    for where in _existing_filters(section):
+    for where in _existing_filters(section, source_kind):
         for page in iter_collection_pages(
             collection,
             page_size=_PAGE_SIZE,
@@ -344,7 +354,11 @@ def partition_snapshot_for_domain(
     """Project one preloaded Chroma snapshot using the exact domain filters."""
     existing: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
     seen_ids: set[str] = set()
-    allowed_sections = None if section == ROOT_SECTION else {section, ROOT_SECTION}
+    allowed_sections: set[str] | None
+    if source_kind is not None:
+        allowed_sections = {section}
+    else:
+        allowed_sections = None if section == ROOT_SECTION else {section, ROOT_SECTION}
     for chunk_id, meta in snapshot.rows:
         if not meta:
             continue
@@ -766,10 +780,7 @@ def _reconcile_absent_paths(
         _LOG.info("file_removed path=%s removed_reason=absent_or_excluded", rel_path)
         if lexical_index is not None:
             try:
-                lexical_index.delete_path(
-                    rel_path,
-                    source_kind=_lexical_delete_source_kind(source_kind, old_metadata),
-                )
+                _delete_lexical_path(lexical_index, rel_path, source_kind, old_metadata)
             except Exception:  # noqa: BLE001 -- Chroma remains authoritative.
                 stats["errors"] += 1
                 _LOG.exception("lexical_reconcile_remove_error path=%s", rel_path)
@@ -853,6 +864,15 @@ def _publish_single_file(
     stats["deleted_chunks"] += deleted
     if lexical_index is not None:
         try:
+            new_kinds = {
+                str(chunk["metadata"].get("source_kind") or VAULT_SOURCE_KIND)
+                for chunk in chunks
+            }
+            # A frontmatter edit can change the declared kind: rows stored under
+            # the previous kind would otherwise outlive the republished file.
+            for stale_kind in sorted(_lexical_kinds(None, old_metadata) - new_kinds):
+                if old_metadata:
+                    lexical_index.delete_path(rel_path, source_kind=stale_kind)
             lexical_index.replace_file(chunks)
         except Exception:  # noqa: BLE001 -- Chroma remains authoritative.
             stats["errors"] += 1
@@ -900,10 +920,7 @@ def _remove_non_indexable_file(
         _LOG.info("file_removed path=%s removed_reason=%s", rel_path, reason)
         if lexical_index is not None:
             try:
-                lexical_index.delete_path(
-                    rel_path,
-                    source_kind=_lexical_delete_source_kind(source_kind, old_metadata),
-                )
+                _delete_lexical_path(lexical_index, rel_path, source_kind, old_metadata)
             except Exception:  # noqa: BLE001 -- Chroma remains authoritative.
                 stats["errors"] += 1
                 _LOG.exception("lexical_remove_error path=%s", rel_path)

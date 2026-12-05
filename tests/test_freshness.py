@@ -27,6 +27,7 @@ from chunker_utils import sha256_bytes
 from config import (
     FRESHNESS_CONTRACT_ID,
     FRESHNESS_CONTRACT_VERSION,
+    INGESTION_DOCUMENT_SECTION,
     INGESTION_DOCUMENT_SOURCE_KIND,
 )
 from ingestion.config import IngestionConfigError, IngestionSettings
@@ -318,6 +319,7 @@ def test_annotate_document_hits_use_current_generation_once(
     stale.write_bytes(b"# Stale\nchanged content.\n")
     common_metadata = {
         "source_kind": INGESTION_DOCUMENT_SOURCE_KIND,
+        "section": INGESTION_DOCUMENT_SECTION,
         "contract_id": FRESHNESS_CONTRACT_ID,
         "content_hash_contract_version": FRESHNESS_CONTRACT_VERSION,
     }
@@ -363,6 +365,7 @@ def test_annotate_document_hits_are_unavailable_on_config_error(
         {
             "metadata": {
                 "source_kind": INGESTION_DOCUMENT_SOURCE_KIND,
+                "section": INGESTION_DOCUMENT_SECTION,
                 "path": "document.md",
                 "content_hash": "a" * 64,
             }
@@ -396,6 +399,7 @@ def test_annotate_mixed_hits_keeps_domain_verdicts_separate(
             "metadata": {
                 **common_metadata,
                 "source_kind": INGESTION_DOCUMENT_SOURCE_KIND,
+                "section": INGESTION_DOCUMENT_SECTION,
                 "content_hash": sha256_bytes(b"# Document\nold document content.\n"),
             }
         },
@@ -412,6 +416,32 @@ def test_annotate_mixed_hits_keeps_domain_verdicts_separate(
     assert [hit["freshness"] for hit in annotated] == ["stale", "fresh"]
 
 
+def _pdf_chunk_metadata(root: Path, pdf: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Return the metadata the real PDF chunker emits for one vault PDF."""
+    import chunker as chunker_module
+    import chunker_pdf as chunker_pdf_module
+
+    class FakePage:
+        def extract_text(self) -> str:
+            return "Vault PDF operational page content."
+
+    class FakePdf:
+        pages = [FakePage()]
+
+        def __enter__(self) -> FakePdf:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    monkeypatch.setattr(chunker_module, "KB_PATH", str(root))
+    monkeypatch.setattr(chunker_pdf_module, "KB_PATH", str(root))
+    monkeypatch.setattr(chunker_pdf_module.pdfplumber, "open", lambda _bio: FakePdf())
+    result = chunker_pdf_module.chunk_pdf_file(pdf)
+    assert result.status == "ok"
+    return dict(result.chunks[0]["metadata"])
+
+
 def test_pdf_freshness_hashes_bytes_without_utf8_decoding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -420,13 +450,11 @@ def test_pdf_freshness_hashes_bytes_without_utf8_decoding(
     section.mkdir(parents=True)
     pdf = section / "binary.pdf"
     pdf.write_bytes(b"%PDF-\xff\x00binary")
-    content_hash = sha256_bytes(pdf.read_bytes())
-    metadata = {
-        "path": "knowledge/binary.pdf",
-        "content_hash": content_hash,
-        "contract_id": FRESHNESS_CONTRACT_ID,
-        "content_hash_contract_version": FRESHNESS_CONTRACT_VERSION,
-    }
+    metadata = _pdf_chunk_metadata(root, pdf, monkeypatch)
+    # A vault PDF is stamped like an ingested document: the real shape matters.
+    assert metadata["source_kind"] == INGESTION_DOCUMENT_SOURCE_KIND
+    assert metadata["format"] == "pdf"
+    assert metadata["section"] == "knowledge"
     monkeypatch.setattr(freshness, "KB_PATH", str(root))
 
     report = freshness.cortex_freshness_report(
@@ -438,6 +466,14 @@ def test_pdf_freshness_hashes_bytes_without_utf8_decoding(
         {"path": "knowledge/binary.pdf", "status": "fresh", "chunks": "1"}
     ]
     assert hits[0]["freshness"] == "fresh"
+    # The lexical index drops the format: the section alone must still route it.
+    lexical_shape = {
+        key: value for key, value in metadata.items() if key not in {"format", "source_system"}
+    }
+    assert freshness.annotate_search_hits([{"metadata": lexical_shape}])[0]["freshness"] == "fresh"
+
+    pdf.write_bytes(b"%PDF-\xff\x00changed")
+    assert freshness.annotate_search_hits([{"metadata": metadata}])[0]["freshness"] == "stale"
 
 
 def test_annotate_search_hits_missing_and_error(
