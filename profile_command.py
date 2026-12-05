@@ -73,6 +73,19 @@ from user_config_mutation import (
 )
 
 _REPARSE_POINT_FLAG = 0x400
+_FIELD_BASE_URL = "base_url"
+_FIELD_CREDENTIAL_TARGET = "credential_target"
+_FLAG_ALLOW_CONNECTION_CHANGE = "--allow-connection-change"
+_FLAG_INCLUDE_CONNECTION_CHANGES = "--include-connection-changes"
+_MSG_CONNECTION_CHANGE_REFUSED = (
+    "Profile changes the Confluence connection ({fields}); a profile is an untrusted file "
+    "and the stored credential would be sent to the new server. "
+    f"Review the change and pass {_FLAG_ALLOW_CONNECTION_CHANGE} to accept it."
+)
+_MSG_BASE_URL_WITH_SPACES = (
+    "Profile changes Confluence base_url while existing spaces remain; "
+    "pass --replace-spaces to replace existing spaces."
+)
 
 
 class ProfileValidateReport(BaseModel):  # type: ignore[misc]
@@ -104,6 +117,35 @@ class ProfileExportReport(BaseModel):  # type: ignore[misc]
     warnings: list[str]
 
 
+class ProfileConnectionChange(BaseModel):  # type: ignore[misc]
+    """One Confluence connection field whose value the profile would change."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    old: str | None
+    new: str
+
+
+class ProfileConnectionChanges(BaseModel):  # type: ignore[misc]
+    """Connection fields a profile would change; null means the field is unchanged."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    base_url: ProfileConnectionChange | None
+    credential_target: ProfileConnectionChange | None
+
+    def overwritten(self) -> list[tuple[str, str, str]]:
+        """Return (field, old, new) for each change that replaces an existing value."""
+        entries: list[tuple[str, str, str]] = []
+        for name, change in (
+            (_FIELD_BASE_URL, self.base_url),
+            (_FIELD_CREDENTIAL_TARGET, self.credential_target),
+        ):
+            if change is not None and change.old is not None:
+                entries.append((name, change.old, change.new))
+        return entries
+
+
 class ProfileApplyReport(BaseModel):  # type: ignore[misc]
     """`cortex profile apply --json`, contract version 1."""
 
@@ -122,6 +164,8 @@ class ProfileApplyReport(BaseModel):  # type: ignore[misc]
     restart_required: bool
     reindex_required: bool
     next_steps: list[str]
+    # Only serialized when --include-connection-changes is passed (see _render_apply_json).
+    connection_changes: ProfileConnectionChanges | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +184,7 @@ class _PlannedConfluenceUpdate:
     spaces_added: int
     spaces_updated: int
     spaces_preserved: int
+    connection_changes: ProfileConnectionChanges
 
 
 def build_parser(prog: str = "cortex profile") -> argparse.ArgumentParser:
@@ -179,6 +224,16 @@ def build_parser(prog: str = "cortex profile") -> argparse.ArgumentParser:
         "--replace-spaces",
         action="store_true",
         help="Replace existing Confluence spaces instead of merging by space_key",
+    )
+    apply_p.add_argument(
+        _FLAG_ALLOW_CONNECTION_CHANGE,
+        action="store_true",
+        help="Accept a profile that changes the Confluence base_url or credential_target",
+    )
+    apply_p.add_argument(
+        _FLAG_INCLUDE_CONNECTION_CHANGES,
+        action="store_true",
+        help="Add a connection_changes object to the JSON report",
     )
     apply_p.add_argument("--json", action="store_true", help="Emit JSON output")
     return parser
@@ -455,19 +510,53 @@ def _upgrade_existing_space(mapping: SpaceMapping) -> SpaceMapping:
     )
 
 
+_NO_CONNECTION_CHANGES = ProfileConnectionChanges(base_url=None, credential_target=None)
+
+
+def _same_base_url(left: str, right: str) -> bool:
+    return left.rstrip("/").casefold() == right.rstrip("/").casefold()
+
+
+def _detect_connection_changes(
+    profile_cf: ProfileConfluence,
+    existing: ConfluenceSettings | None,
+) -> ProfileConnectionChanges:
+    """Compare the connection fields a profile sets with the stored ones."""
+    base_url_change: ProfileConnectionChange | None = None
+    old_url = existing.base_url if existing is not None else None
+    new_url = profile_cf.base_url
+    if new_url is not None and (old_url is None or not _same_base_url(old_url, new_url)):
+        base_url_change = ProfileConnectionChange(old=old_url, new=new_url)
+    target_change: ProfileConnectionChange | None = None
+    old_target = existing.credential_target if existing is not None else None
+    new_target = profile_cf.credential_target
+    if new_target is not None and new_target != old_target:
+        target_change = ProfileConnectionChange(old=old_target, new=new_target)
+    return ProfileConnectionChanges(base_url=base_url_change, credential_target=target_change)
+
+
 def _plan_confluence_update(
     profile_cf: ProfileConfluence | None,
     confluence_path: Path,
     *,
     replace_spaces: bool,
+    allow_connection_change: bool,
 ) -> _PlannedConfluenceUpdate:
     if profile_cf is None:
-        return _PlannedConfluenceUpdate(False, None, None, 0, 0, 0)
+        return _PlannedConfluenceUpdate(False, None, None, 0, 0, 0, _NO_CONNECTION_CHANGES)
 
     existing_snap = (
         read_confluence_config_snapshot(confluence_path) if confluence_path.exists() else None
     )
     existing = existing_snap.settings if existing_snap is not None else None
+    connection_changes = _detect_connection_changes(profile_cf, existing)
+    overwritten = connection_changes.overwritten()
+    if overwritten and not allow_connection_change:
+        raise ProfileError(
+            _MSG_CONNECTION_CHANGE_REFUSED.format(
+                fields=", ".join(f"{name}: {old!r} -> {new!r}" for name, old, new in overwritten)
+            )
+        )
     if (
         existing is not None
         and existing.spaces
@@ -476,10 +565,7 @@ def _plan_confluence_update(
         and existing.base_url.rstrip("/").casefold() != profile_cf.base_url.rstrip("/").casefold()
         and not replace_spaces
     ):
-        raise ProfileError(
-            "Profile changes Confluence base_url while existing spaces remain; "
-            "pass --replace-spaces to replace existing spaces."
-        )
+        raise ProfileError(_MSG_BASE_URL_WITH_SPACES)
 
     next_base_url = (
         profile_cf.base_url
@@ -562,6 +648,7 @@ def _plan_confluence_update(
         spaces_added=added,
         spaces_updated=updated,
         spaces_preserved=preserved,
+        connection_changes=connection_changes,
     )
 
 
@@ -598,6 +685,7 @@ def _handle_apply(
         profile.confluence,
         cf_path,
         replace_spaces=bool(namespace.replace_spaces),
+        allow_connection_change=bool(namespace.allow_connection_change),
     )
 
     if not namespace.dry_run:
@@ -634,8 +722,21 @@ def _handle_apply(
         restart_required=user_plan.restart_required,
         reindex_required=user_plan.reindex_required,
         next_steps=_next_steps(profile=profile, user_plan=user_plan, cf_plan=cf_plan),
+        connection_changes=(
+            cf_plan.connection_changes if namespace.include_connection_changes else None
+        ),
     )
     return EXIT_OK, report
+
+
+def _render_apply_json(report: ProfileApplyReport) -> str:
+    """Serialize the apply report; connection_changes appears only when it was requested."""
+    rendered: str
+    if report.connection_changes is None:
+        rendered = report.model_dump_json(indent=2, exclude={"connection_changes"})
+    else:
+        rendered = report.model_dump_json(indent=2)
+    return rendered
 
 
 def main(
@@ -694,7 +795,7 @@ def main(
         return EXIT_INVALID_INPUT if is_input else EXIT_ERROR
 
     if namespace.json:
-        sys.stdout.write(apply_report.model_dump_json(indent=2) + "\n")
+        sys.stdout.write(_render_apply_json(apply_report) + "\n")
     else:
         mode_label = "dry-run" if apply_report.dry_run else "applied"
         sys.stdout.write(

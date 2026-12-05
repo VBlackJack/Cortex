@@ -272,6 +272,21 @@ def test_profile_subcommands_are_exposed_as_machine_commands() -> None:
     assert parsed.namespace.json is True
 
 
+def test_profile_apply_connection_flags_are_exposed_to_clients() -> None:
+    parsed = cli_surface.parse_invocation(
+        [
+            "profile",
+            "apply",
+            "team.toml",
+            "--json",
+            "--allow-connection-change",
+            "--include-connection-changes",
+        ]
+    )
+    assert parsed.namespace.allow_connection_change is True
+    assert parsed.namespace.include_connection_changes is True
+
+
 @pytest.mark.parametrize(
     ("module", "entry_point", "arguments"),
     [

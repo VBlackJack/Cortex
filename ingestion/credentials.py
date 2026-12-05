@@ -34,6 +34,7 @@ from ingestion.models import HealthStatus
 _CRED_TYPE_GENERIC = 1
 _CRED_PERSIST_LOCAL_MACHINE = 2
 _ERROR_NOT_FOUND = 1168
+CORTEX_CREDENTIAL_USER_NAME = "Cortex"
 _LOG = logging.getLogger("cortex.ingestion.credentials")
 
 
@@ -116,6 +117,14 @@ class CredentialDeleter(Protocol):
         ...
 
 
+class CredentialOwnerReader(Protocol):
+    """Read who wrote a generic credential, never its secret."""
+
+    def read_user_name(self, target_name: str) -> str | None:
+        """Return the stored UserName, or None when the credential is absent."""
+        ...
+
+
 class _CredentialW(ctypes.Structure):
     _fields_ = [
         ("Flags", wintypes.DWORD),
@@ -188,6 +197,54 @@ class WindowsCredentialReader:
 
 
 @final
+class WindowsCredentialOwnerReader:
+    """Read only the UserName of a generic credential through CredReadW."""
+
+    def read_user_name(self, target_name: str) -> str | None:
+        """Return the stored UserName ('' when unset), or None when absent.
+
+        The secret blob is never copied out of the native allocation.
+
+        Raises:
+            CredentialReadError: when the vault is unavailable or the read fails.
+        """
+        advapi32 = _load_windows_library("Advapi32.dll")
+        if advapi32 is None:
+            raise CredentialReadError("Windows Credential Manager is unavailable.")
+        if not target_name.strip():
+            raise CredentialReadError("Credential target name must not be empty.")
+        credential_pointer = ctypes.POINTER(_CredentialW)()
+        cred_read = advapi32.CredReadW
+        cred_read.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.POINTER(_CredentialW)),
+        ]
+        cred_read.restype = wintypes.BOOL
+        cred_free = advapi32.CredFree
+        cred_free.argtypes = [ctypes.c_void_p]
+        cred_free.restype = None
+        if not cred_read(target_name, _CRED_TYPE_GENERIC, 0, ctypes.byref(credential_pointer)):
+            error_code = _windows_last_error()
+            if error_code == _ERROR_NOT_FOUND:
+                return None
+            _LOG.error(
+                "credential_owner_read_failed target=%s system_error=%d",
+                target_name,
+                error_code,
+            )
+            raise CredentialReadError(
+                f"Windows Credential Manager read failed with system error {error_code}."
+            )
+        try:
+            user_name = credential_pointer.contents.UserName
+            return user_name if user_name is not None else ""
+        finally:
+            cred_free(credential_pointer)
+
+
+@final
 class WindowsCredentialWriter:
     """Write generic credentials through the native CredWriteW API."""
 
@@ -209,7 +266,7 @@ class WindowsCredentialWriter:
         credential.CredentialBlobSize = len(raw)
         credential.CredentialBlob = ctypes.cast(blob, ctypes.POINTER(ctypes.c_ubyte))
         credential.Persist = _CRED_PERSIST_LOCAL_MACHINE
-        credential.UserName = "Cortex"
+        credential.UserName = CORTEX_CREDENTIAL_USER_NAME
         cred_write = advapi32.CredWriteW
         cred_write.argtypes = [ctypes.POINTER(_CredentialW), wintypes.DWORD]
         cred_write.restype = wintypes.BOOL
@@ -325,15 +382,18 @@ def check_credential(
 
 
 __all__ = [
+    "CORTEX_CREDENTIAL_USER_NAME",
     "CredentialCheck",
     "CredentialDeleteError",
     "CredentialDeleter",
+    "CredentialOwnerReader",
     "CredentialReadError",
     "CredentialReader",
     "CredentialWriteError",
     "CredentialWriter",
     "SecretValue",
     "WindowsCredentialDeleter",
+    "WindowsCredentialOwnerReader",
     "WindowsCredentialReader",
     "WindowsCredentialWriter",
     "check_credential",

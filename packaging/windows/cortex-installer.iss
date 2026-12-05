@@ -712,7 +712,7 @@ begin
   if ProfilePath = '' then
     Exit;
 
-  Parameters := 'profile apply "' + ProfilePath + '"';
+  Parameters := 'profile apply "' + ProfilePath + '" --allow-connection-change';
   if not Exec(
     ExpandConstant('{app}\cortex.exe'),
     Parameters,
