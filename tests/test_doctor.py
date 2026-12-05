@@ -800,6 +800,46 @@ def test_recent_errors_are_bounded_across_rotated_logs(tmp_path: Path) -> None:
     assert check["details"]["lines"][-1].endswith("errors=3")
 
 
+def test_recent_errors_order_the_rotating_file_between_backup_one_and_live(
+    tmp_path: Path,
+) -> None:
+    context = _baseline(tmp_path)
+    logs = tmp_path / "local" / "Cortex" / "logs"
+    logs.mkdir()
+    (logs / "cortex.log.2").write_text("a ERROR cortex.sync errors=1\n", encoding="utf-8")
+    (logs / "cortex.log.1").write_text("b ERROR cortex.sync errors=2\n", encoding="utf-8")
+    (logs / "cortex.log.rotating").write_text("c ERROR cortex.sync errors=3\n", encoding="utf-8")
+    (logs / "cortex.log").write_text("d ERROR cortex.sync errors=4\n", encoding="utf-8")
+
+    report = run_doctor(context)
+
+    lines = _checks(report)["logs.recent_errors"]["details"]["lines"]
+    assert [line[-1] for line in lines] == ["1", "2", "3", "4"]
+
+
+def test_recent_errors_survive_a_log_renamed_between_glob_and_stat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    context = _baseline(tmp_path)
+    logs = tmp_path / "local" / "Cortex" / "logs"
+    logs.mkdir()
+    (logs / "cortex.log").write_text("d ERROR cortex.sync errors=4\n", encoding="utf-8")
+    (logs / "cortex.log.1").write_text("b ERROR cortex.sync errors=2\n", encoding="utf-8")
+    real_stat = Path.stat
+
+    def vanishing_stat(self: Path, *args: Any, **kwargs: Any) -> os.stat_result:
+        if self.name == "cortex.log.1":
+            raise FileNotFoundError(self.name)
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", vanishing_stat)
+
+    report = run_doctor(context)
+
+    check = _checks(report)["logs.recent_errors"]
+    assert [line[-1] for line in check["details"]["lines"]] == ["4"]
+
+
 def test_recent_errors_ignore_lines_older_than_the_age_window(tmp_path: Path) -> None:
     context = _baseline(tmp_path)
     logs = tmp_path / "local" / "Cortex" / "logs"

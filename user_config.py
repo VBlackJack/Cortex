@@ -25,6 +25,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
+import filelock
+
+from confluence_writer.constants import (
+    CONFIG_MUTATION_LOCK_SUFFIX,
+    DEFAULT_CONFIG_MUTATION_LOCK_TIMEOUT_SECONDS,
+)
 from daemon_contract import (
     DEFAULT_IDLE_TIMEOUT_SECONDS,
     DEFAULT_SERVER_MODE,
@@ -557,7 +563,7 @@ def render_user_config(config: CortexUserConfig) -> str:
         f"max_markdown_file_size_bytes = {config.max_markdown_file_size_bytes}",
         f"max_pdf_size_bytes = {config.max_pdf_size_bytes}",
         f"write_lock_path = {_toml_literal(config.write_lock_path)}",
-        f"write_lock_timeout_seconds = {config.write_lock_timeout_seconds:g}",
+        f"write_lock_timeout_seconds = {_render_float(config.write_lock_timeout_seconds)}",
     ]
     if config.section_roots:
         # A TOML table closes the top-level keys, so it is always rendered last.
@@ -606,14 +612,38 @@ def _validate_rendered_config(
         )
 
 
+def _render_float(value: float) -> str:
+    """Render a float compactly (``30``) when that reads back exactly, else with repr."""
+    compact = format(value, "g")
+    return compact if float(compact) == value else repr(value)
+
+
 def write_user_config_atomic(path: Path, config: CortexUserConfig) -> bool:
-    """Create config atomically; return False without writing when it exists."""
+    """Create config atomically; return False without writing when it exists.
+
+    The existence check and the replace run under the config mutation lock, so a
+    concurrent creator (Companion `config set --expect-absent`) cannot be overwritten.
+    The lock path is built here from the shared suffix: importing the mutation module
+    would be an import cycle.
+    """
     path = Path(path)
     if path.exists():
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
+    lock = filelock.FileLock(
+        path.with_name(path.name + CONFIG_MUTATION_LOCK_SUFFIX),
+        timeout=DEFAULT_CONFIG_MUTATION_LOCK_TIMEOUT_SECONDS,
+    )
+    try:
+        lock.acquire()
+    except filelock.Timeout as exc:
+        raise _error(
+            "Another process is changing the configuration; nothing was written.", path
+        ) from exc
     temporary_path: Path | None = None
     try:
+        if path.exists():
+            return False
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",
@@ -633,5 +663,8 @@ def write_user_config_atomic(path: Path, config: CortexUserConfig) -> bool:
         os.replace(temporary_path, path)
         return True
     finally:
-        if temporary_path is not None and temporary_path.exists():
-            temporary_path.unlink()
+        try:
+            if temporary_path is not None and temporary_path.exists():
+                temporary_path.unlink()
+        finally:
+            lock.release()

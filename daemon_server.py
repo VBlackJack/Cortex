@@ -74,6 +74,7 @@ from daemon_contract import (
     JSONRPC_ERROR_INVALID_REQUEST,
     JSONRPC_ERROR_METHOD_NOT_FOUND,
     JSONRPC_ERROR_PARSE,
+    JSONRPC_ERROR_RESPONSE_TOO_LARGE,
     JSONRPC_ERROR_SERVER,
     JSONRPC_VERSION,
     MESSAGE_MAX_BYTES,
@@ -84,6 +85,7 @@ from daemon_contract import (
     REJECT_MALFORMED,
     REJECT_PROTOCOL,
     REJECT_TOKEN,
+    RESPONSE_TOO_LARGE_MESSAGE,
     SYNC_DRAIN_TIMEOUT_SECONDS,
     WAKE_GAP_THRESHOLD_SECONDS,
     DaemonFrameError,
@@ -110,6 +112,30 @@ ToolFunction = Callable[..., Any]
 _ALLOWED_DESKTOP_SEARCH_KEYS = frozenset(
     {"query", "section", "top_k", "source_kind", "retrieval_mode"}
 )
+
+
+def _oversized_reply(message: Any) -> bytes | None:
+    """Return a JSON-RPC error line replacing a message the relay would refuse.
+
+    The relay drops the connection on any line over `MESSAGE_MAX_BYTES` (newline
+    included), which it treats as a daemon loss. A message with an id is answered
+    with an error carrying that id; an oversized notification is dropped.
+    """
+    root = getattr(message, "root", None)
+    request_id = getattr(root, "id", None)
+    if request_id is None:
+        _LOG.warning("daemon_message_too_large_dropped limit=%s", MESSAGE_MAX_BYTES)
+        return None
+    _LOG.warning("daemon_response_too_large limit=%s", MESSAGE_MAX_BYTES)
+    error = {
+        "jsonrpc": JSONRPC_VERSION,
+        "id": request_id,
+        "error": {
+            "code": JSONRPC_ERROR_RESPONSE_TOO_LARGE,
+            "message": RESPONSE_TOO_LARGE_MESSAGE,
+        },
+    }
+    return json.dumps(error).encode("utf-8") + b"\n"
 
 
 def _desktop_request_key(request_id: Any) -> str | None:
@@ -182,7 +208,9 @@ class DaemonRuntime:
         self._token = token
         self.idle_timeout_seconds = idle_timeout_seconds
         self._config_path = config_path
-        self._config_fingerprint = config_fingerprint(config_path)
+        self._config_unreadable = False
+        self._config_fingerprint: str | None = None
+        self._config_fingerprint = self._read_config_fingerprint()
         self._config_checked = time.monotonic()
         self.environment = environment_fingerprint(environ)
         self.started_at = datetime.now(UTC)
@@ -225,10 +253,33 @@ class DaemonRuntime:
         self.stop_reason = self.stop_reason or reason
         self._stop.set()
 
+    def _read_config_fingerprint(self) -> str | None:
+        """Return the config fingerprint, or None while the file cannot be read.
+
+        An unreadable file (sharing violation, access denied, a directory in its
+        place) is not a config change: it must neither drain the daemon nor escape
+        into the monitor loop. The state change is logged once, not on every tick.
+        """
+        try:
+            fingerprint = config_fingerprint(self._config_path)
+        except OSError as exc:
+            if not self._config_unreadable:
+                self._config_unreadable = True
+                _LOG.warning("daemon_config_unreadable error=%s", exc)
+            return None
+        if self._config_unreadable:
+            self._config_unreadable = False
+            _LOG.info("daemon_config_readable_again")
+        return fingerprint
+
     def _check_config(self) -> None:
-        fingerprint = config_fingerprint(self._config_path)
+        fingerprint = self._read_config_fingerprint()
         self._config_checked = time.monotonic()
-        if fingerprint != self._config_fingerprint:
+        if fingerprint is None:
+            return
+        if self._config_fingerprint is None:
+            self._config_fingerprint = fingerprint  # first readable state is the baseline
+        elif fingerprint != self._config_fingerprint:
             self.request_drain("config_changed")
 
     # -- Server preparation ----------------------------------------------------
@@ -452,7 +503,13 @@ class DaemonRuntime:
             async with outbound_receive:
                 async for item in outbound_receive:
                     payload = item.message.model_dump_json(by_alias=True, exclude_none=True)
-                    connection.writer.write(payload.encode("utf-8") + b"\n")
+                    data = payload.encode("utf-8") + b"\n"
+                    if len(data) > MESSAGE_MAX_BYTES:
+                        replacement = _oversized_reply(item.message)
+                        if replacement is None:
+                            continue
+                        data = replacement
+                    connection.writer.write(data)
                     await connection.writer.drain()
 
         with anyio.CancelScope() as scope:

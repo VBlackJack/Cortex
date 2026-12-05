@@ -27,6 +27,9 @@ _LOG = logging.getLogger("cortex.data_home")
 LOG_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S%z"
 """Leading timestamp of every log line; readers such as doctor parse it back."""
 
+LOG_ROTATION_TEMP_SUFFIX = ".rotating"
+"""Suffix appended to the live log name while a rotation is in progress."""
+
 
 class CortexDataHomeError(RuntimeError):
     """Base error for an unsafe or incomplete Cortex data-home transition."""

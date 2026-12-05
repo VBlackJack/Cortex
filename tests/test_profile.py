@@ -688,3 +688,46 @@ def test_stored_credential_guard_leaves_the_default_json_unchanged(
 
     assert code == EXIT_OK
     assert set(json.loads(capsys.readouterr().out)) == _APPLY_KEYS
+
+
+_ENV_TARGET_NAME = "CORTEX_CONFLUENCE_CREDENTIAL_TARGET"
+_ENV_TARGET_VALUE = "Env:Override"
+
+
+def test_first_base_url_checks_the_environment_credential_target(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    environ = {**environ, _ENV_TARGET_NAME: _ENV_TARGET_VALUE}
+    _write_confluence(environ, _NO_URL_CONFIG)
+    profile_file = _write_profile(tmp_path, f'base_url = "{_NEW_URL}"\n')
+    reader = _StubOwnerReader({_ENV_TARGET_VALUE: CORTEX_CREDENTIAL_USER_NAME})
+
+    refused = profile_command.main(
+        ["apply", str(profile_file), "--dry-run"], environ=environ, credential_owner_reader=reader
+    )
+
+    assert refused == EXIT_INVALID_INPUT
+    assert _ENV_TARGET_VALUE in capsys.readouterr().err
+    assert _ENV_TARGET_VALUE in reader.reads
+    allowed = profile_command.main(
+        ["apply", str(profile_file), "--dry-run", "--allow-connection-change"],
+        environ=environ,
+        credential_owner_reader=reader,
+    )
+    assert allowed == EXIT_OK
+
+
+def test_blank_environment_credential_target_is_ignored(tmp_path: Path) -> None:
+    environ, _cfg, _kb = _seed_user_environment(tmp_path)
+    environ = {**environ, _ENV_TARGET_NAME: "   "}
+    _write_confluence(environ, _NO_URL_CONFIG)
+    profile_file = _write_profile(tmp_path, f'base_url = "{_NEW_URL}"\n')
+    reader = _StubOwnerReader({_OLD_TARGET: None})
+
+    code = profile_command.main(
+        ["apply", str(profile_file), "--dry-run"], environ=environ, credential_owner_reader=reader
+    )
+
+    assert code == EXIT_OK
+    assert reader.reads == [_OLD_TARGET]
