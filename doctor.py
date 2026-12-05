@@ -65,6 +65,8 @@ DEFAULT_HANDSHAKE_TIMEOUT_SECONDS = 20.0
 TYPICAL_HANDSHAKE_WARMUP_SECONDS = 5.0
 DEFAULT_ERROR_LINE_LIMIT = 10
 DEFAULT_ERROR_MAX_AGE_DAYS = 7
+MAX_ERROR_LINE_CHARS = 500
+ERROR_LINE_TRUNCATION_MARKER = "...[truncated]"
 MINIMUM_PYTHON_VERSION = (3, 11)
 SECTION_ROOTS_CHECK_ID = "config.section_roots"
 # The client probes and the MCP handshake, which run concurrently.
@@ -967,6 +969,14 @@ def _log_line_timestamp(line: str) -> datetime | None:
         return None
 
 
+def _clip_log_line(line: str) -> str:
+    """Cut a log line to MAX_ERROR_LINE_CHARS characters, marker included."""
+    if len(line) <= MAX_ERROR_LINE_CHARS:
+        return line
+    keep = MAX_ERROR_LINE_CHARS - len(ERROR_LINE_TRUNCATION_MARKER)
+    return line[:keep] + ERROR_LINE_TRUNCATION_MARKER
+
+
 def _log_error_check(
     log_dir: Path, limit: int, now: datetime, max_age_days: int
 ) -> DiagnosticCheck:
@@ -1020,7 +1030,7 @@ def _log_error_check(
             path=str(log_dir),
             lines=[],
         )
-    recent = errors[-limit:]
+    recent = [_clip_log_line(line) for line in errors[-limit:]]
     message = (
         f"Found {len(recent)} sync ERROR line(s) {window}"
         if recent
