@@ -21,6 +21,8 @@ import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# README.md is the PyPI long description, so its links must be absolute.
+README_LINK_BASE = "https://github.com/VBlackJack/Cortex/blob/main/"
 FR_FAQ = ROOT / "docs" / "fr" / "faq.md"
 EN_FAQ = ROOT / "docs" / "en" / "faq.md"
 FR_SPEC = ROOT / "docs" / "fr" / "spec.md"
@@ -106,7 +108,7 @@ def test_faq_is_linked_from_both_indexes_and_readmes() -> None:
         ROOT / "docs" / "fr" / "index.md": "[FAQ](faq.md)",
         ROOT / "docs" / "en" / "index.md": "[FAQ](faq.md)",
         ROOT / "README.fr.md": "[FAQ](docs/fr/faq.md)",
-        ROOT / "README.md": "[FAQ](docs/en/faq.md)",
+        ROOT / "README.md": f"[FAQ]({README_LINK_BASE}docs/en/faq.md)",
     }
 
     for path, link in expected_links.items():
@@ -134,7 +136,7 @@ def test_spec_is_linked_from_both_indexes_and_readmes() -> None:
         ROOT / "docs" / "fr" / "index.md": "[Spécification publique](spec.md)",
         ROOT / "docs" / "en" / "index.md": "[Public specification](spec.md)",
         ROOT / "README.fr.md": "[Spécification publique](docs/fr/spec.md)",
-        ROOT / "README.md": "[Public specification](docs/en/spec.md)",
+        ROOT / "README.md": f"[Public specification]({README_LINK_BASE}docs/en/spec.md)",
     }
 
     for path, link in expected_links.items():
@@ -169,8 +171,8 @@ def test_release_notes_are_linked_from_both_indexes_and_readmes() -> None:
             "[Journal technique](CHANGELOG.md)",
         ),
         ROOT / "README.md": (
-            "[Release notes](docs/en/release-notes.md)",
-            "[Technical changelog](CHANGELOG.md)",
+            f"[Release notes]({README_LINK_BASE}docs/en/release-notes.md)",
+            f"[Technical changelog]({README_LINK_BASE}CHANGELOG.md)",
         ),
     }
 

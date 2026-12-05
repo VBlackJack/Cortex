@@ -2,7 +2,7 @@
 
 <!-- mcp-name: io.github.VBlackJack/cortex -->
 
-**English** | [Français](README.fr.md)
+**English** | [Français](https://github.com/VBlackJack/Cortex/blob/main/README.fr.md)
 
 Cortex is an MCP (Model Context Protocol) server that exposes semantic search
 over a local knowledge base. It lets Claude, Codex and Gemini find the right
@@ -13,51 +13,15 @@ client may still pass requested chunks to its model under its own policy.
 The optional Confluence writer only downloads explicitly allowlisted spaces;
 the generated Markdown, vector index, and lexical index remain local.
 
-Starting with 2026.0906.01, Companion offers a guided home screen, operation history and Confluence setup from one page or space link. Connection and measured scope confirmation stay in the flow; successful collection is followed by indexing. Use the combined installer to keep Cortex and Companion compatible.
-
-Since 2026.0909.02, Confluence updates preserve the served generation when subtree enumeration fails and apply changed target/classification settings on retry; the first successful collection after upgrading regenerates older publication revisions, and the following sync removes obsolete index entries. Since 2026.1204.00, search uses bilingual hybrid retrieval (vector + FTS5 lexical RRF) by default across CLI, MCP, and the shared daemon; callers can explicitly select `vector` or `rerank`.
-
-## Guided document updates (2026.0909.00)
-
-Companion brings local documents and Confluence together in **My sources**, with one **Update my documents** action. Search previews are resizable, large page trees render visible rows, and cancelling review preparation keeps the draft. Readiness now follows the saved document folder and configuration, including after restart. Run one document update after upgrading to establish this evidence for older indexes. See the [release notes](docs/en/release-notes.md).
-
-## Measured scope without enumerating the space (2026.0907.00)
-
-Adding a Confluence source measures its page, subtree and whole-space scopes
-with one indexed count each instead of reading the space page by page. On a
-5916-page space that measurement took 3 min 19 s, past the timeout of every
-graphical caller, so Companion showed nothing at all. It now answers in about a
-second, and the emitted contract is unchanged.
-
-Two whole-space numbers shift by one as a result: the resolved page is no longer
-folded into the space total, and a space with no visible page reports zero rather
-than one. A deployment whose search endpoint returns no total cannot measure a
-scope and reports that as a permanent failure instead of a retryable one. See
-[the contracts](docs/en/confluence-writer.md).
-
-Paired Companion 2026.0907.00 restores the contrast of the scope window, whose
-options were drawn in the system text colour, and stops reporting a timeout as a
-connection failure or advising a delay increase that silently reverts.
-
-## Source management in Companion (2026.0906.02)
-
-The workflow includes search, remote page trees, impact review, evidence-based
-readiness, save-and-update, last-removal undo and recovery actions. See
-[the contracts](docs/en/confluence-writer.md).
-
-
-Paired version 2026.0906.02 provides visible **My sources** cards, a prefilled
-selection editor, confirmed page/space removal and browser links to originals.
-Removal only changes Cortex tracking; search reflects it after successful
-collection and indexing.
-
-Removing the final source explicitly writes `spaces = []` in a schema v2 or v3
-configuration. This intentional empty allowlist permits an empty publication
-with tombstones for prior documents. An absent `spaces` key remains incomplete
-configuration and collection is refused. Connection and credential validation
-and publication safeguards still apply. Both updated components are required;
-this capability is absent from the installed 2026.0906.01 release.
-
+Companion offers a guided home screen, operation history, **My sources** (local
+documents and Confluence pages or spaces, added from one link) and a single
+`Update my documents` action; Confluence collection is followed by indexing.
+Search uses bilingual hybrid retrieval (vector + FTS5 lexical RRF) by default
+across CLI, MCP, and the shared daemon; callers can explicitly select `vector`
+or `rerank`. Use the combined installer to keep Cortex and Companion compatible.
+See the [Confluence contracts](https://github.com/VBlackJack/Cortex/blob/main/docs/en/confluence-writer.md)
+and the [release notes](https://github.com/VBlackJack/Cortex/blob/main/docs/en/release-notes.md)
+for per-release changes.
 
 ## Installation
 
@@ -85,14 +49,14 @@ runtime is required.
 
 Companion then lets you synchronize, schedule, diagnose, and configure Cortex
 without a terminal. Details, silent mode and reinstall:
-[Windows install](docs/en/windows-install.md).
+[Windows install](https://github.com/VBlackJack/Cortex/blob/main/docs/en/windows-install.md).
 
 ### Standalone archives (Windows x64, macOS Apple Silicon, Linux x64)
 
 Every release also ships one ZIP archive per platform. It unpacks to a `cortex/`
 folder holding the `cortex` or `cortex.exe` executable (MCP server + CLI, no
 Python), its runtime, and the licenses for every embedded dependency; keep the
-folder whole. See [Standalone distribution](docs/en/distribution.md).
+folder whole. See [Standalone distribution](https://github.com/VBlackJack/Cortex/blob/main/docs/en/distribution.md).
 
 ### From PyPI (Python, advanced)
 
@@ -114,7 +78,7 @@ cortex setup
 `sync.bat` and editable installs (`py -m pip install -e .`) are the
 development path for a source checkout, not a supported end-user installation.
 To use Cortex on a workstation, install `Cortex-Setup.exe` or a standalone
-archive instead. Details: [Setup](docs/en/setup.md).
+archive instead. Details: [Setup](https://github.com/VBlackJack/Cortex/blob/main/docs/en/setup.md).
 
 ## How it works
 
@@ -153,7 +117,7 @@ These modes govern the user-selected document folder. Generated ingestion
 documents are indexed separately from the current published generation with
 `source_kind=doc` and section `sources`.
 
-Details: [Configuration](docs/en/configuration.md).
+Details: [Configuration](https://github.com/VBlackJack/Cortex/blob/main/docs/en/configuration.md).
 
 ## The `cortex` command
 
@@ -168,7 +132,7 @@ The installed package exposes a single command:
 | `cortex ingestion` | Shows source health and whether catch-up is due. |
 | `cortex confluence` | Stores the PAT interactively or runs the allowlisted writer. |
 | `cortex config` | Reads or changes configuration through an atomic JSON contract, notably for Companion. |
-| `cortex daemon` | Runs, inspects or stops the shared per-user server used when `[server] mode = "shared"` (opt-in). |
+| `cortex daemon` | Runs, inspects or stops the shared per-user server used when `[server] mode = "shared"` (configuration default `per-client`; the Windows installer selects `shared`). |
 | `cortex bundle` | Describes or verifies an encrypted portable archive. |
 | `cortex doctor` | Installation diagnostics (read-only). |
 | `cortex profile` | Validates, exports, or applies non-secret team configuration profiles. |
@@ -196,31 +160,31 @@ cortex setup --yes --kb-path "D:\Documents\Knowledge"
 
 ## Documentation
 
-- [Table of contents](docs/en/index.md)
-- [Windows install](docs/en/windows-install.md): unified Cortex + Companion +
+- [Table of contents](https://github.com/VBlackJack/Cortex/blob/main/docs/en/index.md)
+- [Windows install](https://github.com/VBlackJack/Cortex/blob/main/docs/en/windows-install.md): unified Cortex + Companion +
   Confluence converter + models installer, corpus choice, silent mode,
   reinstall.
-- [Standalone distribution](docs/en/distribution.md): per-platform archives and reproducible builds.
-- [Install from source](docs/en/setup.md): prerequisites, MCP clients.
-- [User guide](docs/en/user-guide.md): sync, search, tools, doctor, logs.
-- [FAQ](docs/en/faq.md): installation, local data, sync, and diagnostics.
-- [Release notes](docs/en/release-notes.md): user-visible changes by version and
+- [Standalone distribution](https://github.com/VBlackJack/Cortex/blob/main/docs/en/distribution.md): per-platform archives and reproducible builds.
+- [Install from source](https://github.com/VBlackJack/Cortex/blob/main/docs/en/setup.md): prerequisites, MCP clients.
+- [User guide](https://github.com/VBlackJack/Cortex/blob/main/docs/en/user-guide.md): sync, search, tools, doctor, logs.
+- [FAQ](https://github.com/VBlackJack/Cortex/blob/main/docs/en/faq.md): installation, local data, sync, and diagnostics.
+- [Release notes](https://github.com/VBlackJack/Cortex/blob/main/docs/en/release-notes.md): user-visible changes by version and
   the published-history notice.
-- [Technical changelog](CHANGELOG.md): complete changes by version.
-- [Configuration](docs/en/configuration.md): `config.toml`, indexing modes,
+- [Technical changelog](https://github.com/VBlackJack/Cortex/blob/main/CHANGELOG.md): complete changes by version.
+- [Configuration](https://github.com/VBlackJack/Cortex/blob/main/docs/en/configuration.md): `config.toml`, indexing modes,
   sections, data home, migration.
-- [Ingestion scheduling](docs/en/ingestion-scheduling.md): source health,
+- [Ingestion scheduling](https://github.com/VBlackJack/Cortex/blob/main/docs/en/ingestion-scheduling.md): source health,
   catch-up, retries, and Task Scheduler.
-- [Metadata v2 migration](docs/en/metadata-v2-migration.md): structured search
+- [Metadata v2 migration](https://github.com/VBlackJack/Cortex/blob/main/docs/en/metadata-v2-migration.md): structured search
   metadata, backup, migration, and restore.
-- [Confluence writer](docs/en/confluence-writer.md): allowlisted REST ingestion,
+- [Confluence writer](https://github.com/VBlackJack/Cortex/blob/main/docs/en/confluence-writer.md): allowlisted REST ingestion,
   Windows Credential Manager, conversion, and atomic generations.
-- [Reproducible install](docs/en/reproducible-install.md): `requirements.lock`,
+- [Reproducible install](https://github.com/VBlackJack/Cortex/blob/main/docs/en/reproducible-install.md): `requirements.lock`,
   `--require-hashes`, regenerating the lock.
-- [Public specification](docs/en/spec.md): MCP surface, index contracts, data,
+- [Public specification](https://github.com/VBlackJack/Cortex/blob/main/docs/en/spec.md): MCP surface, index contracts, data,
   distribution, and limits.
-- [Architecture](docs/en/architecture.md): end-to-end and technical choices.
-- [Security](docs/en/security.md): local runtime, telemetry off,
+- [Architecture](https://github.com/VBlackJack/Cortex/blob/main/docs/en/architecture.md): end-to-end and technical choices.
+- [Security](https://github.com/VBlackJack/Cortex/blob/main/docs/en/security.md): local runtime, telemetry off,
   single-writer.
 
 ## Prerequisites
@@ -234,8 +198,8 @@ cortex setup --yes --kb-path "D:\Documents\Knowledge"
 
 ## License
 
-Apache 2.0. See [LICENSE](LICENSE).
+Apache 2.0. See [LICENSE](https://github.com/VBlackJack/Cortex/blob/main/LICENSE).
 
 ## Retrieval validation
 
-See [the validation guide](docs/en/retrieval-validation.md) for the desktop JSON search contract, the isolated FR/EN relevance corpus, performance measurements and exact paired-commit checks.
+See [the validation guide](https://github.com/VBlackJack/Cortex/blob/main/docs/en/retrieval-validation.md) for the desktop JSON search contract, the isolated FR/EN relevance corpus, performance measurements and exact paired-commit checks.

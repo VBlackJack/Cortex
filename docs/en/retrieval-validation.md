@@ -9,6 +9,8 @@ and read-only calibration harness are shipped in current Cortex releases. An
 older installed version may not provide the desktop JSON contract or default to
 hybrid retrieval.
 
+## Search from Companion or the console
+
 The desktop search contract is available through:
 
 ```text

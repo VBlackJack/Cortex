@@ -8,10 +8,13 @@
 
 ### Sync complète (toutes les sections)
 
-```bat
-:: Depuis le dossier d'install
-sync.bat
+```powershell
+cortex sync
 ```
+
+L'action `Synchroniser les documents locaux` de Companion fait la même chose
+sans terminal. `sync.bat` est l'équivalent pour un clone des sources
+(développement).
 
 Le sync est incrémental : seuls les fichiers nouveaux ou modifiés (détectés par
 SHA-256 et version du contrat de chunking) sont retraités. Les fichiers
@@ -28,7 +31,7 @@ uniquement le mode avancé.
 ### Sync d'une seule section
 
 ```powershell
-python indexer.py operations
+cortex sync operations
 ```
 
 ### Depuis un client MCP
@@ -59,10 +62,12 @@ changent pas ; voir
 ### Repartir de zéro (modèle changé, index corrompu)
 
 1. Quitter tous les clients MCP connectés à Cortex.
-2. Supprimer le dossier `%LOCALAPPDATA%\Cortex\chroma_db\` (ou le `chroma_path`
+2. Si le serveur partagé est activé, l'arrêter pour qu'il libère l'index :
+   `cortex daemon stop --wait`.
+3. Supprimer le dossier `%LOCALAPPDATA%\Cortex\chroma_db\` (ou le `chroma_path`
    configuré).
-3. Relancer les clients MCP.
-4. Lancer `sync.bat`.
+4. Lancer `cortex sync`.
+5. Relancer les clients MCP.
 
 ## Recherche
 
@@ -110,7 +115,7 @@ l'identifiant de génération courant et le statut disk-to-index. Le résumé d�
 `ingestion_index` est omis lorsqu'aucune génération documentaire n'est
 disponible.
 
-## Serveur partagé (sur option)
+## Serveur partagé
 
 Chaque client MCP lance normalement son propre serveur Cortex, qui charge pour
 lui seul le modèle et l'index. Avec beaucoup d'éditeurs et d'agents ouverts, ces
@@ -119,7 +124,11 @@ par utilisateur ; chaque `cortex serve` lancé par un client devient un relais
 léger vers lui. Rien ne change dans les clients : pas de réenregistrement, les
 mêmes quatre outils, les mêmes résultats.
 
-Activez-le dans le fichier de configuration, `%APPDATA%\Cortex\config.toml` :
+Le défaut de la configuration est `per-client`, mais l'installeur Windows
+choisit le mode partagé sauf indication contraire (voir
+[Installation Windows](installation-windows.md)). Pour choisir le mode
+vous-même, utilisez le fichier de configuration,
+`%APPDATA%\Cortex\config.toml` :
 
 ```toml
 [server]

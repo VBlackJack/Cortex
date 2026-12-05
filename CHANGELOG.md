@@ -12,10 +12,33 @@ available in [French](docs/fr/notes-de-version.md) and
 - Make `cortex purge` delete a non-default Confluence credential target only when its stored `UserName` is `Cortex`; other entries are kept and reported as `skipped_foreign_owner` or `skipped_owner_unverified`.
 
 ### Fixed
+- Harden the shared relay and daemon: a planned drain followed by a successful reconnect no longer counts as a relay failure (a loss with a request in flight still does), the in-process backend unblocks pending sends when its session dies, an oversized daemon response becomes a JSON-RPC error with the same id, and the daemon config monitor survives transient `OSError`s on `config.toml`.
+- Check `CORTEX_CONFLUENCE_CREDENTIAL_TARGET` too when `cortex profile apply` decides whether consent is required, since it overrides the stored target at run time.
+- Rotate logs through `cortex.log.rotating`, read by `cortex doctor` in order, and stop `doctor` from crashing when a log file vanishes during the scan.
+- Stop `cortex purge` from reading `CORTEX_CHROMA_PATH`, keep full precision for `write_lock_timeout_seconds`, and make `write_user_config_atomic` take the mutation lock.
+- Derive index health and the sync recommendation from every error code seen, not the sample capped at 50.
+- Normalize lexical queries and text to NFC, run the lexical rebuild in one explicit transaction, and read the freshness generation pointer once.
+- Read naive frontmatter timestamps as UTC and stop a UTF-8 BOM from hiding frontmatter (both apply to notes chunked after this change; an edit re-indexes the note), and make a date-only `occurred_at_to` bound include the whole day.
+- Accept an attested fastembed migration (stored to runtime only) when reading bundles.
+- Make the frozen launcher's single failed relay attempt final, so `cli.main` no longer repeats it.
+- Clean the Companion and Converters folders on upgrade so files a newer build no longer ships do not survive.
 - Force UTF-8 on stdout and stderr when Cortex output is piped, in both the frozen executable and source installs, so non-ASCII text no longer breaks on legacy Windows code pages.
 - Classify vault and ingestion chunks by origin so vault PDFs are reported fresh and can be opened, and notes that declare `source_kind` as `doc` or `message` stay managed by vault sync. No reindex is required.
 - Make log rotation safe under concurrent processes on Windows through a `cortex.lock` file next to `cortex.log`.
 - Cap each `logs.recent_errors` line in the `cortex doctor --json` report at 500 characters.
+
+### Changed
+- Document the `/SERVERMODE=shared|per-client` installer switch (silent default `shared`), correct the "opt-in" wording for shared mode (configuration default `per-client`, installer default `shared`), and align the uninstall and rebuild procedures (stop the shared service first) in the EN/FR documentation.
+- Replace the stale per-release README sections with a short pointer to the release notes, make `README.md` links absolute so they resolve on PyPI, and add the missing heading to the English retrieval validation page.
+- Regenerate `tests/fixtures/companion_ui_labels.json` (404 labels) from the refreshed Companion UI strings.
+
+### Removed
+- Remove `scripts/release.bat`: releases go through a `release/<version>` pull request (version bump with `scripts/bump_version.py`), then a tag after merge.
+
+### CI
+- Bound every test subprocess with a timeout, open or update an issue when the scheduled dependency audit fails, and stop `actions/checkout` from persisting credentials.
+- Add concurrency and timeouts to the interop and model-manifest workflows.
+- Extend the typography guard to scripts, TOML files and `server.json`, and put the full Apache header on the remaining short-header files.
 
 ## [2026.1204.00] - 2026-12-04
 

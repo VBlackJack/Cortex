@@ -32,6 +32,12 @@ utilisé comme date de l'information. Les fichiers PDF natifs conservent de mêm
 une date d'information null, sauf si un producteur propre à la source en fournit
 une.
 
+Cas limites du frontmatter : un horodatage écrit sans décalage UTC est lu comme
+UTC, et une marque d'ordre des octets UTF-8 en tête de note ne masque plus son
+frontmatter. Les deux s'appliquent aux notes indexées après ce changement ;
+modifier une note la réindexe. Une borne `occurred_at_to` sans heure (par
+exemple `2026-03-31`) inclut la journée entière.
+
 ## Migration en une passe
 
 Arrêter les processus serveur Cortex longue durée avant la fenêtre de

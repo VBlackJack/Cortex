@@ -8,10 +8,12 @@
 
 ### Full sync (all sections)
 
-```bat
-:: From the install folder
-sync.bat
+```powershell
+cortex sync
 ```
+
+Companion's `Synchronize local documents` action does the same without a
+terminal. `sync.bat` is the equivalent for a source checkout (development).
 
 The sync is incremental: only new or modified files (detected via SHA-256 and
 the chunking contract version) are reprocessed. Deleted, emptied or newly
@@ -27,7 +29,7 @@ folder recursively. The section filtering below only applies to advanced mode.
 ### Sync a single section
 
 ```powershell
-python indexer.py operations
+cortex sync operations
 ```
 
 ### From an MCP client
@@ -56,10 +58,12 @@ their logical paths and chunk ids do not change; see
 ### Start from scratch (model changed, index corrupted)
 
 1. Quit all MCP clients connected to Cortex.
-2. Delete the `%LOCALAPPDATA%\Cortex\chroma_db\` folder (or the configured
+2. If the shared server is enabled, stop it so it releases the index:
+   `cortex daemon stop --wait`.
+3. Delete the `%LOCALAPPDATA%\Cortex\chroma_db\` folder (or the configured
    `chroma_path`).
-3. Restart the MCP clients.
-4. Run `sync.bat`.
+4. Run `cortex sync`.
+5. Restart the MCP clients.
 
 ## Search
 
@@ -104,7 +108,7 @@ When ingestion exists, `cortex_freshness` reports remote-to-disk source health,
 the current generation ID, and disk-to-index status. The dedicated
 `ingestion_index` summary is omitted when no document generation is available.
 
-## Shared server (opt-in)
+## Shared server
 
 Each MCP client normally starts its own Cortex server, which loads the model and
 the index for itself. With many editors and agents open, those copies add up.
@@ -112,7 +116,10 @@ The shared mode runs one daemon per user instead; every `cortex serve` started
 by a client becomes a light relay to it. Nothing changes in the clients: no
 re-registration, the same four tools, the same results.
 
-Opt in with the configuration file, `%APPDATA%\Cortex\config.toml`:
+The configuration default is `per-client`, but the Windows installer selects
+shared mode unless you choose otherwise (see
+[Windows install](windows-install.md)). To choose the mode yourself, use the
+configuration file, `%APPDATA%\Cortex\config.toml`:
 
 ```toml
 [server]

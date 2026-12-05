@@ -136,7 +136,7 @@ From Claude, the `cortex_list_sections` MCP tool lists all available sections.
 
 1. Export the section under the configured `kb_path` folder.
 2. Add its name to `included_sections` in `config.toml`.
-3. Run `sync.bat` (or `cortex_sync` from Claude).
+3. Run `cortex sync` (or `cortex_sync` from Claude).
 
 Without this opt-in, the folder stays visible as "out of policy" but is never
 sent to the embedding model.

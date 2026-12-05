@@ -44,7 +44,10 @@ _COMMANDS: tuple[tuple[str, str], ...] = (
     ("confluence", "Store the Confluence PAT or run the allowlisted writer."),
     ("bundle", "Describe or verify an encrypted portable archive."),
     ("config", "Read or change the configuration through the atomic JSON contract."),
-    ("daemon", "Run, inspect or stop the shared per-user server (opt-in shared mode)."),
+    (
+        "daemon",
+        "Run, inspect or stop the shared per-user server (installer: shared, config: per-client).",
+    ),
     ("doctor", "Diagnose the installation without writing anything."),
     ("profile", "Validate, export, or apply non-secret team configuration profiles."),
     ("purge", "Delete local Cortex indexes, snapshots, logs, config, and credentials."),

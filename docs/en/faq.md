@@ -68,10 +68,11 @@ Yes. Cortex does not install a file watcher. Run one of these paths:
 cortex sync
 ```
 
-You can also run `sync.bat` or request the `cortex_sync` MCP tool from a client.
-Sync is incremental: it reprocesses new or changed files and removes files that
-were deleted, emptied, or newly excluded. To rebuild from scratch after a model
-change or corruption, close clients, delete
+You can also use Companion's synchronization or request the `cortex_sync` MCP
+tool from a client. Sync is incremental: it reprocesses new or changed files and
+removes files that were deleted, emptied, or newly excluded. To rebuild from
+scratch after a model change or corruption, close clients, run
+`cortex daemon stop --wait` if the shared server is enabled, delete
 `%LOCALAPPDATA%\Cortex\chroma_db`, then run a sync.
 
 <!-- faq:client-not-seeing-cortex -->
