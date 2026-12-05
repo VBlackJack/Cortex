@@ -28,6 +28,7 @@ from confluence_writer.constants import (
     EXIT_OK,
 )
 from daemon_contract import SERVER_MODE_PER_CLIENT, SERVER_MODE_SHARED
+from stdio_encoding import force_utf8_stdio
 from sync_contract import SyncError, build_sync_failure_report
 
 if TYPE_CHECKING:
@@ -148,6 +149,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Dispatch a Cortex subcommand without duplicating domain logic."""
+    force_utf8_stdio()
     namespace, arguments = build_parser().parse_known_args(argv)
     try:
         return _dispatch(namespace, arguments)

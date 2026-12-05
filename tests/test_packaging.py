@@ -191,6 +191,40 @@ def test_launcher_version_fast_path_skips_runtime_bootstrap(
     assert capsys.readouterr().out == f"{__version__}\n"
     assert calls == []
 
+def test_launcher_forces_utf8_stdio_before_any_other_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    stdio_module = ModuleType("stdio_encoding")
+    stdio_module.force_utf8_stdio = lambda: calls.append("utf8")  # type: ignore[attr-defined]
+    truststore_module = ModuleType("truststore")
+    truststore_module.inject_into_ssl = lambda: calls.append("inject")  # type: ignore[attr-defined]
+    offline_models_module = ModuleType("offline_models")
+    offline_models_module.activate_if_embedded = lambda: calls.append("offline")  # type: ignore[attr-defined]
+    offline_models_module.OfflineModelsError = OfflineModelsError  # type: ignore[attr-defined]
+    cli_module = ModuleType("cli")
+    cli_module.main = lambda: 0  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "stdio_encoding", stdio_module)
+    monkeypatch.setitem(sys.modules, "truststore", truststore_module)
+    monkeypatch.setitem(sys.modules, "offline_models", offline_models_module)
+    monkeypatch.setitem(sys.modules, "cli", cli_module)
+
+    runpy.run_path(str(LAUNCHER), run_name="test_cortex_launcher")
+
+    assert calls == ["utf8", "inject", "offline"]
+
+
+def test_launcher_forces_utf8_stdio_before_every_fast_path() -> None:
+    launcher = LAUNCHER.read_text(encoding="utf-8")
+    call = launcher.index("\nforce_utf8_stdio()\n")
+    for marker in (
+        "\n_write_version_and_exit_if_requested(sys.argv",
+        "\n_relay_shared_serve_and_exit_if_configured(sys.argv",
+        '\n_run_early_subcommand_if_requested(sys.argv[1:], "purge"',
+        "\n_run_daemon_control_if_requested(sys.argv",
+    ):
+        assert call < launcher.index(marker), marker
+
 
 def test_launcher_reports_truststore_injection_failure_without_crashing(
     monkeypatch: pytest.MonkeyPatch,

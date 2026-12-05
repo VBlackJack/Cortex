@@ -227,6 +227,12 @@ jobs:
           python packaging/build_executable.py --clean
           --python-license "${CORTEX_CPYTHON_LICENSE}"
 
+      - name: Check the frozen executable writes UTF-8 on pipes
+        shell: bash
+        env:
+          CORTEX_BINARY: ${{ matrix.binary }}
+        run: python scripts/smoke_frozen_utf8.py "${CORTEX_BINARY}"
+
       - name: Set up .NET 10
         if: runner.os == 'Windows'
         uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1  # v5
