@@ -112,9 +112,7 @@ def test_standalone_distribution_contract_is_declared() -> None:
     ) in release
     assert "78b12c3a81360b357002334f0e70ea0e92eebf7a9b358805c03c48484945f3bb" in release
     assert release.count('--python-license "${CORTEX_CPYTHON_LICENSE}"') == 2
-    assert "packaging\\build_executable.py" in WINDOWS_BUILD_SCRIPT.read_text(
-        encoding="utf-8"
-    )
+    assert "packaging\\build_executable.py" in WINDOWS_BUILD_SCRIPT.read_text(encoding="utf-8")
     assert "packaging/build_executable.py" in POSIX_BUILD_SCRIPT.read_text(encoding="utf-8")
     for artifact in (
         "cortex-windows-x64.zip",
@@ -191,19 +189,20 @@ def test_launcher_version_fast_path_skips_runtime_bootstrap(
     assert capsys.readouterr().out == f"{__version__}\n"
     assert calls == []
 
+
 def test_launcher_forces_utf8_stdio_before_any_other_step(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
     stdio_module = ModuleType("stdio_encoding")
-    stdio_module.force_utf8_stdio = lambda: calls.append("utf8")  # type: ignore[attr-defined]
+    setattr(stdio_module, "force_utf8_stdio", lambda: calls.append("utf8"))
     truststore_module = ModuleType("truststore")
-    truststore_module.inject_into_ssl = lambda: calls.append("inject")  # type: ignore[attr-defined]
+    setattr(truststore_module, "inject_into_ssl", lambda: calls.append("inject"))
     offline_models_module = ModuleType("offline_models")
-    offline_models_module.activate_if_embedded = lambda: calls.append("offline")  # type: ignore[attr-defined]
-    offline_models_module.OfflineModelsError = OfflineModelsError  # type: ignore[attr-defined]
+    setattr(offline_models_module, "activate_if_embedded", lambda: calls.append("offline"))
+    setattr(offline_models_module, "OfflineModelsError", OfflineModelsError)
     cli_module = ModuleType("cli")
-    cli_module.main = lambda: 0  # type: ignore[attr-defined]
+    setattr(cli_module, "main", lambda: 0)
     monkeypatch.setitem(sys.modules, "stdio_encoding", stdio_module)
     monkeypatch.setitem(sys.modules, "truststore", truststore_module)
     monkeypatch.setitem(sys.modules, "offline_models", offline_models_module)
