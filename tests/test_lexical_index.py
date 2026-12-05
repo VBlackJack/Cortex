@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -358,3 +359,54 @@ def test_chunk_paths_stays_synchronized_across_replace_delete_and_rollback(
     assert chunk_count == 1
     assert len(path_rows) == 1
     assert path_rows[0][1:] == ("sources/a.md", "doc")
+
+
+def test_batch_savepoint_rollback_keeps_old_rows_after_failed_insert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = LexicalIndex(tmp_path / "lexical.db")
+    index.rebuild(Collection([_chunk("old", "old text")]))
+    original_delete = index._delete_path_rows
+    deleted: list[str] = []
+
+    def delete_then_fail(*args: Any, **kwargs: Any) -> None:
+        original_delete(*args, **kwargs)
+        deleted.append("done")
+        raise RuntimeError("failure after delete")
+
+    monkeypatch.setattr(index, "_delete_path_rows", delete_then_fail)
+    with index.batch_write():
+        with pytest.raises(RuntimeError, match="failure after delete"):
+            index.replace_file([_chunk("new", "new text")])
+    assert deleted == ["done"]
+    assert index.ids() == {"old"}
+
+
+def test_nfd_query_matches_composed_text(tmp_path: Path) -> None:
+    nfd_query = unicodedata.normalize("NFD", "élève")
+    assert extract_search_tokens(nfd_query) == ["élève"]
+    index = LexicalIndex(tmp_path / "lexical.db")
+    index.rebuild(Collection([_chunk("one", "un élève studieux")]))
+    assert [hit["id"] for hit in index.search(nfd_query)] == ["one"]
+
+
+def test_nfd_stored_text_counts_toward_coverage(tmp_path: Path) -> None:
+    nfd_text = unicodedata.normalize("NFD", "sécurité réseau")
+    index = LexicalIndex(tmp_path / "lexical.db")
+    index.rebuild(Collection([_chunk("one", nfd_text)]))
+    hits = index.search("securite reseau")
+    assert [hit["id"] for hit in hits] == ["one"]
+
+
+def test_failed_rebuild_keeps_previous_tables(tmp_path: Path) -> None:
+    index = LexicalIndex(tmp_path / "lexical.db")
+    index.rebuild(Collection([_chunk("old", "old text")]))
+
+    class BrokenCollection:
+        def get(self, **_kwargs: Any) -> dict[str, Any]:
+            return {"ids": ["bad"], "documents": [None], "metadatas": [{}]}
+
+    with pytest.raises(ValueError, match="invalid lexical source row"):
+        index.rebuild(BrokenCollection())
+    assert index.ids() == {"old"}
+    assert index.is_compatible()

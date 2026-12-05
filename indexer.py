@@ -102,6 +102,7 @@ from section_roots import section_root  # noqa: E402
 from sync_contract import (  # noqa: E402
     SYNC_RECOMMENDATION_ADVICE,
     SyncError,
+    SyncErrorLog,
     SyncIndexes,
     SyncIngestion,
     SyncReport,
@@ -335,7 +336,7 @@ def _sync_locked_report(
     """Run synchronization with the Chroma lock already held."""
     kb_root = Path(require_kb_path(KB_PATH))
     stats = empty_sync_stats()
-    errors: list[SyncError] = []
+    errors: SyncErrorLog = SyncErrorLog()
     lexical_prepared = True
     indexed_generation_id: str | None = None
     should_sync_documents = _should_sync_ingestion_documents(section)
@@ -514,6 +515,8 @@ def _build_sync_report(
 ) -> SyncReport:
     """Build one report from counters and ordered error samples."""
     error_codes = {error.code for error in errors}
+    if isinstance(errors, SyncErrorLog):
+        error_codes |= errors.seen_codes
     # Source codes such as extraction_failed and configuration codes such as
     # section_unavailable leave Chroma intact; the report contract classifies
     # them separately.
@@ -548,6 +551,7 @@ def _build_sync_report(
         ),
         indexes=SyncIndexes(chroma=chroma_status, lexical=lexical_status),
         errors=errors,
+        error_codes=error_codes,
     )
 
 
@@ -584,13 +588,28 @@ def _filter_values(values: Sequence[str] | None, *, field: str) -> tuple[str, ..
     return normalized
 
 
+_UPPER_BOUND_FIELD_SUFFIX = "_to"
+_DATE_ONLY_LENGTH = 10
+_MS_PER_DAY = 24 * 60 * 60 * 1_000
+# Last millisecond of a UTC day (23:59:59.999), added to a date-only upper bound.
+END_OF_DAY_OFFSET_MS = _MS_PER_DAY - 1
+
+
 def _filter_timestamp(value: str | None, *, field: str) -> int | None:
     if value is None:
         return None
     normalized = normalize_rfc3339(value)
     if normalized is None:
         raise CortexSearchError(f"Invalid RFC 3339 timestamp for {field}: {value}")
-    return timestamp_epoch_ms(normalized)
+    epoch_ms = timestamp_epoch_ms(normalized)
+    if (
+        epoch_ms is not None
+        and field.endswith(_UPPER_BOUND_FIELD_SUFFIX)
+        and len(value.strip()) == _DATE_ONLY_LENGTH
+    ):
+        # A date-only upper bound covers the whole day, not just its first instant.
+        return epoch_ms + END_OF_DAY_OFFSET_MS
+    return epoch_ms
 
 
 def build_chroma_where(

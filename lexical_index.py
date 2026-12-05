@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from chroma_client import iter_collection_pages
 from config import (
@@ -38,6 +38,7 @@ DEFAULT_LEXICAL_PATH = Path(CHROMA_PATH).parent / "lexical.db"
 _LEXICAL_BATCH_FLUSH_OPS = 100
 _TOKEN_PATTERN = re.compile(r"\w+", re.UNICODE)
 _SEARCH_TOKEN_PATTERN = re.compile(r"[^\W_]+", re.UNICODE)
+_TEXT_NORMALIZATION_FORM: Literal["NFC"] = "NFC"
 _BM25_EXPR = "bm25(chunks, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 2.0, 1.0)"
 _SELECT_COLUMNS = (
     "id, path, section, source_kind, author, occurred_at_epoch_ms, "
@@ -78,6 +79,11 @@ _BILINGUAL_STOPWORDS: frozenset[str] = frozenset(
 )
 
 
+def _normalize_text(text: str) -> str:
+    """Compose text to NFC so decomposed accents stay inside one word token."""
+    return unicodedata.normalize(_TEXT_NORMALIZATION_FORM, text)
+
+
 def _fold_token(token: str) -> str:
     """Match SQLite unicode61 remove_diacritics 2 case and accent folding."""
     return "".join(
@@ -91,7 +97,7 @@ def _quote_fts5_token(token: str) -> str:
 
 def extract_search_tokens(query: str) -> list[str]:
     """Extract deduplicated non-stopword tokens aligned with FTS5 unicode61."""
-    raw_tokens = _SEARCH_TOKEN_PATTERN.findall(query)
+    raw_tokens = _SEARCH_TOKEN_PATTERN.findall(_normalize_text(query))
     if not raw_tokens:
         return []
     deduped: list[tuple[str, str]] = []
@@ -146,7 +152,7 @@ def _matches_min_coverage(
     for field in (title, header, text):
         if not isinstance(field, str) or not field:
             continue
-        for token in _SEARCH_TOKEN_PATTERN.findall(field):
+        for token in _SEARCH_TOKEN_PATTERN.findall(_normalize_text(field)):
             folded = _fold_token(token)
             if folded in query_tokens:
                 matched.add(folded)
@@ -512,8 +518,27 @@ class LexicalIndex:
                         break
         return [self._row_to_hit(row) for row in rows]
 
+    @staticmethod
+    @contextmanager
+    def _explicit_transaction(connection: sqlite3.Connection) -> Iterator[None]:
+        """Run DDL and inserts in one IMMEDIATE transaction, rolled back on error."""
+        connection.isolation_level = None
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            with contextlib.suppress(sqlite3.Error):
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+            raise
+        connection.execute("COMMIT")
+
     def rebuild(self, collection: Any) -> None:
-        with closing(self._connect_write()) as connection, connection:
+        """Rebuild every table from Chroma atomically; a failure keeps the old tables."""
+        with (
+            closing(self._connect_write()) as connection,
+            self._explicit_transaction(connection),
+        ):
             connection.execute("DROP TABLE IF EXISTS chunks")
             connection.execute("DROP TABLE IF EXISTS chunk_paths")
             connection.execute("DROP TABLE IF EXISTS meta")

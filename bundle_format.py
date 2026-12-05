@@ -49,7 +49,7 @@ from bundle_contract import (
     decode_canonical_base64,
     local_index_contracts,
 )
-from index_contract import build_embedding_fingerprint
+from index_contract import build_embedding_fingerprint, is_attested_fastembed_migration
 
 MAGIC = b"CORTEXBUNDLE"
 _CONTAINER_PREFIX_BYTES = len(MAGIC) + 4
@@ -143,8 +143,17 @@ def is_compatible(
     fastembed_version: str,
 ) -> bool:
     """Compare authenticated or claimed values with the current local product."""
-    return contracts == local_index_contracts() and fingerprint == build_local_fingerprint(
-        fastembed_version
+    if contracts != local_index_contracts():
+        return False
+    local = build_local_fingerprint(fastembed_version)
+    if fingerprint == local:
+        return True
+    # An attested fastembed upgrade is accepted only from the stored version to
+    # the running one, and every other field must still match exactly.
+    return (
+        fingerprint.embedding_model == local.embedding_model
+        and fingerprint.pooling == local.pooling
+        and is_attested_fastembed_migration(fingerprint.fastembed_version, fastembed_version)
     )
 
 
