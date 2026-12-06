@@ -7,6 +7,9 @@ available in [French](docs/fr/notes-de-version.md) and
 
 ## [Unreleased]
 
+### Documentation
+- Document the in-place upgrade in the Windows installation guide (EN and FR): quit every MCP client first, because an open client restarts `cortex serve` while the installer closes it, locks `cortex.exe`, and makes a silent install abort with exit code 5 and roll back (measured on the 2026.0909.04 to 2026.1205.00 upgrade).
+
 ## [2026.1205.00] - 2026-12-05
 
 ### Security
