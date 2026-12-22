@@ -172,8 +172,17 @@ python setup_config.py --check --clients all
 python setup_config.py --yes --clients all
 
 # Enregistrement lisible par une machine depuis un binaire installe (utilise par Companion)
-cortex register --clients all --json
+cortex register --yes --clients all --json
 ```
+
+`cortex init`, `cortex register`, `cortex unregister` et `cortex check`
+n'acceptent chacune que leurs propres options (`--help` les liste) ; une option
+d'une autre commande est refusée avec le code de sortie 6.
+`python setup_config.py` garde toutes les options. `cortex init` demande le
+dossier : sans terminal, il lui faut `CORTEX_KB_PATH` ; un dossier qui n'existe
+pas est refusé et rien n'est écrit. Sous Windows, les fichiers des clients dans
+le profil utilisateur sont cherchés d'abord sous `USERPROFILE`, puis sous
+`HOME`.
 
 Dans Cortex Companion, ouvrez `Réglages` > `Outils IA et santé` pour consulter l'état d'enregistrement des clients et connecter les applications d'IA compatibles en un clic.
 
@@ -199,4 +208,7 @@ sélectionné, commande serveur et arguments enregistrés. La sortie est qualifi
 par client avec `[OK]`, `[SKIP not installed]` ou `[FAIL]`.
 
 Pour un diagnostic support complet, lancer ensuite le
-[doctor](user-guide.md#cortex-doctor).
+[doctor](user-guide.md#cortex-doctor). `cortex doctor` commence par les
+problèmes et les avertissements, chacun avec ce qu'il faut taper ou faire.
+`cortex doctor --all` ajoute la liste complète des contrôles, dont les
+connexions aux comptes, qui ne se vérifient qu'à la main.

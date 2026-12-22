@@ -80,6 +80,18 @@ _NOTHING_REGISTERED = "[OK] No client has a Cortex entry; nothing to {action}."
 # Codex abandons a server that takes longer than 10 s to start unless told otherwise.
 CODEX_STARTUP_TIMEOUT_SECONDS: Final = 60
 _NOT_INSTALLED: Final = "client not installed"
+_IS_WINDOWS = os.name == "nt"
+_NEEDS_TERMINAL: Final = (
+    "cortex init needs a terminal to ask for the folder: run it in one, "
+    "or set CORTEX_KB_PATH."
+)
+# One sentence for the help of each command that has its own options.
+_COMMAND_DESCRIPTIONS: Final = {
+    "cortex init": "Create the Cortex configuration file for your document folder.",
+    "cortex register": "Add Cortex to the AI tools found on this computer.",
+    "cortex unregister": "Remove Cortex from your AI tools without deleting any data.",
+    "cortex check": "Verify the installation and the AI tool entries without changing anything.",
+}
 _NOTHING_WRITTEN_NOTES = ("; Cortex did not write anything.", " Cortex did not write anything.")
 
 
@@ -255,6 +267,16 @@ def _resolved_entry(python_exe: str) -> dict[str, Any]:
     )
 
 
+def configured_home_value(values: Mapping[str, str]) -> str | None:
+    """Return the profile folder named by the environment, if any.
+
+    Windows programs follow USERPROFILE; HOME is set there by some shells and
+    may point elsewhere, so it only comes second.
+    """
+    first, second = ("USERPROFILE", "HOME") if _IS_WINDOWS else ("HOME", "USERPROFILE")
+    return values.get(first) or values.get(second)
+
+
 def client_registry(
     python_exe: str,
     *,
@@ -264,7 +286,7 @@ def client_registry(
 ) -> dict[str, ClientTarget]:
     """Build the supported-client registry for the current user."""
     values = os.environ if environ is None else environ
-    configured_home = values.get("HOME") or values.get("USERPROFILE")
+    configured_home = configured_home_value(values)
     user_home = (
         Path(configured_home) if home is None and configured_home else Path.home()
     )
@@ -852,7 +874,7 @@ def parse_client_selection(value: str | None, registry: Mapping[str, ClientTarge
     if unknown:
         raise ClientConfigError(
             f"Unknown client(s): {', '.join(unknown)}. Choose from: "
-            f"{', '.join(CLIENT_NAMES)}, all, or none."
+            f"{', '.join(registry)}, all, or none."
         )
     return list(dict.fromkeys(requested))
 
@@ -1141,8 +1163,13 @@ def init_user_config(
     *,
     output_fn: OutputFn = print,
     assume_yes: bool = False,
+    require_folder: bool = False,
 ) -> bool:
-    """Create schema-v1 user config atomically without overwriting."""
+    """Create schema-v1 user config atomically without overwriting.
+
+    With ``require_folder``, a folder that does not exist is refused and nothing
+    is written.
+    """
     if path.exists():
         print(f"[OK] Cortex user config already exists: {path}")
         return False
@@ -1155,6 +1182,10 @@ def init_user_config(
         raise CortexConfigError(
             "Cannot initialize Cortex config without kb_path. Set "
             "CORTEX_KB_PATH or provide a path interactively."
+        )
+    if require_folder and not Path(kb_path).expanduser().is_dir():
+        raise CortexConfigError(
+            f"The folder '{kb_path}' does not exist. Nothing was written."
         )
     values["CORTEX_KB_PATH"] = kb_path
     config = new_file_config(
@@ -1427,55 +1458,118 @@ def run_check(
     return 1
 
 
+def _clients_help(prog: str) -> str:
+    keywords = _UNREGISTER_CLIENTS_HELP if prog.endswith("unregister") else _CLIENTS_HELP
+    return (
+        f"{keywords}or a comma-separated list of {', '.join(CLIENT_NAMES)} "
+        "(default: detected clients)"
+    )
+
+
 def build_parser(prog: str = "cortex register") -> argparse.ArgumentParser:
-    """Build the client setup and registration parser shared with surface proofs."""
-    parser = argparse.ArgumentParser(prog=prog, description="Cortex MCP setup helper")
-    parser.add_argument(
-        "--python", default=None, help="Python executable (default: current interpreter)"
+    """Build the parser of one setup command, shared with surface proofs.
+
+    ``cortex init``, ``register``, ``unregister`` and ``check`` each accept their
+    own options only. Any other ``prog`` (a direct run of this file) gets all.
+    """
+    description = _COMMAND_DESCRIPTIONS.get(prog)
+    complete = description is None
+    parser = argparse.ArgumentParser(
+        prog=prog, description=description or "Cortex MCP setup helper"
     )
-    parser.add_argument(
-        "--clients",
-        default=None,
-        help=(
-            (_UNREGISTER_CLIENTS_HELP if prog.endswith("unregister") else _CLIENTS_HELP)
-            + "or a comma-separated list (default: detected clients)"
-        ),
+    parser.set_defaults(
+        python=None,
+        clients=None,
+        check=False,
+        init=False,
+        unregister=False,
+        migrate_data=False,
+        doctor=False,
+        json=False,
+        yes=False,
     )
-    parser.add_argument(
-        "--check", action="store_true", help="Validate without modifying anything"
-    )
-    parser.add_argument(
-        "--init", action="store_true", help="Create per-user Cortex config"
-    )
-    parser.add_argument(
+
+    def mode(flag: str, command: str, text: str) -> None:
+        # The dispatcher adds the flag of its own command, which help hides.
+        if complete or prog == command:
+            parser.add_argument(
+                flag, action="store_true", help=text if complete else argparse.SUPPRESS
+            )
+
+    if complete or prog != "cortex init":
+        parser.add_argument(
+            "--python", help="Python executable (default: current interpreter)"
+        )
+        parser.add_argument("--clients", help=_clients_help(prog))
+    mode("--check", "cortex check", "Validate without modifying anything")
+    mode("--init", "cortex init", "Create per-user Cortex config")
+    mode(
         "--unregister",
-        action="store_true",
-        help="Remove Cortex MCP entries without deleting user data",
+        "cortex unregister",
+        "Remove Cortex MCP entries without deleting user data",
     )
-    parser.add_argument(
-        "--migrate-data",
-        action="store_true",
-        help="Offer migration of a legacy repository-local Chroma index",
-    )
-    parser.add_argument(
-        "--doctor",
-        action="store_true",
-        help="Run layered strictly read-only support diagnostics",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit the doctor or register report as stable JSON",
-    )
-    parser.add_argument(
-        "--yes",
-        action="store_true",
-        help=(
-            "Non-interactive: no prompts. Requires CORTEX_KB_PATH for --init and "
-            "never moves a legacy index (use --migrate-data explicitly)."
-        ),
-    )
+    if complete or prog == "cortex register":
+        parser.add_argument(
+            "--migrate-data",
+            action="store_true",
+            help="Offer migration of a legacy repository-local Chroma index",
+        )
+        parser.add_argument(
+            "--json",
+            action="store_true",
+            help=(
+                "Emit the doctor or register report as stable JSON"
+                if complete
+                else "Emit the report as stable JSON (with --yes)"
+            ),
+        )
+    if complete:
+        parser.add_argument(
+            "--doctor",
+            action="store_true",
+            help="Run layered strictly read-only support diagnostics",
+        )
+    if prog != "cortex check":
+        parser.add_argument(
+            "--yes",
+            action="store_true",
+            help=(
+                "Non-interactive: no prompts. Requires CORTEX_KB_PATH for --init and "
+                "never moves a legacy index (use --migrate-data explicitly)."
+                if complete
+                else {
+                    "cortex init": "Ask nothing; the folder comes from CORTEX_KB_PATH",
+                    "cortex register": "Ask nothing and never move a legacy index",
+                    "cortex unregister": "Ask nothing",
+                }[prog]
+            ),
+        )
     return parser
+
+
+def _closed_input(_prompt: str) -> str:
+    raise EOFError
+
+
+def _init_from_command(
+    input_fn: Callable[[str], str], output_fn: OutputFn, *, assume_yes: bool
+) -> None:
+    """Run ``init``, which needs a folder that exists and someone to name it."""
+    if input_fn is input:
+        if sys.stdin is None:
+            input_fn = _closed_input
+        elif not sys.stdin.isatty():
+            # A piped path is still read; the guidance and prompt are for a person.
+            input_fn, output_fn = lambda _prompt: input(), lambda _message: None
+    try:
+        init_user_config(
+            input_fn=input_fn,
+            output_fn=output_fn,
+            assume_yes=assume_yes,
+            require_folder=True,
+        )
+    except EOFError as exc:
+        raise CortexConfigError(_NEEDS_TERMINAL) from exc
 
 
 def main(
@@ -1509,11 +1603,7 @@ def main(
                 doctor_args.append("--json")
             raise SystemExit(doctor_main(doctor_args))
         if args.init:
-            init_user_config(
-                input_fn=input_fn,
-                output_fn=output_fn,
-                assume_yes=args.yes,
-            )
+            _init_from_command(input_fn, output_fn, assume_yes=args.yes)
             raise SystemExit(0)
         if args.migrate_data:
             offer_legacy_data_migration(input_fn=input_fn, output_fn=output_fn)

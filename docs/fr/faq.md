@@ -90,11 +90,14 @@ cortex doctor
 ```
 
 `cortex check` valide les entrées et les chemins enregistrés. `cortex doctor`
-effectue un diagnostic par couches strictement en lecture seule et distingue
-`FAIL`, `WARN`, `UNKNOWN` et `SKIP`. Si l'entrée manque, lance
-`cortex register --clients all`, puis redémarre encore le client. L'enregistrement
-est au scope utilisateur et préserve les autres serveurs MCP des fichiers
-partagés.
+effectue un diagnostic strictement en lecture seule et dit d'abord combien il y
+a de problèmes et quoi taper pour chacun. Un outil que tu n'as pas connecté est
+seulement nommé sur sa propre ligne quand un autre l'est, même si le code de
+sortie reste 1. `cortex doctor --all` liste tous les contrôles avec `FAIL`,
+`WARN`, `UNKNOWN` ou `SKIP`. Si l'entrée manque, lance
+`cortex register --clients all`, puis redémarre encore le client.
+L'enregistrement est au scope utilisateur et préserve les autres serveurs MCP
+des fichiers partagés.
 
 <!-- faq:uninstall -->
 ## Que supprime la désinstallation Windows, et comment nettoyer complètement ?

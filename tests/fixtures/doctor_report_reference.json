@@ -1,0 +1,502 @@
+{
+  "generated_at_utc": "2026-07-12T12:00:00+00:00",
+  "read_only": true,
+  "schema_version": 1,
+  "sections": [
+    {
+      "checks": [
+        {
+          "details": {
+            "executable": "<python>",
+            "minimum": [
+              3,
+              11
+            ],
+            "version": [
+              3,
+              13,
+              0
+            ]
+          },
+          "id": "python.version",
+          "message": "Python 3.13.0 is supported",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "package": "mcp"
+          },
+          "id": "package.mcp",
+          "message": "Package mcp is importable",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "package": "chromadb"
+          },
+          "id": "package.chromadb",
+          "message": "Package chromadb is importable",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "package": "fastembed"
+          },
+          "id": "package.fastembed",
+          "message": "Package fastembed is importable",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "package": "pydantic"
+          },
+          "id": "package.pydantic",
+          "message": "Package pydantic is importable",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "package": "pdfplumber"
+          },
+          "id": "package.pdfplumber",
+          "message": "Package pdfplumber is importable",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "package": "filelock"
+          },
+          "id": "package.filelock",
+          "message": "Package filelock is importable",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "ca_bundles": {},
+            "no_proxy": null,
+            "proxies": {},
+            "truststore_available": true
+          },
+          "id": "network.tls_proxy",
+          "status": "OK"
+        }
+      ],
+      "id": "system",
+      "title": "System"
+    },
+    {
+      "checks": [
+        {
+          "details": {
+            "path": "<tmp>/roaming/Cortex/config.toml",
+            "schema_version": 1
+          },
+          "id": "config.valid",
+          "message": "User configuration is valid",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "idle_timeout_seconds": 900,
+            "mode": "per-client"
+          },
+          "id": "server.mode",
+          "message": "cortex serve runs in per-client mode",
+          "status": "INFO"
+        },
+        {
+          "details": {
+            "path": "<tmp>/kb"
+          },
+          "id": "kb.configured",
+          "message": "kb_path is configured",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "path": "<tmp>/kb"
+          },
+          "id": "kb.accessible",
+          "message": "Knowledge base directory is accessible",
+          "status": "OK"
+        }
+      ],
+      "id": "configuration",
+      "title": "Configuration and knowledge base"
+    },
+    {
+      "checks": [
+        {
+          "details": {
+            "legacy_path": "<tmp>/install/chroma_db",
+            "state": "ready",
+            "target_path": "<tmp>/local/Cortex/chroma_db"
+          },
+          "id": "data_home.migration",
+          "message": "Configured data-home index is ready",
+          "status": "OK"
+        }
+      ],
+      "id": "data",
+      "title": "Data home and migration"
+    },
+    {
+      "checks": [
+        {
+          "details": {
+            "path": "<tmp>/local/Cortex/chroma_db/chroma.sqlite3"
+          },
+          "id": "index.present",
+          "message": "Chroma SQLite index is present",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "count": 1
+          },
+          "id": "index.chunks",
+          "message": "Index contains 1 chunks",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "attested_upgrade": false,
+            "differences": {},
+            "runtime": {
+              "embedding_model": "test-model",
+              "fastembed_version": "0.8.0",
+              "pooling": "mean"
+            },
+            "stored": {
+              "embedding_model": "test-model",
+              "fastembed_version": "0.8.0",
+              "pooling": "mean"
+            }
+          },
+          "id": "index.fingerprint",
+          "message": "Embedding fingerprint matches the runtime",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "path": "<tmp>/local/Cortex/lexical.db",
+            "purge_scope": true
+          },
+          "id": "lexical.index",
+          "message": "Lexical index is absent; next sync will rebuild it",
+          "status": "WARN"
+        },
+        {
+          "details": {
+            "entries_included": false,
+            "read_only": true,
+            "summary": {
+              "fresh": 1
+            }
+          },
+          "id": "freshness.summary",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "state": "unknown"
+          },
+          "id": "index.up_to_date",
+          "message": "Cortex cannot tell whether the index is up to date: some folders cannot be read.",
+          "status": "WARN"
+        },
+        {
+          "details": {
+            "read_only": true
+          },
+          "id": "reranker.runtime",
+          "message": "Reranker health was not probed in this diagnostic context",
+          "status": "UNKNOWN"
+        }
+      ],
+      "id": "index",
+      "title": "Index and freshness"
+    },
+    {
+      "checks": [
+        {
+          "details": {
+            "error": null,
+            "path": "<tmp>/local/Cortex/chroma_db.write.lock",
+            "pid": null,
+            "state": "free"
+          },
+          "id": "write_lock.state",
+          "message": "Write lock is free; no lock file exists",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "lines": [],
+            "path": "<tmp>/local/Cortex/logs"
+          },
+          "id": "logs.recent_errors",
+          "message": "Log directory does not exist",
+          "status": "INFO"
+        }
+      ],
+      "id": "operations",
+      "title": "Write lock and recent errors"
+    },
+    {
+      "checks": [
+        {
+          "details": {},
+          "id": "client.claude-desktop.binary",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.claude-desktop.entry",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.claude-desktop.paths",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.claude-desktop.auth",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.claude-code.binary",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.claude-code.entry",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.claude-code.paths",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.claude-code.auth",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.codex.binary",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.codex.entry",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.codex.paths",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.codex.auth",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {
+            "executable": "gemini"
+          },
+          "id": "client.gemini.binary",
+          "message": "Client binary is present",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "installed": false,
+            "matches": []
+          },
+          "id": "client.gemini.vscode_extension",
+          "message": "Gemini Code Assist extension is absent (optional)",
+          "status": "INFO"
+        },
+        {
+          "details": {},
+          "id": "client.gemini.entry",
+          "message": "Cortex MCP entry is present",
+          "status": "OK"
+        },
+        {
+          "details": {},
+          "id": "client.gemini.paths",
+          "message": "Stored server command and arguments are valid",
+          "status": "OK"
+        },
+        {
+          "details": {
+            "reliable_probe_available": false
+          },
+          "id": "client.gemini.auth",
+          "message": "Run Gemini or Gemini Code Assist and complete the browser sign-in manually",
+          "status": "UNKNOWN"
+        },
+        {
+          "details": {},
+          "id": "client.antigravity.binary",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.antigravity.entry",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.antigravity.paths",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.antigravity.auth",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.lmstudio.binary",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.lmstudio.entry",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.lmstudio.paths",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.lmstudio.auth",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.cursor.binary",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.cursor.entry",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.cursor.paths",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.cursor.auth",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.windsurf.binary",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.windsurf.entry",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.windsurf.paths",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {},
+          "id": "client.windsurf.auth",
+          "message": "Client is not installed",
+          "status": "SKIP"
+        },
+        {
+          "details": {
+            "executable": "code"
+          },
+          "id": "client.vscode.binary",
+          "message": "Client binary is present",
+          "status": "OK"
+        },
+        {
+          "details": {},
+          "id": "client.vscode.entry",
+          "message": "Cortex MCP entry is missing",
+          "status": "FAIL"
+        },
+        {
+          "details": {},
+          "id": "client.vscode.paths",
+          "message": "Entry is missing",
+          "status": "SKIP"
+        },
+        {
+          "details": {
+            "reliable_probe_available": false
+          },
+          "id": "client.vscode.auth",
+          "message": "Open VS Code and confirm MCP server trust and sign-in manually",
+          "status": "UNKNOWN"
+        }
+      ],
+      "id": "clients",
+      "title": "Client layers"
+    },
+    {
+      "checks": [
+        {
+          "details": {
+            "timeout_seconds": 20.0
+          },
+          "id": "mcp.handshake",
+          "message": "fixture initialize succeeded",
+          "status": "OK"
+        }
+      ],
+      "id": "mcp",
+      "title": "Global MCP handshake (20s timeout; normal warmup may take ~5s)"
+    }
+  ],
+  "tool": "cortex doctor",
+  "version": "<version>"
+}

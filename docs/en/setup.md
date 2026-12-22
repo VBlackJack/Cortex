@@ -166,8 +166,16 @@ python setup_config.py --check --clients all
 python setup_config.py --yes --clients all
 
 # Machine-readable registration from an installed binary (also used by Companion)
-cortex register --clients all --json
+cortex register --yes --clients all --json
 ```
+
+`cortex init`, `cortex register`, `cortex unregister` and `cortex check` each
+accept their own options only (`--help` lists them); a flag of another command
+is refused with exit code 6. `python setup_config.py` keeps every flag.
+`cortex init` asks for the folder, so without a terminal it needs
+`CORTEX_KB_PATH`; a folder that does not exist is refused and nothing is
+written. On Windows, client files under the user profile are looked for in
+`USERPROFILE` first, then `HOME`.
 
 In Cortex Companion, open `Settings` > `AI tools and health` to inspect client registration status and connect supported AI applications in one click.
 
@@ -193,4 +201,6 @@ server command/arguments. The output is qualified per client with `[OK]`,
 `[SKIP not installed]` or `[FAIL]`.
 
 For a full support diagnostic, then run the
-[doctor](user-guide.md#cortex-doctor).
+[doctor](user-guide.md#cortex-doctor). `cortex doctor` starts with the problems
+and warnings, each with what to type or do. `cortex doctor --all` adds the
+complete list of checks, including the sign-ins that only you can verify.

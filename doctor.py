@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import gc
 import importlib.util
 import json
@@ -34,7 +35,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 from _version import __version__
@@ -69,6 +70,10 @@ MAX_ERROR_LINE_CHARS = 500
 ERROR_LINE_TRUNCATION_MARKER = "...[truncated]"
 MINIMUM_PYTHON_VERSION = (3, 11)
 SECTION_ROOTS_CHECK_ID = "config.section_roots"
+SECTION_FOLDER_CHECK_ID = "kb.section"
+CONFLUENCE_TOKEN_CHECK_ID = "confluence.token"
+_CLIENT_ENTRY_MISSING = "Cortex MCP entry is missing"
+_CLAUDE_ENTRY_MISSING = "User-scope Cortex entry is missing or unreadable"
 # The status notices that each get a check of their own.
 _STATUS_NOTICE_CHECKS = frozenset({"private_config_copy", "environment_override"})
 # The client probes and the MCP handshake, which run concurrently.
@@ -160,7 +165,9 @@ def default_context(
     """Build the real local context without creating any paths."""
     values = dict(os.environ if environ is None else environ)
     root = Path(__file__).parent.resolve() if script_dir is None else Path(script_dir)
-    configured_home = values.get("HOME") or values.get("USERPROFILE")
+    from setup_config import configured_home_value
+
+    configured_home = configured_home_value(values)
     user_home = Path(configured_home) if configured_home else Path.home()
     if home is not None:
         user_home = Path(home)
@@ -564,7 +571,83 @@ def _configuration_checks(
         )
     )
     checks.extend(_section_root_checks(config))
+    if accessible:
+        checks.extend(_section_folder_checks(config))
     return checks, config, accessible
+
+
+def _section_folder_checks(config: CortexUserConfig) -> list[DiagnosticCheck]:
+    """One failure per configured section, without a mount, whose folder is gone."""
+    if config.index_whole_folder:
+        return []
+    from section_roots import locate_section
+
+    checks = []
+    for section in sorted(set(config.included_sections) - set(config.section_roots)):
+        folder = locate_section(
+            Path(str(config.kb_path)), section, config.section_roots
+        ).directory
+        if not folder.is_dir():
+            checks.append(
+                _check(
+                    f"{SECTION_FOLDER_CHECK_ID}.{section}",
+                    "FAIL",
+                    f"Section '{section}' has no folder at {folder}",
+                    section=section,
+                    path=str(folder),
+                )
+            )
+    return checks
+
+
+def _confluence_token_checks(context: DoctorContext) -> list[DiagnosticCheck]:
+    """Say when the declared Confluence token expires; the token is never read."""
+    try:
+        from confluence_writer.config import confluence_config_path, load_confluence_settings
+
+        path = confluence_config_path(context.environ)
+        if not path.is_file():
+            return []
+        expires_at = load_confluence_settings(path=path, environ=context.environ).auth_expires_at
+        if expires_at is None:
+            return []
+        warning_days = _expiry_warning_days(context.environ)
+    except Exception as exc:  # noqa: BLE001 -- report a failed diagnostic, never crash.
+        return [
+            _check(
+                CONFLUENCE_TOKEN_CHECK_ID,
+                "UNKNOWN",
+                f"The Confluence token date could not be read: {exc}",
+            )
+        ]
+    now = context.now()
+    day = expires_at.date().isoformat()
+    if expires_at <= now:
+        status, message = "FAIL", f"The Confluence access token expired on {day}"
+    elif expires_at - now <= timedelta(days=warning_days):
+        status, message = "WARN", f"The Confluence access token expires on {day}"
+    else:
+        status, message = "OK", f"The Confluence access token is valid until {day}"
+    return [
+        _check(
+            CONFLUENCE_TOKEN_CHECK_ID,
+            status,
+            message,
+            expires_at=expires_at.isoformat(),
+            warning_days=warning_days,
+        )
+    ]
+
+
+def _expiry_warning_days(environ: Mapping[str, str]) -> int:
+    """Return the warning delay of the ingestion settings, or its default."""
+    from ingestion.config import IngestionConfigError, load_ingestion_settings
+    from ingestion.constants import DEFAULT_AUTH_EXPIRY_WARNING_DAYS
+
+    try:
+        return int(load_ingestion_settings(environ=environ).auth_expiry_warning_days)
+    except IngestionConfigError:
+        return DEFAULT_AUTH_EXPIRY_WARNING_DAYS
 
 
 def _section_root_checks(config: CortexUserConfig) -> list[DiagnosticCheck]:
@@ -821,6 +904,31 @@ def _inspect_index(
     return checks, metadatas
 
 
+# What each freshness status means, in the order they are reported.
+_FRESHNESS_WORDS = {
+    "fresh": "up to date",
+    "stale": "changed since the last update",
+    "missing": "no longer on disk",
+    "unindexed": "not indexed",
+    "unknown": "that cannot be verified",
+    "error": "that cannot be read",
+}
+
+
+def _freshness_words(summary: Mapping[str, Any]) -> str:
+    counts = [
+        (int(summary.get(status, 0)), words) for status, words in _FRESHNESS_WORDS.items()
+    ]
+    parts = [(number, words) for number, words in counts if number]
+    if not parts:
+        return "No documents to compare"
+    first, words = parts[0]
+    noun = "document" if first == 1 else "documents"
+    return ", ".join(
+        [f"{first} {noun} {words}", *(f"{number} {rest}" for number, rest in parts[1:])]
+    )
+
+
 def _freshness_check(
     config: CortexUserConfig,
     metadatas: Sequence[dict[str, Any]],
@@ -846,7 +954,7 @@ def _freshness_check(
     return _check(
         "freshness.summary",
         status,
-        f"Freshness summary: {json.dumps(summary, sort_keys=True)}",
+        _freshness_words(summary),
         summary=summary,
         entries_included=False,
         read_only=True,
@@ -1190,7 +1298,7 @@ def _client_checks(context: DoctorContext) -> list[DiagnosticCheck]:
                         "OK" if entry_ok else "FAIL",
                         "User-scope Cortex entry is present"
                         if entry_ok
-                        else "User-scope Cortex entry is missing or unreadable",
+                        else _CLAUDE_ENTRY_MISSING,
                     ),
                     _check(
                         "client.claude-code.paths",
@@ -1223,7 +1331,7 @@ def _client_checks(context: DoctorContext) -> list[DiagnosticCheck]:
                     _check(
                         f"client.{name}.entry",
                         "FAIL",
-                        entry_error or "Cortex MCP entry is missing",
+                        entry_error or _CLIENT_ENTRY_MISSING,
                     ),
                     _check(f"client.{name}.paths", "SKIP", "Entry is missing"),
                 ]
@@ -1425,6 +1533,7 @@ def run_doctor(context: DoctorContext | None = None) -> dict[str, Any]:
     current = default_context() if context is None else context
     system = _system_checks(current)
     configuration, config, kb_accessible = _configuration_checks(current)
+    configuration.extend(_confluence_token_checks(current))
     # The server loads the same configuration at import, so an invalid one can
     # only fail the probe after the full timeout and leak its traceback.
     handshake_allowed = (
@@ -1596,6 +1705,262 @@ def render_text(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+_CLIENT_LABELS = {
+    "claude-desktop": "Claude Desktop",
+    "claude-code": "Claude Code",
+    "codex": "Codex",
+    "gemini": "Gemini",
+    "antigravity": "Antigravity",
+    "lmstudio": "LM Studio",
+    "cursor": "Cursor",
+    "windsurf": "Windsurf",
+    "vscode": "VS Code",
+}
+
+_FIX_SYNC = "cortex sync"
+_FIX_REGISTER = "cortex register"
+_FIX_SETUP = "cortex setup"
+_FIX_INSTALL = "install Cortex again (from source: python -m pip install -e .)"
+_FIX_FOLDER = "restore the folder, or change kb_path in the configuration file"
+
+FixRule = str | Callable[[Mapping[str, Any]], str | None]
+
+
+def _fix_section(check: Mapping[str, Any]) -> str:
+    name = str(check["details"]["section"])
+    quoted = f'"{name}"' if " " in name else name
+    return f"restore the folder, or run: cortex sections remove {quoted}"
+
+
+def _fix_data_home(check: Mapping[str, Any]) -> str:
+    return {
+        "required": "cortex register --migrate-data",
+        "conflict": "keep one of the two index folders and move the other one away",
+    }.get(check["details"]["state"], _FIX_SYNC)
+
+
+def _fix_up_to_date(check: Mapping[str, Any]) -> str:
+    return {"no_folder": _FIX_SETUP, "folder_missing": _FIX_FOLDER}.get(
+        check["details"].get("state", ""), _FIX_SYNC
+    )
+
+
+def _fix_write_lock(check: Mapping[str, Any]) -> str:
+    return (
+        "wait for the running update to end"
+        if check["details"]["state"] == "held"
+        else _FIX_SYNC
+    )
+
+
+def _fix_reranker(check: Mapping[str, Any]) -> str | None:
+    if check["details"].get("cached") is False:
+        return "install Cortex again, or run one search to download the model"
+    return None
+
+
+def _fix_client_entry(check: Mapping[str, Any]) -> str:
+    if check["message"] in (_CLIENT_ENTRY_MISSING, _CLAUDE_ENTRY_MISSING):
+        return _FIX_REGISTER
+    return f"repair the file named above, then run: {_FIX_REGISTER}"
+
+
+# What to type or do for each check that can fail or warn. The keys are check ids
+# or patterns of them, the specific ones first.
+FIXES: dict[str, FixRule] = {
+    "python.version": "install a newer Python, or use the Windows installer",
+    "package.*": _FIX_INSTALL,
+    "network.tls_proxy": "correct or remove SSL_CERT_FILE and REQUESTS_CA_BUNDLE",
+    "server.daemon": "close your AI tools, then run: cortex daemon stop --wait",
+    "config.valid": "correct the configuration file",
+    f"{SECTION_ROOTS_CHECK_ID}.*": _fix_section,
+    "kb.configured": _FIX_SETUP,
+    "kb.accessible": _FIX_FOLDER,
+    f"{SECTION_FOLDER_CHECK_ID}.*": _fix_section,
+    CONFLUENCE_TOKEN_CHECK_ID: "cortex confluence store-credential --expires YYYY-MM-DD",
+    "data_home.migration": _fix_data_home,
+    "index.present": _FIX_SYNC,
+    "index.chunks": _FIX_SYNC,
+    "index.fingerprint": f"{_FIX_SYNC} (it explains how to rebuild the index)",
+    "index.read": f"close your AI tools, then run: {_FIX_SYNC}",
+    "index.up_to_date": _fix_up_to_date,
+    "index.private_config_copy": "keep one configuration file and delete the other copy",
+    "index.environment_override": (
+        "remove the CORTEX_KB_PATH variable if you did not set it on purpose"
+    ),
+    "freshness.summary": _FIX_SYNC,
+    "lexical.index": _FIX_SYNC,
+    "write_lock.state": _fix_write_lock,
+    "reranker.runtime": _fix_reranker,
+    "mcp.handshake": f"run cortex doctor again; if it still fails, {_FIX_INSTALL}",
+    "client.claude-code.paths": (
+        f"claude mcp remove --scope user cortex, then run: {_FIX_REGISTER}"
+    ),
+    "client.*.entry": _fix_client_entry,
+    "client.*.paths": _FIX_REGISTER,
+}
+# Reported on a line of its own, not as a problem to fix.
+CHECKS_WITHOUT_FIX = frozenset({"logs.recent_errors"})
+
+# Sentences for the checks whose message is not written for a user.
+_PLAIN_MESSAGES = {
+    "config.valid": "The configuration is invalid: {message}",
+    f"{SECTION_ROOTS_CHECK_ID}.*": 'Section "{section}": its folder is missing ({path})',
+    "kb.configured": "No knowledge base folder is configured",
+    "kb.accessible": "The knowledge base folder cannot be reached ({path})",
+    f"{SECTION_FOLDER_CHECK_ID}.*": 'Section "{section}": its folder is missing ({path})',
+    "index.chunks": "The index holds no documents",
+    "lexical.index": "The keyword index has to be rebuilt",
+    "index.fingerprint": "The index was built with another model than the installed one",
+    "mcp.handshake": "The Cortex server does not start: {message}",
+}
+
+
+def _matching(table: Mapping[str, Any], check_id: str) -> Any:
+    return next(
+        (value for key, value in table.items() if fnmatch.fnmatchcase(check_id, key)), None
+    )
+
+
+def _fix_of(check: Mapping[str, Any]) -> str | None:
+    rule = _matching(FIXES, check["id"])
+    if callable(rule):
+        return cast("str | None", rule(check))
+    return cast("str | None", rule)
+
+
+def _client_label(check_id: str) -> str:
+    name = check_id.split(".")[1]
+    return _CLIENT_LABELS.get(name, name)
+
+
+def _reranker_message(check: Mapping[str, Any]) -> str:
+    if check["details"].get("cached") is False:
+        return "The model that sorts search results is not downloaded"
+    return "Sorting search results is slow on this computer"
+
+
+def _plain_message(check: Mapping[str, Any]) -> str:
+    if check["id"] == "reranker.runtime":
+        return _reranker_message(check)
+    if check["id"].startswith("client."):
+        return f"{_client_label(check['id'])}: {check['message']}"
+    template = _matching(_PLAIN_MESSAGES, check["id"])
+    if template is None:
+        return str(check["message"])
+    return str(template).format(**{**check["details"], "message": check["message"]})
+
+
+def _is_unconnected(check: Mapping[str, Any]) -> bool:
+    return (
+        fnmatch.fnmatchcase(check["id"], "client.*.entry")
+        and check["status"] == "FAIL"
+        and check["message"] in (_CLIENT_ENTRY_MISSING, _CLAUDE_ENTRY_MISSING)
+    )
+
+
+def _attention(checks: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Return the failures then the warnings, without those that repeat another one."""
+    found = [
+        check
+        for check in checks
+        if check["status"] in ("FAIL", "WARN")
+        and check["id"] not in CHECKS_WITHOUT_FIX
+        and not _is_unconnected(check)
+    ]
+    # A folder that is absent is already said by its own failure.
+    if any(c["id"] in ("kb.configured", "kb.accessible") for c in found):
+        found = [c for c in found if c["id"] != "index.up_to_date"]
+    # A missing section folder is why Cortex cannot tell; it has its own failure.
+    section_patterns = (f"{SECTION_FOLDER_CHECK_ID}.*", f"{SECTION_ROOTS_CHECK_ID}.*")
+    if any(fnmatch.fnmatchcase(c["id"], p) for c in found for p in section_patterns):
+        found = [
+            c
+            for c in found
+            if not (c["id"] == "index.up_to_date" and c["details"].get("state") == "unknown")
+        ]
+    # The status line names what is to update; other warnings that the same
+    # command clears would only say it again.
+    if any(c["id"] == "index.up_to_date" for c in found):
+        found = [
+            c
+            for c in found
+            if c["id"] == "index.up_to_date"
+            or c["status"] != "WARN"
+            or _fix_of(c) != _FIX_SYNC
+        ]
+    return sorted(found, key=lambda check: check["status"] != "FAIL")
+
+
+def _plural(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def _recent_errors_line(checks: Sequence[Mapping[str, Any]]) -> str | None:
+    check = next((c for c in checks if c["id"] == "logs.recent_errors"), None)
+    if check is None or check["status"] != "WARN":
+        return None
+    lines = check["details"]["lines"]
+    count = str(len(lines))
+    if len(lines) >= check["details"]["limit"]:
+        count = f"at least {count}"
+    stamp = _log_line_timestamp(lines[-1])
+    last = f", the last on {stamp.date().isoformat()}" if stamp else ""
+    return f"Recent errors in the log: {count}{last}."
+
+
+def render_summary(report: Mapping[str, Any]) -> str:
+    """Render what needs attention first, each item with what to do about it."""
+    checks = [check for section in report["sections"] for check in section["checks"]]
+    items = [
+        ("PROBLEM" if c["status"] == "FAIL" else "WARNING", _plain_message(c), _fix_of(c))
+        for c in _attention(checks)
+    ]
+    unconnected = [_client_label(c["id"]) for c in checks if _is_unconnected(c)]
+    connected = any(
+        fnmatch.fnmatchcase(c["id"], "client.*.entry") and c["status"] == "OK" for c in checks
+    )
+    if unconnected and not connected:
+        first_warning = next(
+            (index for index, item in enumerate(items) if item[0] == "WARNING"), len(items)
+        )
+        items.insert(
+            first_warning, ("PROBLEM", "No AI tool is connected to Cortex.", _FIX_REGISTER)
+        )
+    problems = sum(1 for item in items if item[0] == "PROBLEM")
+    warnings = len(items) - problems
+    counts = [
+        _plural(number, noun)
+        for number, noun in ((problems, "problem"), (warnings, "warning"))
+        if number
+    ]
+    headline = ", ".join(counts) if counts else "everything works"
+    lines = [f"Cortex Doctor {report['version']} - {headline}", ""]
+    for label, message, fix in items:
+        lines.append(f"{label:<9}{message}")
+        if fix:
+            lines.append(f"{'':<9}Fix: {fix}")
+    if items:
+        lines.append("")
+    if unconnected and connected:
+        lines.append(
+            f"Not connected to Cortex: {', '.join(unconnected)}. "
+            f"To connect them: {_FIX_REGISTER}"
+        )
+    errors = _recent_errors_line(checks)
+    if errors:
+        lines.append(errors)
+    passed = sum(1 for check in checks if check["status"] in ("OK", "SKIP", "INFO"))
+    verb = "passed or does not apply" if passed == 1 else "passed or do not apply"
+    lines.append(
+        f"{passed} other {'check' if passed == 1 else 'checks'} {verb}. "
+        "Details: cortex doctor --all"
+    )
+    if report["summary"]["exit_code"] and not problems:
+        lines.append("Exit code 1: some detected AI tools are not connected.")
+    return "\n".join(lines)
+
+
 def render_json(report: Mapping[str, Any]) -> str:
     """Render the stable machine-readable schema."""
     return json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True)
@@ -1605,6 +1970,9 @@ def build_parser(prog: str = "cortex doctor") -> argparse.ArgumentParser:
     """Build the doctor command-line parser shared with machine surface checks."""
     parser = argparse.ArgumentParser(prog=prog)
     parser.add_argument("--json", action="store_true", help="Emit stable JSON")
+    parser.add_argument(
+        "--all", action="store_true", help="List every check below the summary"
+    )
     parser.add_argument("--python", default=None, help="Python executable to inspect")
     return parser
 
@@ -1613,7 +1981,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the standalone doctor command and return its support exit code."""
     args = build_parser().parse_args(argv)
     report = run_doctor(default_context(python_exe=args.python))
-    print(render_json(report) if args.json else render_text(report))
+    if args.json:
+        print(render_json(report))
+    else:
+        print(render_summary(report))
+        if args.all:
+            print()
+            print(render_text(report))
     return int(report["summary"]["exit_code"])
 
 

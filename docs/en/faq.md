@@ -87,10 +87,12 @@ cortex doctor
 ```
 
 `cortex check` validates registered entries and paths. `cortex doctor` performs
-strictly read-only layered diagnostics and distinguishes `FAIL`, `WARN`,
-`UNKNOWN`, and `SKIP`. If the entry is missing, run
-`cortex register --clients all`, then restart the client again. Registration is
-user-scoped and preserves other MCP servers in shared files.
+strictly read-only diagnostics and says first how many problems there are and
+what to type for each. A tool you did not connect is only named on its own line
+when another one is connected, although the exit code stays 1. `cortex doctor
+--all` lists every check with `FAIL`, `WARN`, `UNKNOWN`, or `SKIP`. If the entry
+is missing, run `cortex register --clients all`, then restart the client again.
+Registration is user-scoped and preserves other MCP servers in shared files.
 
 <!-- faq:uninstall -->
 ## What does Windows uninstall remove, and how do I clean everything?
