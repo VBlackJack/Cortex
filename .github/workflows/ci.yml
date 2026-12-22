@@ -232,6 +232,13 @@ jobs:
       # dev lock, mypy also uses orjson for cache files that mypy writes itself.
       # Remove these four ignores once a fixed orjson release is locked.
       #
+      # CVE-2026-137940 affects pillow 13.0.0: the integer divide and modulo of
+      # ImageMath (`_imagingmath`) can crash the process on a crafted image. No
+      # fixed release exists. pillow cannot be removed: fastembed and pdfplumber
+      # require it, so all three locks carry it. Neither Cortex nor any package
+      # that requires pillow uses ImageMath (tests/test_dependency_policy.py
+      # checks this). Remove this ignore once a fixed pillow release is locked.
+      #
       # Scan every fully-pinned, hash-locked environment used to build or ship
       # Cortex so the runtime, release toolchain, and model fetcher are covered.
       - name: Audit every locked dependency tree for known CVEs
@@ -244,7 +251,8 @@ jobs:
             --ignore-vuln PYSEC-2026-4403 \
             --ignore-vuln PYSEC-2026-4404 \
             --ignore-vuln PYSEC-2026-4405 \
-            --ignore-vuln PYSEC-2026-4406
+            --ignore-vuln PYSEC-2026-4406 \
+            --ignore-vuln CVE-2026-137940
           python -m pip_audit -r requirements-dev.lock \
             --ignore-vuln PYSEC-2026-311 \
             --ignore-vuln CVE-2026-45830 \
@@ -253,8 +261,10 @@ jobs:
             --ignore-vuln PYSEC-2026-4403 \
             --ignore-vuln PYSEC-2026-4404 \
             --ignore-vuln PYSEC-2026-4405 \
-            --ignore-vuln PYSEC-2026-4406
-          python -m pip_audit -r requirements-model.lock
+            --ignore-vuln PYSEC-2026-4406 \
+            --ignore-vuln CVE-2026-137940
+          python -m pip_audit -r requirements-model.lock \
+            --ignore-vuln CVE-2026-137940
 
   # A failed weekly scan would otherwise only show as a red run nobody opens.
   # Keep a single open issue per failing state: comment on it when it exists.

@@ -21,6 +21,10 @@ sit in `loads` and `dumps`. chromadb is the only runtime package that requires
 orjson, it mentions it only in its HTTP client and server code, and the embedded
 client Cortex uses calls none of it. The tests below check those three facts.
 
+The pillow advisory was assessed against one exact pillow release. It sits in
+the integer divide and modulo of ImageMath, which neither Cortex nor any package
+that requires pillow mentions.
+
 Each assessment is only valid for the version it was made against, so bumping a
 pin must fail here and force the ignore list to be re-derived. The release
 workflow replays the CI scan, so both workflows must suppress the same
@@ -46,6 +50,11 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _WORKFLOWS = _REPO_ROOT / ".github" / "workflows"
 _AUDITED_CHROMADB_PIN = "chromadb==1.5.7"
 _AUDITED_ORJSON_PIN = "orjson==3.13.0"
+_AUDITED_PILLOW_PIN = "pillow==13.0.0"
+# The public module of the affected code and the compiled one behind it.
+_IMAGEMATH_RE = re.compile(r"ImageMath|_imagingmath")
+# Directories of the repository that hold no Cortex production source.
+_NON_SOURCE_DIRECTORIES = frozenset({"tests", "local", "build", "venv", "site-packages"})
 _ORJSON_LOCK_FILES = ("requirements.lock", "requirements-dev.lock")
 # Files of the audited chromadb release that mention orjson: its HTTP clients
 # and its HTTP server, none of which the embedded client runs.
@@ -76,7 +85,14 @@ _ORJSON_ADVISORIES = frozenset(
         "PYSEC-2026-4406",
     }
 )
-_ASSESSED_ADVISORIES = _CHROMADB_ADVISORIES | _ORJSON_ADVISORIES
+_PILLOW_ADVISORIES = frozenset({"CVE-2026-137940"})
+_APPLICATION_ADVISORIES = _CHROMADB_ADVISORIES | _ORJSON_ADVISORIES | _PILLOW_ADVISORIES
+_ASSESSED_BY_LOCK = {
+    "requirements.lock": _APPLICATION_ADVISORIES,
+    "requirements-dev.lock": _APPLICATION_ADVISORIES,
+    "requirements-model.lock": _PILLOW_ADVISORIES,
+}
+_ASSESSED_ADVISORIES = frozenset().union(*_ASSESSED_BY_LOCK.values())
 _AUDIT_INVOCATION_RE = re.compile(
     r"pip_audit -r (?P<lock>\S+)(?P<ignores>(?:\s*\\\s*--ignore-vuln\s+\S+)*)"
 )
@@ -259,6 +275,66 @@ def test_embedded_chroma_and_lexical_operations_never_call_orjson(
     }
 
 
+def _requirers(dependency: str) -> set[str]:
+    """Installed distributions that declare `dependency`, extras included."""
+    requiring = set()
+    for distribution in metadata.distributions():
+        for text in distribution.requires or []:
+            if canonicalize_name(Requirement(text).name) == dependency:
+                requiring.add(canonicalize_name(distribution.metadata["Name"]))
+    return requiring
+
+
+def _imagemath_mentions(distribution: str) -> set[str]:
+    """Python files of one installed distribution that mention ImageMath."""
+    files = metadata.distribution(distribution).files
+    assert files, f"No installed file list for {distribution}."
+    return {
+        f"{distribution}: {file}"
+        for file in files
+        if file.suffix == ".py"
+        and _IMAGEMATH_RE.search(Path(file.locate()).read_text(encoding="utf-8", errors="replace"))
+    }
+
+
+def test_pillow_pin_matches_the_assessed_release_in_every_lock() -> None:
+    for lock in _LOCK_FILES:
+        lines = (_REPO_ROOT / lock).read_text(encoding="utf-8").splitlines()
+        pins = [line.split()[0] for line in lines if line.startswith("pillow==")]
+        assert pins == [_AUDITED_PILLOW_PIN], (
+            f"The pillow pin in {lock} changed to {pins!r}. Check whether the "
+            "new release fixes the suppressed advisory and re-audit it before "
+            f"updating {_AUDITED_PILLOW_PIN!r} here."
+        )
+
+
+def test_no_distribution_requiring_pillow_mentions_imagemath() -> None:
+    # Control: the search does find the module in pillow itself.
+    assert _imagemath_mentions("pillow"), "The ImageMath search finds nothing."
+    requiring = _requirers("pillow")
+    assert {"fastembed", "pdfplumber"} <= requiring
+    mentions = set().union(*(_imagemath_mentions(name) for name in requiring))
+    assert mentions == set()
+
+
+def test_no_cortex_source_mentions_imagemath() -> None:
+    sources = [
+        path
+        for path in _REPO_ROOT.rglob("*.py")
+        if not any(
+            part.startswith((".", "dist")) or part in _NON_SOURCE_DIRECTORIES
+            for part in path.relative_to(_REPO_ROOT).parts[:-1]
+        )
+    ]
+    assert _REPO_ROOT / "indexer.py" in sources
+    mentions = [
+        path.relative_to(_REPO_ROOT).as_posix()
+        for path in sources
+        if _IMAGEMATH_RE.search(path.read_text(encoding="utf-8"))
+    ]
+    assert mentions == []
+
+
 def test_pillow_is_at_least_v13_in_every_lock() -> None:
     for lock in _LOCK_FILES:
         lines = (_REPO_ROOT / lock).read_text(encoding="utf-8").splitlines()
@@ -299,12 +375,7 @@ def test_ci_suppresses_exactly_the_assessed_advisories() -> None:
 
 
 def test_ci_audits_every_lock_with_its_assessed_ignores() -> None:
-    expected = {
-        "requirements.lock": _ASSESSED_ADVISORIES,
-        "requirements-dev.lock": _ASSESSED_ADVISORIES,
-        "requirements-model.lock": frozenset(),
-    }
-    assert _ignores_by_lock(_workflow()) == expected
+    assert _ignores_by_lock(_workflow()) == _ASSESSED_BY_LOCK
 
 
 def test_release_audit_suppresses_the_same_advisories_as_ci() -> None:

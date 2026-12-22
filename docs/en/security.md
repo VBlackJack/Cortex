@@ -49,13 +49,14 @@ intermediary cannot forward the token to a third-party origin.
 
 ## Ignored vulnerabilities
 
-The CI audit and the release gate explicitly ignore eight advisories. This
+The CI audit and the release gate explicitly ignore nine advisories. This
 section is the only place that lists them.
 
 | Package | Advisories | Affected code |
 |---|---|---|
 | `chromadb` 1.5.7 | `PYSEC-2026-311` (CVE-2026-45829), `CVE-2026-45830`, `CVE-2026-45831`, `CVE-2026-45833` | HTTP server, tenant layer, authorization provider |
 | `orjson` 3.13.0 | `PYSEC-2026-4403`, `PYSEC-2026-4404`, `PYSEC-2026-4405`, `PYSEC-2026-4406` | JSON reading (4403, 4405) and writing (4404, 4406) |
+| `pillow` 13.0.0 | `CVE-2026-137940` (GHSA-rr9w-vmjp-9cg9) | `ImageMath` integer divide and modulo |
 
 Cortex opens ChromaDB inside its own process. It passes the embedded
 implementation explicitly and does not read `.env` files, so neither an
@@ -68,6 +69,11 @@ ChromaDB calls it only from its HTTP client and server, and a test runs the
 embedded operations with a counting substitute that records no call. In the
 development environment only, mypy also uses it for cache files that mypy writes
 itself.
+
+The `pillow` fault can crash the process on a crafted image, but only through
+`ImageMath` operations. Neither Cortex nor any package that requires `pillow`
+uses that module, and a test checks both. This is the only advisory that also
+applies to the model fetcher lock.
 
 Each assessment is valid for the pinned version only: a new version fails the
 dependency policy tests until it is assessed again. The reasons are also

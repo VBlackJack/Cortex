@@ -89,9 +89,9 @@ non fiables :
   NuGet (`packages.lock.json` et `--locked-mode`) dans Cortex Companion.
 - **Audit de vulnérabilités en continu** : `pip_audit` sur les trois arbres
   Python et `dotnet list package --vulnerable --include-transitive` + audit
-  NuGet hebdomadaire en CI. Huit avis que l'usage embarqué n'atteint pas
-  restent ignorés explicitement (serveur HTTP ChromaDB et `orjson`), avec des
-  tests liés aux versions épinglées ; voir
+  NuGet hebdomadaire en CI. Neuf avis que Cortex n'atteint pas restent
+  ignorés explicitement (serveur HTTP ChromaDB, `orjson` et `ImageMath` de
+  Pillow), avec des tests liés aux versions épinglées ; voir
   [Vulnérabilités ignorées](security.md#vulnérabilités-ignorées).
 - **Positionnement réglementaire** :
   - **Hygiène ANSSI / NIS2** : moindre privilège par jeton personnel et liste

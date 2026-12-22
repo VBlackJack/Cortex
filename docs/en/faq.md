@@ -141,8 +141,8 @@ but knowledge-base content is not sent.
 ## Why does pip-audit ignore some vulnerabilities?
 
 Some advisories against locked packages have no usable fixed release and concern
-code that Cortex never runs: the ChromaDB HTTP server, and the `orjson`
-functions that ChromaDB calls only for HTTP. The list and the reasons are in
+code that Cortex never runs: the ChromaDB HTTP server, the `orjson` functions
+that ChromaDB calls only for HTTP, and the `ImageMath` module of Pillow. The list and the reasons are in
 [Ignored vulnerabilities](security.md#ignored-vulnerabilities).
 
 The audit still covers the entire locked transitive dependency tree, and any

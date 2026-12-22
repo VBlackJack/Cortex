@@ -52,13 +52,14 @@ le jeton vers une origine tierce.
 
 ## Vulnérabilités ignorées
 
-L'audit CI et le contrôle de release ignorent explicitement huit avis. Cette
+L'audit CI et le contrôle de release ignorent explicitement neuf avis. Cette
 section est le seul endroit qui les liste.
 
 | Paquet | Avis | Code concerné |
 |---|---|---|
 | `chromadb` 1.5.7 | `PYSEC-2026-311` (CVE-2026-45829), `CVE-2026-45830`, `CVE-2026-45831`, `CVE-2026-45833` | Serveur HTTP, couche tenant, fournisseur d'autorisation |
 | `orjson` 3.13.0 | `PYSEC-2026-4403`, `PYSEC-2026-4404`, `PYSEC-2026-4405`, `PYSEC-2026-4406` | Lecture JSON (4403, 4405) et écriture JSON (4404, 4406) |
+| `pillow` 13.0.0 | `CVE-2026-137940` (GHSA-rr9w-vmjp-9cg9) | Division entière et modulo de `ImageMath` |
 
 Cortex ouvre ChromaDB dans son propre processus. Il impose explicitement
 l'implémentation embarquée et ne lit pas les fichiers `.env` : ni une variable
@@ -72,6 +73,11 @@ chargement. ChromaDB ne l'appelle que depuis son client et son serveur HTTP, et
 un test exécute les opérations embarquées avec un substitut compteur qui
 n'enregistre aucun appel. Dans le seul environnement de développement, mypy
 l'utilise aussi pour les fichiers de cache qu'il écrit lui-même.
+
+La faille de `pillow` peut faire planter le processus sur une image forgée, mais
+uniquement via les opérations `ImageMath`. Ni Cortex ni aucun paquet qui exige
+`pillow` n'utilise ce module, et un test vérifie les deux. C'est le seul avis
+qui concerne aussi le lock de téléchargement du modèle.
 
 Chaque évaluation ne vaut que pour la version épinglée : une nouvelle version
 fait échouer les tests de politique de dépendances tant qu'elle n'est pas

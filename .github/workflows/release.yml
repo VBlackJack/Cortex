@@ -107,8 +107,10 @@ jobs:
       # The four ignored chromadb advisories all need the HTTP server, its
       # tenants, or its authorization provider. Cortex embeds PersistentClient
       # only. The four ignored orjson advisories are in its `loads` and `dumps`,
-      # which chromadb calls only from its HTTP client and server. The full
-      # justification lives next to the same gate in ci.yml.
+      # which chromadb calls only from its HTTP client and server. The ignored
+      # pillow advisory is in ImageMath, which neither Cortex nor a package that
+      # requires pillow uses. The full justification lives next to the same gate
+      # in ci.yml.
       - name: Run release gates
         run: |
           python -m ruff check .
@@ -122,7 +124,8 @@ jobs:
             --ignore-vuln PYSEC-2026-4403 \
             --ignore-vuln PYSEC-2026-4404 \
             --ignore-vuln PYSEC-2026-4405 \
-            --ignore-vuln PYSEC-2026-4406
+            --ignore-vuln PYSEC-2026-4406 \
+            --ignore-vuln CVE-2026-137940
           python -m pip_audit -r requirements-dev.lock \
             --ignore-vuln PYSEC-2026-311 \
             --ignore-vuln CVE-2026-45830 \
@@ -131,8 +134,10 @@ jobs:
             --ignore-vuln PYSEC-2026-4403 \
             --ignore-vuln PYSEC-2026-4404 \
             --ignore-vuln PYSEC-2026-4405 \
-            --ignore-vuln PYSEC-2026-4406
-          python -m pip_audit -r requirements-model.lock
+            --ignore-vuln PYSEC-2026-4406 \
+            --ignore-vuln CVE-2026-137940
+          python -m pip_audit -r requirements-model.lock \
+            --ignore-vuln CVE-2026-137940
           bash -n scripts/build_installer.sh
 
   build:

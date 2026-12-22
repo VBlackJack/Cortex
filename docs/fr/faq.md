@@ -147,7 +147,8 @@ connaissances n'est pas envoyé.
 
 Certains avis visant des paquets verrouillés n'ont pas de version corrigée
 utilisable et concernent du code que Cortex n'exécute jamais : le serveur HTTP
-ChromaDB, et les fonctions `orjson` que ChromaDB n'appelle que pour HTTP. La
+ChromaDB, les fonctions `orjson` que ChromaDB n'appelle que pour HTTP, et le
+module `ImageMath` de Pillow. La
 liste et les raisons sont dans
 [Vulnérabilités ignorées](security.md#vulnérabilités-ignorées).
 
