@@ -345,16 +345,27 @@ def test_serve_help_starts_nothing(flag: str) -> None:
     assert completed.stdout.strip().endswith("0 []")
 
 
-def test_serve_refuses_an_argument_it_does_not_have(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("shared", "started"), [(False, ["serve"]), (True, ["relay", "serve"])]
+)
+def test_serve_ignores_an_argument_and_starts(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    shared: bool,
+    started: list[str],
 ) -> None:
     calls: list[str] = []
     _patch_shared_serve(monkeypatch, calls)
     monkeypatch.setattr(cli, "relay_already_attempted", False)
+    if not shared:
+        monkeypatch.setattr(cli, "_serve_mode", lambda: cli.SERVER_MODE_PER_CLIENT)
 
-    assert cli.main(["serve", "--port"]) == EXIT_INVALID_INPUT
-    assert calls == []
-    assert "--port" in capsys.readouterr().err
+    assert cli.main(["serve", "--stdio"]) == 0
+
+    captured = capsys.readouterr()
+    assert calls == started
+    assert captured.out == ""
+    assert captured.err == "Cortex serve takes no argument, ignored: --stdio\n"
 
 
 def test_locked_status_is_still_two(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -194,3 +194,15 @@ def test_a_change_made_meanwhile_is_a_conflict_and_is_kept(
     assert sections_command.main(["add", "archive"], environ=environ) == EXIT_CONFLICT
     assert "Nothing was written" in capsys.readouterr().err
     assert config_path.read_bytes() == meanwhile
+
+
+@pytest.mark.parametrize(("name", "typed"), [("team notes", '"team notes"'), ("ops", "ops")])
+def test_the_advised_command_quotes_a_name_that_needs_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], name: str, typed: str
+) -> None:
+    environ, _path, _documents = _profile(tmp_path, included_sections=frozenset({name}))
+
+    code = sections_command.main(["add", name, "--folder", str(tmp_path)], environ=environ)
+
+    assert code == EXIT_OK
+    assert f'cortex config set-root {typed} "{tmp_path}"' in capsys.readouterr().out

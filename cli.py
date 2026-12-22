@@ -271,8 +271,9 @@ def _dispatch(namespace: argparse.Namespace, arguments: list[str]) -> int:
         if _HELP_FLAGS.intersection(arguments):
             sys.stdout.write(_SERVE_HELP)
             return EXIT_OK
-        sys.stderr.write(f"Cortex serve takes no argument: {' '.join(arguments)}\n")
-        return EXIT_INVALID_INPUT
+        # An AI tool entry may carry an argument that never did anything: refusing it
+        # would disconnect that tool. Standard output belongs to the protocol.
+        sys.stderr.write(f"Cortex serve takes no argument, ignored: {' '.join(arguments)}\n")
 
     if (
         namespace.command == "serve"

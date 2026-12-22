@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -53,6 +54,8 @@ _STATE_SEARCHED = "searched"
 _STATE_MISSING = "folder missing"
 _INDENT = "  "
 _COLUMN_GAP = 3
+# A name made of anything else must be quoted to be typed back as one argument.
+_PLAIN_ARGUMENT = re.compile(r"[\w.-]+")
 
 
 class _Refused(Exception):
@@ -186,6 +189,10 @@ def _searched_name(config: CortexUserConfig, name: str) -> str | None:
     )
 
 
+def _argument(value: str) -> str:
+    return value if _PLAIN_ARGUMENT.fullmatch(value) else f'"{value}"'
+
+
 def _add(
     name: str,
     folder: str | None,
@@ -197,7 +204,9 @@ def _add(
     if known is not None:
         message = f"{known} is already searched."
         if folder is not None:
-            message += f' To change its folder: cortex config set-root {known} "{folder}"'
+            message += (
+                f' To change its folder: cortex config set-root {_argument(known)} "{folder}"'
+            )
         return message
     if not _is_folder_name(name):
         raise _Refused(f"'{name}' is not a folder name.")
