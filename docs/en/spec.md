@@ -372,13 +372,16 @@ state; 6 means the configuration is invalid, and the document is still printed.
 interrupted sync, or a last sync that did not finish cleanly), then `current`,
 or `unknown` when there is no record and nothing differs, when the walk stopped
 at its 10 second limit, or when indexed content sits under a folder that cannot
-be read. `last_update`, `last_usable_update_at`, `changes`, `confluence`,
+be read, or when the whole documents folder is empty and the index is not.
+`last_update`, `last_usable_update_at`, `changes`, `confluence`,
 `index.documents`, `index.passages`, `knowledge_base.path` and
 `service_configuration` may be `null`; `samples` hold five names at most.
 `service_configuration` is the value the shared server sends in its opening
 reply, so a client can tell whether a running server would answer with these
-settings. Notice codes are `environment_override`, `private_config_copy` and
-`update_interrupted`; readers must ignore a code they do not know.
+settings. Notice codes are `environment_override`, `private_config_copy`,
+`update_interrupted` and `folder_empty` (the whole documents folder, named in
+`detail`, holds no file: a sync keeps what was indexed from it); readers must
+ignore a code they do not know.
 
 Each sync leaves a record in the `meta` table of the lexical index: when it
 started and ended, its result, the sections it covered, and the files that gave

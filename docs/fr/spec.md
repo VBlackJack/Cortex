@@ -386,15 +386,18 @@ et le document est tout de même affiché.
 réglages, une synchronisation interrompue, ou une dernière synchronisation qui
 ne s'est pas terminée proprement), puis `current`, ou `unknown` quand il n'y a
 aucune trace et que rien ne diffère, quand le parcours s'est arrêté à sa limite
-de 10 secondes, ou quand du contenu indexé se trouve sous un dossier illisible.
+de 10 secondes, quand du contenu indexé se trouve sous un dossier illisible, ou
+quand tout le dossier de documents est vide alors que l'index ne l'est pas.
 `last_update`, `last_usable_update_at`, `changes`, `confluence`,
 `index.documents`, `index.passages`, `knowledge_base.path` et
 `service_configuration` peuvent valoir `null` ; `samples` contient cinq noms au
 plus. `service_configuration` est la valeur que le serveur partagé envoie dans
 sa réponse d'ouverture : un client sait ainsi si un serveur en cours répondrait
 avec ces réglages. Les codes de notification sont `environment_override`,
-`private_config_copy` et `update_interrupted` ; un lecteur doit ignorer un code
-qu'il ne connaît pas.
+`private_config_copy`, `update_interrupted` et `folder_empty` (tout le dossier de
+documents, nommé dans `detail`, ne contient aucun fichier : une synchronisation
+conserve ce qui en avait été indexé) ; un lecteur doit ignorer un code qu'il ne
+connaît pas.
 
 Chaque synchronisation laisse une trace dans la table `meta` de l'index lexical :
 début et fin, résultat, sections couvertes, et fichiers qui n'ont donné aucun

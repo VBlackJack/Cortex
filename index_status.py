@@ -68,6 +68,8 @@ STATUS_WALK_BUDGET_SECONDS = 10.0
 # Time left to a walk that reached its budget to stop by itself and hand over.
 _WALK_STOP_GRACE_SECONDS = 1.0
 SAMPLE_LIMIT = 5
+# The folder holds no file any more: a sync keeps what was indexed from it.
+FOLDER_EMPTY_NOTICE = "folder_empty"
 IS_WINDOWS = os.name == "nt"
 _KB_PATH_VARIABLE = "CORTEX_KB_PATH"
 # Where Windows keeps the private copies of the profile of packaged applications.
@@ -123,12 +125,6 @@ class _Changes:
     @property
     def total(self) -> int:
         return len(self.added) + len(self.modified) + len(self.removed)
-
-
-class _Report(dict[str, Any]):
-    """The JSON report, with what only its sentences need."""
-
-    folder_emptied = False
 
 
 def _timestamp(value: object) -> str | None:
@@ -485,8 +481,8 @@ def _file_folder(environ: Mapping[str, str], config_file: Path) -> str | None:
 # -- Report --------------------------------------------------------------------
 
 
-def _empty_report(now: datetime) -> _Report:
-    report = {
+def _empty_report(now: datetime) -> dict[str, Any]:
+    return {
         "contract_version": STATUS_CONTRACT_VERSION,
         "operation": "status",
         "state": "configuration_invalid",
@@ -512,7 +508,6 @@ def _empty_report(now: datetime) -> _Report:
         "service_configuration": None,
         "notices": [],
     }
-    return _Report(report)
 
 
 def _describe_folder(
@@ -608,7 +603,7 @@ def _state(
 
 
 def _describe_sources(
-    report: _Report,
+    report: dict[str, Any],
     config: CortexUserConfig,
     index: _Index,
     environ: Mapping[str, str],
@@ -622,7 +617,8 @@ def _describe_sources(
         return
     changes = _compare(config, index, walk) if index.present else None
     if changes is not None:
-        report.folder_emptied = changes.folder_emptied
+        if changes.folder_emptied:
+            report["notices"].append(_notice(FOLDER_EMPTY_NOTICE, str(config.kb_path)))
         samples = [*changes.added, *changes.modified, *changes.removed]
         report["changes"] = {
             "complete": walk.complete,
@@ -719,7 +715,7 @@ def _outdated_sentence(report: Mapping[str, Any]) -> str:
 
 def folder_emptied(report: Mapping[str, Any]) -> bool:
     """True when a sync would keep what was indexed from a folder that is now empty."""
-    return isinstance(report, _Report) and report.folder_emptied
+    return any(item["code"] == FOLDER_EMPTY_NOTICE for item in report["notices"])
 
 
 def _rebuild_sentence(rebuild: Mapping[str, Any]) -> str:
@@ -780,6 +776,7 @@ def notice_sentence(notice: Mapping[str, str]) -> str:
 
 
 __all__ = [
+    "FOLDER_EMPTY_NOTICE",
     "IS_WINDOWS",
     "SAMPLE_LIMIT",
     "STATUS_CONTRACT_VERSION",

@@ -332,7 +332,12 @@ def test_an_emptied_folder_is_not_counted_as_deleted(
         "the folder is empty, and what was indexed from it is kept."
     )
     assert "Next:" not in text
+    assert report["notices"] == [{"code": "folder_empty", "detail": str(installation.kb)}]
+    # The first line says it: no notice line repeats it.
+    assert "folder_empty" not in text
     assert installation.sync().errors[0].code == "vault_empty"
+    installation.note("kept.md")
+    assert installation.status()["notices"] == []
 
 
 def test_an_emptied_section_is_counted_as_deleted(installation: _Installation) -> None:
@@ -342,6 +347,7 @@ def test_an_emptied_section_is_counted_as_deleted(installation: _Installation) -
     report = installation.status()
 
     assert (report["state"], _counts(report)) == ("outdated", (0, 0, 1))
+    assert report["notices"] == []
 
 
 def test_collected_pages_are_not_compared_with_the_folder(

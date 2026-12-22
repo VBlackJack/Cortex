@@ -25,7 +25,13 @@ from typing import Any
 
 from confluence_writer.constants import EXIT_INVALID_INPUT, EXIT_OK
 from index_record import parse_time
-from index_status import build_status, folder_emptied, headline, notice_sentence
+from index_status import (
+    FOLDER_EMPTY_NOTICE,
+    build_status,
+    folder_emptied,
+    headline,
+    notice_sentence,
+)
 
 _NEXT_SYNC = "Next: cortex sync"
 _NEXT_REBUILD = "Next: cortex sync, which explains how to rebuild the index"
@@ -88,7 +94,12 @@ def render_text(report: Mapping[str, Any]) -> str:
         lines.append(
             f"Could not be read ({unreadable['count']}): {', '.join(unreadable['samples'])}"
         )
-    lines.extend(notice_sentence(notice) for notice in report["notices"])
+    # The first line already says that the folder is empty.
+    lines.extend(
+        notice_sentence(notice)
+        for notice in report["notices"]
+        if notice["code"] != FOLDER_EMPTY_NOTICE
+    )
     step = _next_step(report)
     if step:
         lines.append(step)
