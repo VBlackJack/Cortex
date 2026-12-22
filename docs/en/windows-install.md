@@ -149,27 +149,22 @@ Running a newer `Cortex-Setup.exe` over an existing installation upgrades it in
 place. With the default Keep choice (see Reinstall and reset below), it keeps
 the configuration, the index, and the document folder.
 
-Quit every AI application that uses Cortex before you start: Claude Desktop,
-Claude Code, VS Code, Codex, Gemini, LM Studio, Antigravity, Cursor, and
-Windsurf. The installer stops the shared service and closes the running
-`cortex.exe` processes, but an AI application that stays open starts its
-Cortex server again within seconds. That new process locks `cortex.exe`, and
-the file copy fails:
+Your AI applications may stay open. Setup closes Cortex, says so at the end and
+in its log, and you then restart those applications to use Cortex again. If
+something blocks the upgrade, nothing changes and the previous version keeps
+working.
 
-- the wizard reports a file error: quit the application, then retry the copy
-  (do not skip the file);
-- a silent install aborts with exit code 5 and rolls back. The previous version
-  stays installed and keeps working.
+Start Setup from File Explorer, not from inside an AI application: it refuses to
+run there, because Cortex would be installed where nothing else can see it.
 
-Check that no Cortex process is left before you run the installer:
+The exit codes of a silent upgrade:
 
-```powershell
-Get-Process cortex -ErrorAction SilentlyContinue
-```
-
-The command prints nothing once every client is closed and, if the shared
-service is enabled, after `cortex daemon stop --wait`. Reopen the AI
-applications once the installer has finished.
+- `7`: Setup refused before changing anything, for example while your documents
+  are being indexed;
+- `3`: something in the installation folder was in use, so the previous version
+  was put back; the log names it;
+- `20`: the new version is installed, but the automatic setup failed. Run
+  Cortex Doctor.
 
 ## Reinstall and reset
 
@@ -177,7 +172,9 @@ When `%APPDATA%\Cortex\config.toml` already exists, the wizard offers two
 choices:
 
 - `Keep my current configuration` is the conservative default. The existing
-  folder, mode, and index stay intact; Cortex registers clients without indexing.
+  folder, mode, and index stay intact, and nothing is indexed. An upgrade
+  refreshes the clients that already use Cortex; an installation after an
+  uninstall connects them all again.
 - `Reset configuration` removes only Cortex's configuration and generated data
   under `%LOCALAPPDATA%\Cortex`, then applies the folder and mode selected in
   the wizard. The document folder is never deleted.

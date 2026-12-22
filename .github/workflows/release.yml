@@ -487,7 +487,7 @@ jobs:
       - name: Install Inno Setup
         if: runner.os == 'Windows'
         shell: pwsh
-        run: choco install innosetup --no-progress -y
+        run: choco install innosetup --version=6.6.0 --allow-downgrade --no-progress -y
 
       - name: Prepare verified embedded model payload
         if: runner.os == 'Windows'
@@ -737,6 +737,95 @@ jobs:
             throw "Installed JSON search did not return the offline smoke document."
           }
           Write-Output "Offline installer embedding and reranker smoke passed."
+
+      # The same installer again, over itself, while a client keeps relaunching
+      # its server as an AI application does.
+      - name: Upgrade the installation while a client relaunches Cortex
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          HF_HUB_OFFLINE: "1"
+        run: |
+          $installedRoot = Join-Path $env:LOCALAPPDATA "Programs\Cortex"
+          $installed = Join-Path $installedRoot "cortex.exe"
+          $versionBefore = (& $installed --version).Trim()
+          $upgradeLog = Join-Path $env:RUNNER_TEMP "cortex-upgrade.log"
+          $clients = [System.Collections.Generic.List[System.Diagnostics.Process]]::new()
+
+          function Start-CortexClient {
+            $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+            $startInfo.FileName = $installed
+            [void]$startInfo.ArgumentList.Add("serve")
+            $startInfo.UseShellExecute = $false
+            $startInfo.RedirectStandardInput = $true
+            try {
+              $clients.Add([System.Diagnostics.Process]::Start($startInfo))
+            }
+            catch {
+              # Refused while Setup has moved the program aside.
+              Write-Verbose "Cortex client could not start: $_"
+            }
+          }
+
+          try {
+            Start-CortexClient
+            Start-Sleep -Seconds 5
+            if ($clients.Count -eq 0 -or $clients[0].HasExited) {
+              throw "The Cortex client did not stay alive before the upgrade."
+            }
+            $upgrade = Start-Process `
+              -FilePath "dist-installer\Cortex-Setup.exe" `
+              -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=`"$upgradeLog`"" `
+              -PassThru -WindowStyle Hidden
+            $null = $upgrade.Handle
+            $deadline = (Get-Date).AddMinutes(10)
+            while (-not $upgrade.HasExited) {
+              if ((Get-Date) -gt $deadline) {
+                Stop-Process -Id $upgrade.Id -Force
+                throw "The upgrade did not finish in time."
+              }
+              if ($clients[$clients.Count - 1].HasExited) {
+                Start-CortexClient
+              }
+              Start-Sleep -Milliseconds 200
+            }
+          }
+          finally {
+            foreach ($client in $clients) {
+              if (-not $client.HasExited) {
+                Stop-Process -Id $client.Id -Force -ErrorAction SilentlyContinue
+              }
+            }
+          }
+          if ($upgrade.ExitCode -ne 0) {
+            Get-Content -LiteralPath $upgradeLog
+            throw "Upgrade under a relaunching client failed with exit code $($upgrade.ExitCode)."
+          }
+          if ((& $installed --version).Trim() -cne $versionBefore) {
+            throw "The upgraded cortex.exe does not report version $versionBefore."
+          }
+          foreach ($required in @(
+            "Companion\CortexCompanion.exe",
+            "Converters\ConfluenceRAGBuilder.Console.exe",
+            "_internal\base_library.zip"
+          )) {
+            if (-not (Test-Path -LiteralPath (Join-Path $installedRoot $required) -PathType Leaf)) {
+              throw "The upgrade lost a required file: $required"
+            }
+          }
+          $leftovers = @(
+            Get-ChildItem -LiteralPath $installedRoot, (Join-Path $env:LOCALAPPDATA "Cortex") |
+              Where-Object { $_.Name -like "*.retired*" -or $_.Name -like "upgrade-state*" }
+          )
+          if ($leftovers.Count -ne 0) {
+            throw "The upgrade left files behind: $($leftovers.FullName -join ', ')"
+          }
+          [string]$jsonSearchText = (& $installed search "offline installer smoke" --json) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or ($jsonSearchText | ConvertFrom-Json).status -cne "succeeded") {
+            throw "Search failed after the upgrade."
+          }
+          & $installed daemon stop
+          Write-Output "Upgrade under a relaunching client passed."
 
       - name: Sign Windows installer when a certificate is configured
         if: runner.os == 'Windows'

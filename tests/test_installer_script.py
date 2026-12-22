@@ -26,6 +26,7 @@ import setup_wizard
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "packaging" / "windows" / "cortex-installer.iss"
+UPGRADE_GUARD = ROOT / "packaging" / "windows" / "upgrade-guard.iss"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 CONVERTER_SOURCE_ARCHIVE = (
     ROOT
@@ -58,6 +59,14 @@ def test_installer_runs_setup_without_a_shell_and_checks_failure() -> None:
 
     assert "SetEnvironmentVariableW@kernel32.dll stdcall" in script
     assert "Parameters := 'setup --yes --clients all --no-index'" in script
+    assert "Parameters := 'setup --yes --clients registered --no-index'" in script
+    # Only a real upgrade narrows the clients: an uninstall unregistered them all.
+    assert (
+        "if KeepExistingConfiguration and InstalledProgramReplaced then\n"
+        "    Parameters := 'setup --yes --clients registered --no-index'\n"
+        "  else\n"
+        "    Parameters := 'setup --yes --clients all --no-index';"
+    ) in script
     assert "ShouldIndexNow" not in script
     assert "IndexNowCheckBox" not in script
     assert "CustomMessage('IndexAfterInstall')" in script
@@ -144,19 +153,23 @@ def test_installer_stops_daemon_on_upgrade_and_deletes_daemon_state_on_uninstall
     script = INSTALLER.read_text(encoding="utf-8")
 
     assert "procedure StopCortexDaemon;" in script
+    assert "'daemon stop --wait'" in script
     assert "'daemon stop'" in script
     assert "[UninstallDelete]" in script
     assert 'Type: filesandordirs; Name: "{localappdata}\\Cortex\\daemon"' in script
     prepare = script[
         script.index("function PrepareToInstall") : script.index("function NormalizePathEntry")
     ]
-    assert prepare.count("StopCortexDaemon;") == 2
+    # One call, after every refusal, for a kept and a new configuration alike.
+    assert prepare.count("StopCortexDaemon;") == 1
+    for refusal in ("CheckModeSwitches", "StartedInsidePackagedApp", "PrepareUpgrade"):
+        assert prepare.index(refusal) < prepare.index("StopCortexDaemon;")
 
 
 def test_release_builds_and_attaches_windows_installer() -> None:
     workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
 
-    assert "choco install innosetup --no-progress -y" in workflow
+    assert "choco install innosetup --version=6.6.0 " in workflow
     assert "packaging\\windows\\build_installer.py" in workflow
     assert "--app-version $version" in workflow
     assert "--model-payload-dir $env:CORTEX_MODEL_PAYLOAD_DIR" in workflow
@@ -200,15 +213,16 @@ def test_installer_copies_the_validated_executable_directory_into_app() -> None:
 
     assert "#ifndef CortexPayloadDir" in script
     assert (
-        'Source: "{#CortexPayloadDir}\\*"; DestDir: "{app}"; '
+        'Source: "{#CortexPayloadDir}\\*"; DestDir: "{app}"; Excludes: "\\cortex.exe"; '
         "Flags: ignoreversion recursesubdirs createallsubdirs"
     ) in script
     assert 'dist\\cortex.exe"' not in script
-    install_delete = script[script.index("[InstallDelete]") : script.index("[Files]")]
-    assert 'Type: filesandordirs; Name: "{app}\\_internal"' in install_delete
-    assert 'Type: filesandordirs; Name: "{app}\\Companion"' in install_delete
-    assert 'Type: filesandordirs; Name: "{app}\\Converters"' in install_delete
-    assert "models" not in install_delete.lower()
+    # The program is copied last, so no client can start a half installed version.
+    files = script[script.index("[Files]") : script.index("[Icons]")]
+    entries = [line for line in files.splitlines() if line.startswith("Source:")]
+    assert entries[-1] == (
+        'Source: "{#CortexPayloadDir}\\cortex.exe"; DestDir: "{app}"; Flags: ignoreversion'
+    )
     assert "UninstallDisplayIcon={app}\\cortex.exe" in script
     assert "ExpandConstant('{app}\\cortex.exe')" in script
 
@@ -234,7 +248,8 @@ def test_installer_embeds_and_launches_the_version_checked_companion() -> None:
     assert 'Filename: "{app}\\Companion\\CortexCompanion.exe"' in script
     assert "Flags: nowait postinstall skipifsilent" in script
     assert "Check: ShouldLaunchCompanion" in script
-    assert "CloseApplicationsFilter=cortex.exe,CortexCompanion.exe" in script
+    assert "CloseApplications=no" in script
+    assert "CloseApplicationsFilter" not in script
 
 
 def test_installer_embeds_the_capability_checked_confluence_converter() -> None:
@@ -352,15 +367,20 @@ def test_release_smokes_installed_embedding_and_reranker_offline() -> None:
     assert "licenses\\THIRD_PARTY_NOTICES.md" in workflow
 
 
-@pytest.mark.parametrize("existing,reset", [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(
+    "existing,reset,clients",
+    [(False, False, "all"), (True, False, "registered"), (True, True, "all")],
+)
 def test_installer_setup_command_never_calls_indexer(
-    monkeypatch: pytest.MonkeyPatch, existing: bool, reset: bool
+    monkeypatch: pytest.MonkeyPatch, existing: bool, reset: bool, clients: str
 ) -> None:
     """Exercise the shipped command through CLI parsing and setup orchestration."""
     script = INSTALLER.read_text(encoding="utf-8")
-    match = re.search(r"Parameters := '(setup [^']+)';", script)
-    assert match is not None
-    arguments = match.group(1).split()[1:]
+    commands = {
+        command.split()[command.split().index("--clients") + 1]: command
+        for command in re.findall(r"Parameters := '(setup [^']+)'", script)
+    }
+    arguments = commands[clients].split()[1:]
     if reset:
         arguments.append("--reset")
     calls: list[str] = []
@@ -370,7 +390,7 @@ def test_installer_setup_command_never_calls_indexer(
         pytest.fail("Installation must never start indexing")
 
     def run(plan: setup_wizard.SetupPlan) -> setup_wizard.SetupResult:
-        assert plan.clients == "all"
+        assert plan.clients == clients
         assert plan.reset is reset
         return original_run(
             plan,
@@ -399,8 +419,9 @@ def test_installer_supports_validated_profile_switch_and_apply_step() -> None:
     prepare = script[
         script.index("function PrepareToInstall") : script.index("function NormalizePathEntry")
     ]
+    # A profile is read whether or not the configuration is kept.
     assert prepare.index("CommandLineValue('PROFILE')") < prepare.index(
-        "if KeepExistingConfiguration then"
+        "if not KeepExistingConfiguration then"
     )
     cur_step = script[
         script.index("procedure CurStepChanged") : script.index("procedure CurPageChanged")
@@ -435,3 +456,69 @@ def test_installer_streamlines_wizard_with_advanced_options_and_home_sync_hint()
     assert "Mettre à jour mes documents depuis l'écran Accueil de Cortex Companion" in script
     assert "IndexModePage.ID" in script
     assert "ServerModePage.ID" in script
+
+
+def test_installer_upgrades_through_the_shared_reversible_step() -> None:
+    """The rehearsal proves the routine; this pins the product wiring to it."""
+    script = INSTALLER.read_text(encoding="utf-8")
+
+    assert "[InstallDelete]" not in script
+    assert "SetupMutex=CortexSetup" in script
+    assert '#include "upgrade-guard.iss"' in script
+    assert "GuardSkipPackagedAppTest" not in script
+
+    def body(name: str, following: str) -> str:
+        return script[script.index(name) : script.index(following)]
+
+    cur_step = body("procedure CurStepChanged", "procedure CurPageChanged")
+    assert cur_step.index("ssInstall") < cur_step.index("RetireInstalledVersion")
+    assert cur_step.index("RetireInstalledVersion") < cur_step.index("Abort;")
+    assert cur_step.index("ssPostInstall") < cur_step.index("CommitUpgrade;")
+    assert cur_step.index("CommitUpgrade;") < cur_step.index("RunCortexSetup;")
+    deinitialize = body("procedure DeinitializeSetup", "function GetCustomSetupExitCode")
+    assert "AbandonUpgrade;" in deinitialize
+    uninstall = script[script.index("procedure CurUninstallStepChanged") :]
+    assert uninstall.index("unregister --yes --clients all") < uninstall.index(
+        "RemoveRunningPrograms;"
+    )
+
+
+def test_upgrade_guard_protects_every_installed_item() -> None:
+    guard = UPGRADE_GUARD.read_text(encoding="utf-8")
+
+    for name in (
+        '"cortex.exe"',
+        '"CortexCompanion.exe"',
+        '"ConfluenceRAGBuilder.Console.exe"',
+        "'_internal'",
+        "'Companion'",
+        "'Converters'",
+        "'models'",
+    ):
+        assert name in guard
+    # The user's folder may hold a licenses folder of its own: never moved or deleted.
+    assert "'licenses'" not in guard
+    for script in (INSTALLER, UPGRADE_GUARD):
+        assert "{app}\\licenses." not in script.read_text(encoding="utf-8")
+    uninstall_delete = INSTALLER.read_text(encoding="utf-8")
+    uninstall_delete = uninstall_delete[
+        uninstall_delete.index("[UninstallDelete]") : uninstall_delete.index("[Files]")
+    ]
+    assert "licenses" not in uninstall_delete
+
+
+def test_installer_hands_cortex_setup_an_existing_absolute_folder() -> None:
+    """cortex setup refuses a missing folder, and runs from the application folder."""
+    script = INSTALLER.read_text(encoding="utf-8")
+
+    selected = script[
+        script.index("function SelectedKnowledgeBasePath") : script.index(
+            "function ResetConfigurationRequested"
+        )
+    ]
+    assert "Result := ExpandFileName(Result);" in selected
+    prepare = script[
+        script.index("function PrepareToInstall") : script.index("function NormalizePathEntry")
+    ]
+    assert "KnowledgeBasePath := SelectedKnowledgeBasePath;" in prepare
+    assert "ForceDirectories(KnowledgeBasePath)" in prepare

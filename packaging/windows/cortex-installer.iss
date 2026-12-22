@@ -68,8 +68,9 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 SetupLogging=yes
-CloseApplications=force
-CloseApplicationsFilter=cortex.exe,CortexCompanion.exe
+; Setup closes Cortex itself; the Restart Manager only closes what is running once.
+CloseApplications=no
+SetupMutex=CortexSetup
 #ifdef InstallerSignTool
 SignTool={#InstallerSignTool}
 SignedUninstaller=yes
@@ -166,25 +167,39 @@ french.ProfilePageCaption=Profil d'équipe (facultatif)
 french.ProfilePageDescription=Importez éventuellement un fichier de profil partagé (.toml) préparé par votre équipe.
 french.ProfilePageSubCaption=Laissez vide pour une configuration personnelle, ou sélectionnez un fichier de profil d'équipe.
 french.ProfilePageLabel=Fichier de profil d'équipe (.toml) :
-
-[InstallDelete]
-; Drop the runtime of a previous directory build so no stale module survives an upgrade.
-Type: filesandordirs; Name: "{app}\_internal"
-; Both payload folders are reinstalled recursively by the files section; clearing them drops files a newer build no longer ships.
-Type: filesandordirs; Name: "{app}\Companion"
-Type: filesandordirs; Name: "{app}\Converters"
+english.PackagedAppRefused=Setup was started from inside another application, so Cortex would be installed where nothing else can see it. Close Setup, then start it from File Explorer.
+english.IndexUpdateRunning=Cortex is updating your documents right now. Nothing was changed. Run Setup again when the update is finished.
+english.UpgradeBlockedItem=Setup could not replace %1 because it is in use. Nothing was changed: the previous version still works. Close what is using it, then run Setup again.
+english.UpgradeBlockedProgram=Still running: %1 (process %2).
+english.UpgradeRestoreFailed=Setup could not put the previous version back completely. Restart the computer, then run Setup again.
+english.SessionsClosed=Setup closed %1 Cortex sessions: restart your open AI applications to use Cortex again.
+french.PackagedAppRefused=L'installeur a été lancé depuis une autre application : Cortex serait installé à un endroit que les autres programmes ne voient pas. Fermez l'installeur, puis lancez-le depuis l'Explorateur de fichiers.
+french.IndexUpdateRunning=Cortex est en train de mettre à jour vos documents. Rien n'a été modifié. Relancez l'installeur quand la mise à jour est terminée.
+french.UpgradeBlockedItem=L'installeur n'a pas pu remplacer %1, qui est en cours d'utilisation. Rien n'a été modifié : la version précédente fonctionne toujours. Fermez ce qui l'utilise, puis relancez l'installeur.
+french.UpgradeBlockedProgram=Encore en cours d'exécution : %1 (processus %2).
+french.UpgradeRestoreFailed=L'installeur n'a pas pu remettre entièrement la version précédente. Redémarrez l'ordinateur, puis relancez l'installeur.
+french.SessionsClosed=L'installeur a fermé %1 sessions Cortex : redémarrez vos applications IA ouvertes pour utiliser de nouveau Cortex.
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\Cortex\daemon"
+; Leftovers of an upgrade that was interrupted or could not delete the old version.
+Type: files; Name: "{app}\upgrade-state.ini*"
+Type: filesandordirs; Name: "{app}\cortex.exe.retired*"
+Type: filesandordirs; Name: "{app}\_internal.retired*"
+Type: filesandordirs; Name: "{app}\Companion.retired*"
+Type: filesandordirs; Name: "{app}\Converters.retired*"
+Type: filesandordirs; Name: "{localappdata}\Cortex\models.retired*"
 
 [Files]
-Source: "{#CortexPayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#CortexPayloadDir}\*"; DestDir: "{app}"; Excludes: "\cortex.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\dist\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#CompanionPayloadDir}\*"; DestDir: "{app}\Companion"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#ConverterPayloadDir}\*"; DestDir: "{app}\Converters"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#ModelPayloadDir}\*"; DestDir: "{localappdata}\Cortex\models"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\LICENSE"; DestDir: "{localappdata}\Cortex\models\licenses"; DestName: "Apache-2.0.txt"; Flags: ignoreversion
 Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{localappdata}\Cortex\models\licenses"; Flags: ignoreversion
+; Keep last: no client can start the program before everything it needs is there.
+Source: "{#CortexPayloadDir}\cortex.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Cortex Companion"; Filename: "{app}\Companion\CortexCompanion.exe"; WorkingDir: "{app}\Companion"
@@ -195,6 +210,8 @@ Name: "{group}\Cortex Sync"; Filename: "{cmd}"; Parameters: "/k """"{app}\cortex
 Filename: "{app}\Companion\CortexCompanion.exe"; Description: "{cm:LaunchProgram,Cortex Companion}"; WorkingDir: "{app}\Companion"; Flags: nowait postinstall skipifsilent; Check: ShouldLaunchCompanion
 
 [Code]
+#include "upgrade-guard.iss"
+
 var
   ReinstallPage: TInputOptionWizardPage;
   KnowledgeBasePage: TInputDirWizardPage;
@@ -239,6 +256,9 @@ begin
     Result := Trim(KnowledgeBasePage.Values[0]);
   if Result = '' then
     Result := ExpandConstant('{userdocs}\Cortex-KB');
+  { cortex setup runs from the application folder and refuses a folder it cannot
+    find, so a relative /KBPATH must mean the same place for both. }
+  Result := ExpandFileName(Result);
 end;
 
 function ResetConfigurationRequested: Boolean;
@@ -420,30 +440,59 @@ begin
        ((PageID = SectionsPage.ID) and (IndexModePage.SelectedValueIndex = 0)));
 end;
 
-procedure StopCortexDaemon;
+function RunCortexDaemonStop(const Parameters: String): Boolean;
 var
-  ExecutablePath: String;
   ResultCode: Integer;
 begin
-  ExecutablePath := ExpandConstant('{app}\cortex.exe');
-  if not FileExists(ExecutablePath) then
-    Exit;
-
-  if not Exec(
-    ExecutablePath,
-    'daemon stop',
+  Result := Exec(
+    ExpandConstant('{app}\cortex.exe'),
+    Parameters,
     ExpandConstant('{app}'),
     SW_HIDE,
     ewWaitUntilTerminated,
     ResultCode
-  ) then
-  begin
-    Log('Cortex daemon stop did not launch; continuing.');
-  end
-  else if ResultCode <> 0 then
-  begin
-    Log('Cortex daemon stop returned exit code ' + IntToStr(ResultCode) + '; continuing.');
-  end;
+  ) and (ResultCode = 0);
+  if not Result then
+    Log('Cortex ' + Parameters + ' failed with code ' + IntToStr(ResultCode) + '; continuing.');
+end;
+
+procedure StopCortexDaemon;
+begin
+  if not FileExists(ExpandConstant('{app}\cortex.exe')) then
+    Exit;
+
+  { Older versions reject --wait. Whatever survives is closed afterwards. }
+  if not RunCortexDaemonStop('daemon stop --wait') then
+    RunCortexDaemonStop('daemon stop');
+end;
+
+procedure InitCortexUpgradeGuard;
+begin
+  InitUpgradeGuard(
+    ExpandConstant('{app}'),
+    ExpandConstant('{localappdata}\Cortex'),
+    ExpandConstant('{localappdata}\Cortex\chroma_db.write.lock')
+  );
+end;
+
+{ Every switch is checked before anything changes, also when it has no effect. }
+function CheckModeSwitches: String;
+var
+  IndexMode: String;
+  ServerMode: String;
+begin
+  Result := '';
+  IndexMode := Lowercase(CommandLineValue('INDEXMODE'));
+  ServerMode := Lowercase(CommandLineValue('SERVERMODE'));
+  if (IndexMode <> '') and (IndexMode <> 'whole') and (IndexMode <> 'sections') then
+    Result := CustomMessage('IndexModeFailed')
+  else if (ServerMode <> '') and (ServerMode <> 'shared') and
+          (ServerMode <> 'per-client') then
+    Result := CustomMessage('ServerModeFailed')
+  else if KeepExistingConfiguration and
+          ((IndexMode <> '') or (ServerMode <> '') or
+           (CommandLineValue('SECTIONS') <> '') or (CommandLineValue('KBPATH') <> '')) then
+    Log('The configuration is kept: /KBPATH, /INDEXMODE, /SECTIONS and /SERVERMODE have no effect.');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -471,32 +520,35 @@ begin
       Exit;
     end;
   end;
-  if KeepExistingConfiguration then
+  Result := CheckModeSwitches;
+  if Result <> '' then
+    Exit;
+  KnowledgeBasePath := '';
+  if not KeepExistingConfiguration then
   begin
-    KnowledgeBasePath := '';
-    StopCortexDaemon;
+    KnowledgeBasePath := SelectedKnowledgeBasePath;
+    if (SelectedIndexMode = 'sections') and (Trim(SelectedSections) = '') then
+    begin
+      Result := CustomMessage('SectionsFailed');
+      Exit;
+    end;
+  end;
+  if StartedInsidePackagedApp(ExpandConstant('{userappdata}')) then
+  begin
+    Result := CustomMessage('PackagedAppRefused');
     Exit;
   end;
-  KnowledgeBasePath := SelectedKnowledgeBasePath;
-  if (SelectedIndexMode <> 'whole') and (SelectedIndexMode <> 'sections') then
-  begin
-    Result := CustomMessage('IndexModeFailed');
+  InitCortexUpgradeGuard;
+  Result := PrepareUpgrade;
+  if Result <> '' then
     Exit;
-  end;
-  if (SelectedIndexMode = 'sections') and (Trim(SelectedSections) = '') then
+  if (KnowledgeBasePath <> '') and not DirExists(KnowledgeBasePath) and
+     not ForceDirectories(KnowledgeBasePath) then
   begin
-    Result := CustomMessage('SectionsFailed');
-    Exit;
-  end;
-  if (SelectedServerMode <> 'shared') and (SelectedServerMode <> 'per-client') then
-  begin
-    Result := CustomMessage('ServerModeFailed');
-    Exit;
-  end;
-  if not DirExists(KnowledgeBasePath) and not ForceDirectories(KnowledgeBasePath) then
     Result := CustomMessage('DirectoryFailed') + #13#10 + KnowledgeBasePath;
-  if Result = '' then
-    StopCortexDaemon;
+    Exit;
+  end;
+  StopCortexDaemon;
 end;
 
 function NormalizePathEntry(const Value: String): String;
@@ -686,7 +738,12 @@ begin
   end;
 
   WizardForm.StatusLabel.Caption := CustomMessage('Configuring');
-  Parameters := 'setup --yes --clients all --no-index';
+  { An upgrade only refreshes the clients that already use Cortex. After an
+    uninstall none does any more, so they are all connected again. }
+  if KeepExistingConfiguration and InstalledProgramReplaced then
+    Parameters := 'setup --yes --clients registered --no-index'
+  else
+    Parameters := 'setup --yes --clients all --no-index';
   if ResetConfiguration then
     Parameters := Parameters + ' --reset';
   if not Exec(
@@ -732,9 +789,24 @@ begin
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Blocked: String;
 begin
+  if CurStep = ssInstall then
+  begin
+    Blocked := RetireInstalledVersion;
+    if Blocked <> '' then
+    begin
+      SuppressibleMsgBox(Blocked, mbError, MB_OK, IDOK);
+      Abort;
+    end;
+  end;
   if CurStep = ssPostInstall then
   begin
+    { From here the new version is the installed one, even if setup fails. }
+    CommitUpgrade;
+    if GuardClosedSessions > 0 then
+      Log(FmtMessage(CustomMessage('SessionsClosed'), [IntToStr(GuardClosedSessions)]));
     RunCortexSetup;
     if not SetupFailed then
       RunProfileApply;
@@ -743,9 +815,21 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if (CurPageID = wpFinished) and not SetupFailed then
-    WizardForm.FinishedLabel.Caption :=
-      CustomMessage('IndexAfterInstall');
+  if CurPageID = wpFinished then
+  begin
+    if not SetupFailed then
+      WizardForm.FinishedLabel.Caption :=
+        CustomMessage('IndexAfterInstall');
+    if GuardClosedSessions > 0 then
+      WizardForm.FinishedLabel.Caption :=
+        WizardForm.FinishedLabel.Caption + #13#10#13#10 +
+        FmtMessage(CustomMessage('SessionsClosed'), [IntToStr(GuardClosedSessions)]);
+  end;
+end;
+
+procedure DeinitializeSetup;
+begin
+  AbandonUpgrade;
 end;
 
 function GetCustomSetupExitCode: Integer;
@@ -895,5 +979,7 @@ begin
       );
     end;
   end;
+  InitCortexUpgradeGuard;
+  RemoveRunningPrograms;
   RemoveAppFromUserPath;
 end;

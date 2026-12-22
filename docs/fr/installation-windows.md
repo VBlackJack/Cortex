@@ -160,35 +160,32 @@ Lancer un `Cortex-Setup.exe` plus récent sur une installation existante la met
 remise à zéro plus bas), elle conserve la configuration, l'index et le dossier
 de documents.
 
-Avant de commencer, quitter toutes les applications IA qui utilisent Cortex :
-Claude Desktop, Claude Code, VS Code, Codex, Gemini, LM Studio, Antigravity,
-Cursor et Windsurf. L'installeur arrête le service partagé et ferme les
-processus `cortex.exe` en cours, mais une application IA restée ouverte relance
-son serveur Cortex en quelques secondes. Ce nouveau processus verrouille
-`cortex.exe`, et la copie du fichier échoue :
+Les applications IA peuvent rester ouvertes. L'installeur ferme Cortex, le
+signale à la fin et dans son journal, et il faut alors redémarrer ces
+applications pour utiliser de nouveau Cortex. Si quelque chose bloque la mise à
+jour, rien ne change et la version précédente continue de fonctionner.
 
-- l'assistant signale une erreur de fichier : quitter l'application, puis
-  relancer la copie (ne pas ignorer le fichier) ;
-- une installation silencieuse s'arrête avec le code de sortie 5 et annule ses
-  modifications. La version précédente reste installée et continue de
-  fonctionner.
+Lancer l'installeur depuis l'Explorateur de fichiers, pas depuis une application
+IA : il refuse de s'y exécuter, car Cortex serait installé à un endroit que les
+autres programmes ne voient pas.
 
-Vérifier qu'il ne reste aucun processus Cortex avant de lancer l'installeur :
+Les codes de sortie d'une mise à jour silencieuse :
 
-```powershell
-Get-Process cortex -ErrorAction SilentlyContinue
-```
-
-La commande n'affiche rien une fois tous les clients fermés et, si le service
-partagé est activé, après `cortex daemon stop --wait`. Rouvrir les applications
-IA une fois l'installeur terminé.
+- `7` : l'installeur a refusé avant toute modification, par exemple pendant
+  l'indexation des documents ;
+- `3` : un élément du dossier d'installation était en cours d'utilisation, la
+  version précédente a donc été remise en place ; le journal le nomme ;
+- `20` : la nouvelle version est installée, mais la configuration automatique a
+  échoué. Lancer Cortex Doctor.
 
 ## Réinstallation et remise à zéro
 
 Si `%APPDATA%\Cortex\config.toml` existe déjà, l'assistant propose deux choix :
 
 - `Garder ma configuration` est le défaut prudent. Le dossier, le mode et
-  l'index existants sont conservés ; Cortex réenregistre les clients sans indexer.
+  l'index existants sont conservés, et rien n'est indexé. Une mise à jour
+  réenregistre les clients qui utilisent déjà Cortex ; une installation après
+  une désinstallation les connecte tous de nouveau.
 - `Reinitialiser` supprime uniquement la configuration Cortex et les données
   générées sous `%LOCALAPPDATA%\Cortex`, puis applique le dossier et le mode
   choisis dans l'assistant. Le dossier de documents n'est jamais supprimé.
