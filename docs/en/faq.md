@@ -138,18 +138,16 @@ first use if its cache is empty. Revisions and required files are pinned in
 but knowledge-base content is not sent.
 
 <!-- faq:pip-audit -->
-## Why does pip-audit ignore PYSEC-2026-311 for ChromaDB?
+## Why does pip-audit ignore some vulnerabilities?
 
-`PYSEC-2026-311` (`CVE-2026-45829`) is a pre-authentication remote code
-execution issue in the ChromaDB HTTP server through the REST API with
-`trust_remote_code=true`. Cortex does not use that path: it only uses embedded
-`chromadb.PersistentClient`, with no REST server or `HttpClient`, and fixed local
-ONNX models through FastEmbed.
+Some advisories against locked packages have no usable fixed release and concern
+code that Cortex never runs: the ChromaDB HTTP server, the `orjson` functions
+that ChromaDB calls only for HTTP, and the `ImageMath` module of Pillow. The list and the reasons are in
+[Ignored vulnerabilities](security.md#ignored-vulnerabilities).
 
-The CI workflow therefore ignores this single vulnerability while no compatible
-fixed ChromaDB release exists. The audit still covers the entire locked
-transitive dependency tree, and any other vulnerability fails the job. The
-ignore must be removed as soon as a fix can be pinned.
+The audit still covers the entire locked transitive dependency tree, and any
+other vulnerability fails the job. An ignore is removed as soon as a fix can be
+pinned.
 
 <!-- faq:parallel-clients -->
 ## Can I use multiple Cortex clients in parallel?

@@ -99,7 +99,7 @@ the payload unless the installed version exactly matches `models.lock`.
 The CI `dependency-audit` job runs `pip-audit` on `requirements.lock` with
 Python 3.11 and 3.13, covering both variants of the full transitive tree rather
 than the direct dependencies alone. This maximizes
-coverage for known vulnerabilities. One vulnerability is explicitly ignored and
-documented in the workflow (`PYSEC-2026-311`, the ChromaDB HTTP server path that
-Cortex never uses, see [Security](security.md)); any other vulnerability fails
-the job.
+coverage for known vulnerabilities. A few advisories are explicitly ignored and
+documented in the workflow; they are listed in
+[Ignored vulnerabilities](security.md#ignored-vulnerabilities). Any other
+vulnerability fails the job.

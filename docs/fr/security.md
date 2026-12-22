@@ -50,17 +50,39 @@ initiale, refuse le saut si elle diffère, et borne le nombre de sauts. Une
 instance Confluence compromise ou un intermédiaire ne peuvent pas faire suivre
 le jeton vers une origine tierce.
 
-## Vulnérabilités ChromaDB ignorées
+## Vulnérabilités ignorées
 
-L'audit CI ignore explicitement quatre vulnérabilités du serveur HTTP ChromaDB,
-de sa couche tenant ou de son fournisseur d'autorisation : `PYSEC-2026-311`
-(CVE-2026-45829), `CVE-2026-45830`, `CVE-2026-45831` et `CVE-2026-45833`.
-Aucune n'est exploitable dans Cortex : Cortex utilise uniquement un
-`PersistentClient` embarqué, n'exécute jamais le serveur HTTP ChromaDB ni son API
-REST, et charge un modèle ONNX figé localement via fastembed, sans jamais passer
-par `trust_remote_code`. Un scan CI confirme l'absence de tout `HttpClient` dans
-les sources. Ces ignores sont documentés dans `.github/workflows/ci.yml` et
-doivent être retirés dès qu'une version corrigée de ChromaDB est publiée.
+L'audit CI et le contrôle de release ignorent explicitement neuf avis. Cette
+section est le seul endroit qui les liste.
+
+| Paquet | Avis | Code concerné |
+|---|---|---|
+| `chromadb` 1.5.7 | `PYSEC-2026-311` (CVE-2026-45829), `CVE-2026-45830`, `CVE-2026-45831`, `CVE-2026-45833` | Serveur HTTP, couche tenant, fournisseur d'autorisation |
+| `orjson` 3.13.0 | `PYSEC-2026-4403`, `PYSEC-2026-4404`, `PYSEC-2026-4405`, `PYSEC-2026-4406` | Lecture JSON (4403, 4405) et écriture JSON (4404, 4406) |
+| `pillow` 13.0.0 | `CVE-2026-137940` (GHSA-rr9w-vmjp-9cg9) | Division entière et modulo de `ImageMath` |
+
+Cortex ouvre ChromaDB dans son propre processus. Il impose explicitement
+l'implémentation embarquée et ne lit pas les fichiers `.env` : ni une variable
+d'environnement ni un fichier oublié ne peuvent transformer le client en client
+HTTP. Il ne lance jamais le serveur HTTP ChromaDB ni son API REST, et charge un
+modèle ONNX figé localement via fastembed, sans jamais passer par
+`trust_remote_code`.
+
+`orjson` ne peut pas être retiré : ChromaDB l'exige et l'importe à son
+chargement. ChromaDB ne l'appelle que depuis son client et son serveur HTTP, et
+un test exécute les opérations embarquées avec un substitut compteur qui
+n'enregistre aucun appel. Dans le seul environnement de développement, mypy
+l'utilise aussi pour les fichiers de cache qu'il écrit lui-même.
+
+La faille de `pillow` peut faire planter le processus sur une image forgée, mais
+uniquement via les opérations `ImageMath`. Ni Cortex ni aucun paquet qui exige
+`pillow` n'utilise ce module, et un test vérifie les deux. C'est le seul avis
+qui concerne aussi le lock de téléchargement du modèle.
+
+Chaque évaluation ne vaut que pour la version épinglée : une nouvelle version
+fait échouer les tests de politique de dépendances tant qu'elle n'est pas
+réévaluée. Les raisons sont aussi consignées dans `.github/workflows/ci.yml`. Un
+ignore est retiré dès qu'une version corrigée peut être verrouillée.
 
 ## Frontière de contenu non fiable (défense contre l'injection de prompt)
 

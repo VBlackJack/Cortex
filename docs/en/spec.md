@@ -387,12 +387,12 @@ forced offline.
 | Network | The verified installer operates offline; source and bare binary may download missing models; the optional Confluence writer reads its configured HTTPS origin |
 | Secrets | Confluence PATs are accepted only through an interactive prompt and stored in Windows Credential Manager, never TOML, environment, arguments, or logs |
 
-ChromaDB is always opened through `chromadb.PersistentClient` with
+ChromaDB is always opened through `chromadb.PersistentClient` with the embedded
+implementation set explicitly, no `.env` file read, and
 `anonymized_telemetry=False`. Cortex never starts the ChromaDB HTTP server, does
-not use `HttpClient`, and does not pass `trust_remote_code=true`. For this
-reason, CI temporarily ignores `PYSEC-2026-311` (`CVE-2026-45829`), which targets
-that HTTP server path. This single ignore must be removed when a compatible
-fixed ChromaDB release can be pinned.
+not use `HttpClient`, and does not pass `trust_remote_code=true`. CI temporarily
+ignores advisories that this use does not reach; they are listed in
+[Ignored vulnerabilities](security.md#ignored-vulnerabilities).
 
 Cortex does not send corpus content to a remote service. An MCP client is a
 separate product, however: it may send requested chunks to its model according

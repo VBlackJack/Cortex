@@ -99,7 +99,7 @@ payload si la version installée ne correspond pas exactement à `models.lock`.
 Le job `dependency-audit` de la CI lance `pip-audit` sur `requirements.lock`
 avec Python 3.11 et 3.13, donc sur les deux variantes de l'arbre transitif et
 non sur les seules dépendances directes.
-Cela maximise la couverture de détection des vulnérabilités connues. Une
-vulnérabilité est ignorée explicitement et documentée dans le workflow
-(`PYSEC-2026-311`, chemin serveur HTTP de ChromaDB jamais emprunté par Cortex,
-voir [Sécurité](security.md)) ; toute autre vulnérabilité fait échouer le job.
+Cela maximise la couverture de détection des vulnérabilités connues. Quelques
+avis sont ignorés explicitement et documentés dans le workflow ; ils sont listés
+dans [Vulnérabilités ignorées](security.md#vulnérabilités-ignorées). Toute autre
+vulnérabilité fait échouer le job.
