@@ -25,7 +25,7 @@ from typing import Any
 
 from confluence_writer.constants import EXIT_INVALID_INPUT, EXIT_OK
 from index_record import parse_time
-from index_status import build_status, headline, notice_sentence
+from index_status import build_status, folder_emptied, headline, notice_sentence
 
 _NEXT_SYNC = "Next: cortex sync"
 _NEXT_REBUILD = "Next: cortex sync, which explains how to rebuild the index"
@@ -58,7 +58,8 @@ def _next_step(report: Mapping[str, Any]) -> str | None:
         return _NEXT_SETUP
     if state == "rebuild_required" and "embedding" in report["rebuild"]["reasons"]:
         return _NEXT_REBUILD
-    if report["update_in_progress"]:
+    # A sync cannot settle an emptied folder: it keeps what was indexed.
+    if report["update_in_progress"] or (state == "unknown" and folder_emptied(report)):
         return None
     return _NEXT_SYNC if state in {"outdated", "never", "rebuild_required", "unknown"} else None
 

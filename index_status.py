@@ -117,10 +117,18 @@ class _Changes:
     removed: list[str]
     # Indexed content that could not be compared with its source.
     unverified: bool
+    # The whole folder holds no file any more, which a sync does not take as a deletion.
+    folder_emptied: bool = False
 
     @property
     def total(self) -> int:
         return len(self.added) + len(self.modified) + len(self.removed)
+
+
+class _Report(dict[str, Any]):
+    """The JSON report, with what only its sentences need."""
+
+    folder_emptied = False
 
 
 def _timestamp(value: object) -> str | None:
@@ -327,11 +335,21 @@ def _compare(config: CortexUserConfig, index: _Index, walk: _Walk) -> _Changes |
         if path in indexed and _changed_since(mtime, path, config, index.record)
     ]
     absent = [path for path in indexed if path not in walk.files]
+    # The rule of the sync: a drive that is not mounted often shows as an empty
+    # folder, so a whole folder that vanishes at once keeps what was indexed.
+    emptied = bool(
+        config.index_whole_folder
+        and walk.complete
+        and not walk.files
+        and not walk.unreadable
+        and indexed
+    )
     # A path that could not be looked at is not known to be gone.
     hidden = [
         path
         for path in absent
-        if _is_under(path, walk.unreadable)
+        if emptied
+        or _is_under(path, walk.unreadable)
         or _section_of(path, config) in walk.missing_sections
     ]
     removed = [path for path in absent if path not in set(hidden)] if walk.complete else []
@@ -343,6 +361,7 @@ def _compare(config: CortexUserConfig, index: _Index, walk: _Walk) -> _Changes |
         modified=sorted(modified),
         removed=sorted(removed),
         unverified=bool(hidden) or uncovered,
+        folder_emptied=emptied,
     )
 
 
@@ -466,8 +485,8 @@ def _file_folder(environ: Mapping[str, str], config_file: Path) -> str | None:
 # -- Report --------------------------------------------------------------------
 
 
-def _empty_report(now: datetime) -> dict[str, Any]:
-    return {
+def _empty_report(now: datetime) -> _Report:
+    report = {
         "contract_version": STATUS_CONTRACT_VERSION,
         "operation": "status",
         "state": "configuration_invalid",
@@ -493,6 +512,7 @@ def _empty_report(now: datetime) -> dict[str, Any]:
         "service_configuration": None,
         "notices": [],
     }
+    return _Report(report)
 
 
 def _describe_folder(
@@ -588,7 +608,7 @@ def _state(
 
 
 def _describe_sources(
-    report: dict[str, Any],
+    report: _Report,
     config: CortexUserConfig,
     index: _Index,
     environ: Mapping[str, str],
@@ -602,6 +622,7 @@ def _describe_sources(
         return
     changes = _compare(config, index, walk) if index.present else None
     if changes is not None:
+        report.folder_emptied = changes.folder_emptied
         samples = [*changes.added, *changes.modified, *changes.removed]
         report["changes"] = {
             "complete": walk.complete,
@@ -696,10 +717,28 @@ def _outdated_sentence(report: Mapping[str, Any]) -> str:
     return "The last update did not finish cleanly."
 
 
+def folder_emptied(report: Mapping[str, Any]) -> bool:
+    """True when a sync would keep what was indexed from a folder that is now empty."""
+    return isinstance(report, _Report) and report.folder_emptied
+
+
+def _rebuild_sentence(rebuild: Mapping[str, Any]) -> str:
+    documents = _count(rebuild["documents"], "document")
+    # A change of chunking alone is done by a normal update, on a working index.
+    if rebuild["reasons"] == ["chunking"]:
+        return (
+            f"This version of Cortex must index {documents} again. "
+            "Searches keep working meanwhile."
+        )
+    return f"The index must be rebuilt: {documents} will be indexed again."
+
+
 def _unknown_sentence(report: Mapping[str, Any]) -> str:
     changes = report["changes"]
     if changes is not None and not changes["complete"]:
         reason = "the folder took too long to read"
+    elif folder_emptied(report):
+        reason = "the folder is empty, and what was indexed from it is kept"
     elif report["sections_missing"] or report["unreadable"]["count"]:
         reason = "some folders cannot be read"
     else:
@@ -715,8 +754,7 @@ def headline(report: Mapping[str, Any]) -> str:
     if state == "unknown":
         return _unknown_sentence(report)
     if state == "rebuild_required":
-        documents = _count(report["rebuild"]["documents"], "document")
-        return f"The index must be rebuilt: {documents} will be indexed again."
+        return _rebuild_sentence(report["rebuild"])
     return {
         "current": "Up to date.",
         "never": "Nothing has been indexed yet.",
@@ -747,6 +785,7 @@ __all__ = [
     "STATUS_CONTRACT_VERSION",
     "STATUS_WALK_BUDGET_SECONDS",
     "build_status",
+    "folder_emptied",
     "headline",
     "notice_sentence",
 ]

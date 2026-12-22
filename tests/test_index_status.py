@@ -315,6 +315,35 @@ def test_a_whole_folder_index_compares_every_file(
     assert (_counts(report), report["knowledge_base"]["mode"]) == ((1, 0, 0), "whole_folder")
 
 
+def test_an_emptied_folder_is_not_counted_as_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation = _Installation(tmp_path, monkeypatch, sections=())
+    note = installation.note("top.md")
+    installation.sync()
+    note.unlink()
+
+    report = installation.status()
+
+    assert (report["state"], _counts(report)) == ("unknown", (0, 0, 0))
+    text = status_command.render_text(report)
+    assert text.splitlines()[0] == (
+        "Cortex cannot tell whether the index is up to date: "
+        "the folder is empty, and what was indexed from it is kept."
+    )
+    assert "Next:" not in text
+    assert installation.sync().errors[0].code == "vault_empty"
+
+
+def test_an_emptied_section_is_counted_as_deleted(installation: _Installation) -> None:
+    installation.sync()
+    (installation.kb / "projects" / "second.md").unlink()
+
+    report = installation.status()
+
+    assert (report["state"], _counts(report)) == ("outdated", (0, 0, 1))
+
+
 def test_collected_pages_are_not_compared_with_the_folder(
     installation: _Installation,
 ) -> None:
@@ -508,6 +537,9 @@ def test_another_chunking_version_requires_a_rebuild(installation: _Installation
 
     assert report["state"] == "rebuild_required"
     assert report["rebuild"] == {"required": True, "reasons": ["chunking"], "documents": 2}
+    assert index_status.headline(report) == (
+        "This version of Cortex must index 2 documents again. Searches keep working meanwhile."
+    )
 
 
 def test_another_embedding_requires_a_rebuild(installation: _Installation) -> None:
@@ -519,6 +551,12 @@ def test_another_embedding_requires_a_rebuild(installation: _Installation) -> No
     report = installation.status()
 
     assert report["rebuild"]["reasons"] == ["embedding"]
+    rebuilt = "The index must be rebuilt: 2 documents will be indexed again."
+    assert index_status.headline(report) == rebuilt
+    installation.rewrite_record(chunking_version="v0")
+    both = installation.status()
+    assert both["rebuild"]["reasons"] == ["chunking", "embedding"]
+    assert index_status.headline(both) == rebuilt
     assert status_command.render_text(report).endswith("explains how to rebuild the index")
 
 

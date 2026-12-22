@@ -76,8 +76,8 @@ The command compares the folder with the index and takes about a second. It
 loads neither the vector database nor the model, writes nothing and never starts
 a sync. It reports the files that are new, changed or deleted since the last
 sync, the folders it could not read, an interrupted or failed update, changed
-settings, collected Confluence pages still to index, and when the index must be
-rebuilt. It compares file dates, not contents: a file that was only touched
+settings, collected Confluence pages still to index, and when documents must be
+indexed again or the index rebuilt. It compares file dates, not contents: a file that was only touched
 counts as changed until the next sync. When it cannot be sure, it says so
 instead of answering "up to date"; an index built before this record existed
 stays in that state until its next sync. `cortex doctor` carries the same answer

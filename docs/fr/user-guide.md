@@ -81,7 +81,8 @@ ne charge ni la base vectorielle ni le modèle, n'écrit rien et ne lance jamais
 de synchronisation. Elle signale les fichiers nouveaux, modifiés ou supprimés
 depuis la dernière synchronisation, les dossiers illisibles, une mise à jour
 interrompue ou en échec, des réglages modifiés, des pages Confluence collectées
-qui restent à indexer, et le cas où l'index doit être reconstruit. Elle compare
+qui restent à indexer, et le cas où des documents doivent être réindexés ou
+l'index reconstruit. Elle compare
 les dates des fichiers, pas leur contenu : un fichier seulement touché compte
 comme modifié jusqu'à la synchronisation suivante. Quand elle ne peut pas
 conclure, elle le dit au lieu de répondre "à jour" ; un index construit avant
