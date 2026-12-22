@@ -88,6 +88,7 @@ py-modules = [
   "profile_contract",
   "purge_command",
   "reranker",
+  "runtime_env",
   "server",
   "search_command",
   "section_roots",
@@ -122,6 +123,13 @@ extend-exclude = ["local"]
 select = ["E", "F", "I", "UP", "BLE001", "S110"]
 # StrEnum changes str() and format() of members, which persisted values rely on.
 ignore = ["UP042"]
+
+[tool.ruff.lint.isort]
+# runtime_env sets the environment numpy reads at import: it sorts before everything.
+section-order = ["future", "bootstrap", "standard-library", "third-party", "first-party", "local-folder"]
+
+[tool.ruff.lint.isort.sections]
+bootstrap = ["runtime_env"]
 
 [tool.mypy]
 python_version = "3.11"

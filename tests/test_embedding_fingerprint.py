@@ -218,7 +218,7 @@ def test_cortex_sync_returns_clean_fingerprint_refusal(
 
 
 @pytest.mark.asyncio
-async def test_server_lifespan_refuses_mismatched_collection(
+async def test_first_call_returns_the_refusal_for_a_mismatched_collection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     expected = current_embedding_fingerprint()
@@ -227,8 +227,11 @@ async def test_server_lifespan_refuses_mismatched_collection(
     def refuse_collection() -> None:
         raise EmbeddingFingerprintMismatchError(expected, stored)
 
+    monkeypatch.delenv("CORTEX_DOCTOR_READ_ONLY", raising=False)
     monkeypatch.setattr(server, "get_collection", refuse_collection)
 
-    with pytest.raises(EmbeddingFingerprintMismatchError):
-        async with server.app_lifespan(None):
-            raise AssertionError("lifespan must not yield on mismatch")
+    async with server.app_lifespan(None):
+        response = server.cortex_freshness()
+
+    assert "pooling" in response["error"]
+    assert "cortex sync" in response["error"]

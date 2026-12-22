@@ -39,8 +39,10 @@ seule aux clients MCP.
 ## Mode par client ou mode partagé
 
 Par défaut (`[server] mode = "per-client"`), chaque session de client MCP lance
-son propre `cortex serve`, qui charge le modèle d'embedding, ouvre l'index et ne
-sert que ce client. Trente sessions ouvertes font trente processus complets.
+son propre `cortex serve`, qui ne sert que ce client. Il répond à `initialize`
+sans rien ouvrir : le premier appel qui a besoin de l'index l'ouvre et charge le
+modèle d'embedding, une seule fois. Trente sessions ouvertes font trente
+processus, chacun complet dès qu'une première question lui a été posée.
 
 Avec `mode = "shared"`, la ligne de commande inscrite dans les clients reste
 `cortex serve`, mais elle devient un relais léger :
@@ -146,9 +148,9 @@ entièrement sur CPU, utilise ~150 Mo de RAM, et ne touche pas au GPU.
 L'index et les requêtes doivent utiliser exactement le même espace vectoriel.
 Cortex stocke donc dans les métadonnées Chroma le modèle, la version de
 `fastembed` et le pooling (`mean`, contrat explicite depuis le correctif
-qdrant/fastembed#436 actif en v0.6.0 pour ce modèle). Au démarrage, avant une
-recherche et avant toute écriture, Cortex refuse l'accès si une valeur diffère
-et indique la procédure de reconstruction. L'index historique attesté le
+qdrant/fastembed#436 actif en v0.6.0 pour ce modèle). À l'ouverture de l'index,
+avant une recherche et avant toute écriture, Cortex refuse l'accès si une valeur
+diffère et indique la procédure de reconstruction. L'index historique attesté le
 2026-07-12 est migré une seule fois vers le fingerprint
 `fastembed=0.8.0 / pooling=mean`.
 

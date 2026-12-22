@@ -38,8 +38,10 @@ structured hybrid search and read-only freshness to MCP clients.
 ## Per-client or shared server
 
 By default (`[server] mode = "per-client"`), every MCP client session starts its
-own `cortex serve`, which loads the embedding model, opens the index and serves
-that one client. Thirty open sessions mean thirty complete processes.
+own `cortex serve`, which serves that one client. It answers `initialize` without
+opening anything: the first call that needs the index opens it and loads the
+embedding model, once. Thirty open sessions mean thirty processes, each complete
+once it has been asked a first question.
 
 With `mode = "shared"`, the command line written into the clients stays
 `cortex serve`, but it becomes a light relay:
@@ -137,9 +139,9 @@ CPU, uses ~150 MB of RAM, and does not touch the GPU.
 The index and the queries must use exactly the same vector space. Cortex
 therefore stores in the Chroma metadata the model, the `fastembed` version and
 the pooling (`mean`, an explicit contract since the qdrant/fastembed#436 fix
-active in v0.6.0 for this model). At startup, before a search and before any
-write, Cortex refuses access if a value differs and states the rebuild
-procedure. The historical index attested on 2026-07-12 is migrated once to the
+active in v0.6.0 for this model). When it opens the index, before a search and
+before any write, Cortex refuses access if a value differs and states the
+rebuild procedure. The historical index attested on 2026-07-12 is migrated once to the
 `fastembed=0.8.0 / pooling=mean` fingerprint.
 
 ### Why sync section by section?

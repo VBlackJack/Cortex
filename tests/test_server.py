@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 import freshness
+import indexer
 import server
 from config import ROOT_SECTION, CortexConfigError
 from indexer import CortexSearchError, SearchResults
@@ -137,26 +138,20 @@ def test_sync_and_freshness_format_missing_kb_configuration(
 
 
 @pytest.mark.asyncio
-async def test_server_lifespan_does_not_require_kb(
+async def test_initialize_does_not_open_the_index(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class Collection:
-        def query(self, **_kwargs: object) -> dict[str, object]:
-            return {}
-
-    collection = Collection()
-    monkeypatch.setattr(server, "get_collection", lambda: collection)
-    warmups = {"reranker": 0}
-
-    def warmup() -> None:
-        warmups["reranker"] += 1
-        return None
-
-    monkeypatch.setattr("indexer.warmup_reranker", warmup)
+    opened: list[str] = []
+    monkeypatch.delenv("CORTEX_DOCTOR_READ_ONLY", raising=False)
+    monkeypatch.setattr(server, "get_collection", lambda: opened.append("collection"))
+    monkeypatch.setattr(indexer, "get_collection", lambda: opened.append("collection"))
+    monkeypatch.setattr(indexer, "get_embedding_function", lambda: opened.append("model"))
+    monkeypatch.setattr(indexer, "warmup_reranker", lambda: opened.append("reranker"))
 
     async with server.app_lifespan(None) as state:
-        assert state == {"collection": collection}
-    assert warmups == {"reranker": 0}
+        assert state == {}
+
+    assert opened == []
 
 
 def test_cortex_search_uses_existing_index_without_kb(

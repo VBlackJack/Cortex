@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import runtime_env as runtime_env
+
 import argparse
 import sys
 from collections.abc import Sequence

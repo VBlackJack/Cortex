@@ -21,6 +21,8 @@ Exposes four tools to MCP clients:
   - cortex_freshness      : read-only index freshness summary/details
 """
 
+import runtime_env as runtime_env
+
 import logging
 import os
 
@@ -77,6 +79,10 @@ SYNC_LOCKED_MESSAGE = (
 """cortex_sync result when another writer holds the index; the shared daemon reuses it."""
 
 
+INDEX_UPDATING_MESSAGE = "Cortex is updating its index. Try again in a moment."
+"""Answer of a read that cannot open the index while another writer holds it."""
+
+
 class SearchResponse(dict[str, Any]):
     """Structured MCP payload with compatibility membership over Markdown."""
 
@@ -86,28 +92,21 @@ class SearchResponse(dict[str, Any]):
         return isinstance(key, str) and key in str(self.get("markdown", ""))
 
 
-# -- Lifespan: warm up the model at startup ------------------------------------
+# -- Lifespan: open nothing at startup ----------------------------------------
 
 
 @asynccontextmanager
 async def app_lifespan(app: Any) -> AsyncIterator[dict[str, Any]]:
-    """Load the collection and warm up the embedding model before first request."""
+    """Answer `initialize` at once: no index, no model, no lock.
+
+    Every AI tool starts its own server, and most are never asked anything. The
+    first call that needs the index opens it and loads the model.
+    """
     if os.environ.get("CORTEX_DOCTOR_READ_ONLY") == "1":
-        # PersistentClient mutates SQLite even when only opened. Doctor checks
-        # index health separately through immutable read-only SQLite, so this
-        # real MCP initialize path must not open Chroma.
+        # Doctor checks index health separately through immutable read-only SQLite.
         yield {"doctor_read_only": True}
         return
-    try:
-        collection = get_collection()
-    except (EmbeddingFingerprintMismatchError, CortexDataHomeError):
-        _LOG.critical("server_start_refused_index_unavailable", exc_info=True)
-        raise
-    try:
-        collection.query(query_texts=["warmup"], n_results=1)
-    except Exception as exc:  # noqa: BLE001 -- warmup failure must not prevent startup.
-        _LOG.warning("embedding_warmup_failed error=%s", exc)
-    yield {"collection": collection}
+    yield {}
 
 
 # -- MCP server ----------------------------------------------------------------
@@ -301,6 +300,10 @@ def cortex_search(
         return f"## Cortex search refused\n\n{exc}"
     except CortexDataHomeError as exc:
         return f"## Cortex data migration required\n\n{exc}"
+    except CortexWriteLockedError:
+        return f"## Cortex search locked\n\n{INDEX_UPDATING_MESSAGE}"
+    except CortexConfigError as exc:
+        return f"## Cortex search configuration error\n\n{exc}"
     except CortexSearchError as exc:
         return f"## Cortex search error\n\n{exc}"
 
@@ -469,8 +472,10 @@ def cortex_freshness(
         return {"error": err}
     try:
         collection = get_collection()
-    except (EmbeddingFingerprintMismatchError, CortexDataHomeError) as exc:
+    except (EmbeddingFingerprintMismatchError, CortexDataHomeError, CortexConfigError) as exc:
         return {"error": str(exc)}
+    except CortexWriteLockedError:
+        return {"error": INDEX_UPDATING_MESSAGE}
     try:
         report = cortex_freshness_report(
             collection,

@@ -20,10 +20,13 @@ Usage:
   python indexer.py --search "query" [--section Zabbix] [--top-k 5]
 """
 
+import runtime_env as runtime_env
+
 import logging
 import os
 import sqlite3
 import sys
+import threading
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -133,22 +136,27 @@ class FastEmbedFunction(EmbeddingFunction):
 
     _instance: ClassVar["FastEmbedFunction | None"] = None
     _initialized: bool = False
+    # The instance is published before its model is loaded: a second thread that
+    # gets it must wait for the load instead of starting another one.
+    _load_lock: ClassVar[threading.Lock] = threading.Lock()
 
     def __new__(cls, model_name: str) -> "FastEmbedFunction":
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-        return cls._instance
+        with cls._load_lock:
+            if cls._instance is None:
+                cls._instance = super().__new__(cls)
+            return cls._instance
 
     def __init__(self, model_name: str) -> None:
-        if self._initialized:
-            return
-        self._model = TextEmbedding(
-            model_name=model_name,
-            cache_dir=str(_MODEL_RUNTIME.cache_dir),
-            local_files_only=_MODEL_RUNTIME.local_files_only,
-        )
-        self._model_name = model_name
-        FastEmbedFunction._initialized = True
+        with self._load_lock:
+            if self._initialized:
+                return
+            self._model = TextEmbedding(
+                model_name=model_name,
+                cache_dir=str(_MODEL_RUNTIME.cache_dir),
+                local_files_only=_MODEL_RUNTIME.local_files_only,
+            )
+            self._model_name = model_name
+            FastEmbedFunction._initialized = True
 
     def __call__(self, input: list[str]) -> Embeddings:
         embeddings = list(self._model.embed(input))
@@ -183,6 +191,9 @@ _client_provider: Callable[[], Any] | None = None
 _lexical_provider: Callable[[], LexicalIndex] | None = None
 _before_write_provider: Callable[[], None] | None = None
 
+# Two first questions at the same time must not open the index twice.
+_OPEN_LOCK = threading.Lock()
+
 
 def install_shared_resources(
     client_provider: Callable[[], Any] | None,
@@ -208,9 +219,10 @@ def get_client() -> chromadb.PersistentClient:
 
 
 def get_collection(client: Any | None = None) -> Any:
-    if client is None:
-        client = get_client()
-    return get_validated_collection(client, get_embedding_function())
+    with _OPEN_LOCK:
+        if client is None:
+            client = get_client()
+        return get_validated_collection(client, get_embedding_function())
 
 
 def discover_sections() -> list[str]:
