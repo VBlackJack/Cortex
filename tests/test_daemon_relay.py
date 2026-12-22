@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -26,13 +27,15 @@ import pytest
 import cli
 import daemon_relay
 from _version import __version__
+from daemon_client import DaemonRejectedError, configuration_fingerprint
 from daemon_contract import (
     RELAY_FAILURE_LIMIT,
     RELAY_HEALTHY_CONNECTION_SECONDS,
     RELAY_INTERRUPTED_ERROR_CODE,
-    environment_fingerprint,
+    RELAY_TOKEN_BUDGET_SECONDS,
 )
 from daemon_relay import Relay
+from daemon_transport import EndpointUnavailableError
 
 _INITIALIZE = b'{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}\n'
 _INITIALIZED = b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n'
@@ -123,7 +126,7 @@ async def test_session_moves_in_process_after_the_daemon_is_lost(
         def __getattr__(self, name: str) -> Any:
             return getattr(local, name)
 
-    async def unreachable() -> None:
+    async def unreachable(**_kwargs: Any) -> None:
         return None
 
     monkeypatch.setattr(daemon_relay, "InProcessBackend", FakeInProcess)
@@ -138,7 +141,7 @@ def _reply(**overrides: Any) -> dict[str, Any]:
     reply = {
         "status": "accepted",
         "product_version": __version__,
-        "environment": None,
+        "configuration": None,
         "pid": 1,
     }
     reply.update(overrides)
@@ -158,11 +161,11 @@ class _Connection:
     ("overrides", "expect_connection"),
     [
         ({}, True),
-        ({"environment": "another"}, False),
+        ({"configuration": "another"}, False),
         ({"product_version": "9999.1231.99"}, False),
     ],
 )
-async def test_connect_accepts_only_the_same_version_and_environment(
+async def test_connect_accepts_only_the_same_version_and_settings(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     overrides: dict[str, Any],
@@ -170,7 +173,7 @@ async def test_connect_accepts_only_the_same_version_and_environment(
 ) -> None:
     relay = _relay(tmp_path)
     connection = _Connection()
-    reply = _reply(environment=environment_fingerprint(relay._environ))
+    reply = _reply(configuration=configuration_fingerprint(relay._environ))
     reply.update(overrides)
 
     async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_Connection, dict[str, Any]]:
@@ -188,8 +191,8 @@ async def test_outdated_daemon_is_asked_to_drain(
     relay = _relay(tmp_path)
     kinds: list[str] = []
     replies = [
-        _reply(environment=environment_fingerprint(relay._environ), product_version="1.0.0"),
-        _reply(environment=environment_fingerprint(relay._environ)),
+        _reply(configuration="another", product_version="1.0.0"),
+        _reply(configuration=configuration_fingerprint(relay._environ)),
     ]
 
     async def fake_open(kind: str, *_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
@@ -305,7 +308,7 @@ def _patch_reconnect(relay: Relay, monkeypatch: pytest.MonkeyPatch, *, reachable
         def __getattr__(self, name: str) -> Any:
             return getattr(self._daemon_side, name)
 
-    async def connect() -> Any:
+    async def connect(**_kwargs: Any) -> Any:
         return object() if reachable else None
 
     monkeypatch.setattr(daemon_relay, "PipeBackend", _FakePipe)
@@ -476,3 +479,199 @@ async def test_in_process_replay_does_not_hang_when_the_session_dies_early(
 
     assert result is False
     await local.close()
+
+
+# -- Settings ------------------------------------------------------------------------
+
+
+async def test_a_daemon_of_this_version_with_other_settings_is_left_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = _relay(tmp_path)
+    kinds: list[str] = []
+
+    async def fake_open(kind: str, *_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        kinds.append(kind)
+        return _Connection(), _reply(configuration="another")
+
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+    assert await relay.connect() is None
+    assert kinds == ["session"]
+
+
+async def test_a_relay_compares_the_settings_of_the_moment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = tmp_path / "a" / "Cortex" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('schema_version = 1\nkb_path = "before"\n', encoding="utf-8")
+    relay = _relay(tmp_path)
+    config.write_text('schema_version = 1\nkb_path = "after"\n', encoding="utf-8")
+    edited = configuration_fingerprint(relay._environ)
+    connection = _Connection()
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        return connection, _reply(configuration=edited)
+
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+    assert await relay.connect() is connection
+
+
+# -- Waiting -------------------------------------------------------------------------
+
+
+def _simulated_time(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    """Let the relay's waits pass on a fake clock, with its real budgets."""
+    clock = _Clock()
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    monkeypatch.setattr(daemon_relay.time, "monotonic", clock)
+    monkeypatch.setattr(daemon_relay.asyncio, "sleep", sleep)
+    return clock
+
+
+class _Process:
+    def __init__(self, exit_code: int | None) -> None:
+        self._exit_code = exit_code
+
+    def poll(self) -> int | None:
+        return self._exit_code
+
+
+@pytest.mark.parametrize(("exit_code", "single_start"), [(None, True), (1, False)])
+async def test_a_slow_start_is_waited_for_with_a_single_daemon(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exit_code: int | None,
+    single_start: bool,
+) -> None:
+    clock = _simulated_time(monkeypatch)
+    listening_at = clock.now + 15.0
+    started: list[_Process] = []
+    connection = _Connection()
+    relay = _relay(tmp_path)
+
+    def spawn(_environ: Any) -> _Process:
+        started.append(_Process(exit_code))
+        return started[-1]
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        if clock.now < listening_at:
+            raise EndpointUnavailableError("not listening")
+        return connection, _reply(configuration=configuration_fingerprint(relay._environ))
+
+    monkeypatch.setattr(daemon_relay, "spawn_detached_daemon", spawn)
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+    assert await relay.connect() is connection
+    assert (len(started) == 1) is single_start
+
+
+def _token_file(relay: Relay, token: str) -> None:
+    relay._paths.directory.mkdir(parents=True, exist_ok=True)
+    relay._paths.token.write_text(token, encoding="ascii")
+
+
+async def test_a_token_that_stays_refused_stops_the_relay_early(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _simulated_time(monkeypatch)
+    started = clock.now
+    relay = _relay(tmp_path)
+    _token_file(relay, "old")
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        raise DaemonRejectedError("bad_token", {})
+
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+    assert await relay.connect() is None
+    waited = clock.now - started
+    assert RELAY_TOKEN_BUDGET_SECONDS <= waited < RELAY_TOKEN_BUDGET_SECONDS + 1.0
+
+
+async def test_a_token_rewritten_while_it_is_refused_connects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _simulated_time(monkeypatch)
+    rewritten_at = clock.now + RELAY_TOKEN_BUDGET_SECONDS / 2
+    relay = _relay(tmp_path)
+    _token_file(relay, "old")
+    connection = _Connection()
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        if relay._paths.token.read_text(encoding="ascii") == "old":
+            if clock.now >= rewritten_at:
+                _token_file(relay, "new")
+            raise DaemonRejectedError("bad_token", {})
+        return connection, _reply(configuration=configuration_fingerprint(relay._environ))
+
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+    assert await relay.connect() is connection
+
+
+class _SlowBackend(_Backend):
+    """Answers `initialize` only after a delay."""
+
+    async def receive(self) -> bytes | None:
+        await asyncio.sleep(_ANSWER_DELAY_SECONDS)
+        return await super().receive()
+
+
+_ANSWER_DELAY_SECONDS = 0.3
+_SHORT_BUDGET_SECONDS = 0.05
+_INITIALIZE_ANSWER = b'{"jsonrpc":"2.0","id":0,"result":{}}\n'
+
+
+def _fake_in_process(monkeypatch: pytest.MonkeyPatch, local: _Backend) -> None:
+    class FakeInProcess:
+        async def start(self) -> None:
+            return None
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(local, name)
+
+    monkeypatch.setattr(daemon_relay, "InProcessBackend", FakeInProcess)
+
+
+async def test_a_reconnection_waits_for_initialize_longer_than_the_start_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(daemon_relay, "RELAY_START_BUDGET_SECONDS", _SHORT_BUDGET_SECONDS)
+    monkeypatch.setattr(daemon_relay, "RELAY_RECONNECT_BUDGET_SECONDS", 5.0)
+    relay = _relay(tmp_path)
+    relay._track_client(_INITIALIZE)
+    daemon_side = _SlowBackend([_INITIALIZE_ANSWER])
+    budgets: list[float | None] = []
+
+    async def connect(*, budget: float | None = None) -> Any:
+        budgets.append(budget)
+        return object()
+
+    monkeypatch.setattr(daemon_relay, "PipeBackend", lambda _connection: daemon_side)
+    monkeypatch.setattr(relay, "connect", connect)
+    _fake_in_process(monkeypatch, _Backend([_INITIALIZE_ANSWER]))
+
+    backend = await relay._next_backend()
+
+    assert backend is daemon_side
+    assert relay.in_process is False
+    assert budgets == [5.0]
+
+
+async def test_the_in_process_fallback_survives_a_slow_initialize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(daemon_relay, "RELAY_START_BUDGET_SECONDS", _SHORT_BUDGET_SECONDS)
+    monkeypatch.setattr(daemon_relay, "RELAY_RECONNECT_BUDGET_SECONDS", _SHORT_BUDGET_SECONDS)
+    relay = _relay(tmp_path)
+    relay._track_client(_INITIALIZE)
+    relay._track_client(_INITIALIZED)
+    local = _SlowBackend([_INITIALIZE_ANSWER])
+    _patch_reconnect(relay, monkeypatch, reachable=False)
+    _fake_in_process(monkeypatch, local)
+
+    await relay._next_backend()
+
+    assert relay.in_process is True
+    assert local.sent == [_INITIALIZE, _INITIALIZED]

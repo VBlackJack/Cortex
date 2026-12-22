@@ -20,6 +20,8 @@ must stay a light process.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import os
 import secrets
 import subprocess
@@ -27,7 +29,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
@@ -38,15 +40,19 @@ from daemon_contract import (
     DAEMON_DIRECTORY_NAME,
     DAEMON_EXIT_POLL_SECONDS,
     DAEMON_LOCK_FILE_NAME,
+    FOLDED_ENVIRONMENT_VARIABLES,
     FRAME_ACCEPTED,
     HANDSHAKE_TIMEOUT_SECONDS,
     OPENING_FRAME_MAX_BYTES,
+    PATH_CONFIGURATION_FIELDS,
     PROTOCOL_VERSION,
     SOCKET_FILE_MODE,
     TOKEN_BYTES,
     TOKEN_FILE_NAME,
+    UNSHARED_CONFIGURATION_FIELDS,
     DaemonFrameError,
     FrameKind,
+    configuration_variables,
     decode_frame,
     encode_frame,
     environment_fingerprint,
@@ -59,7 +65,12 @@ from daemon_transport import (
     endpoint_address,
     read_line,
 )
-from user_config import local_data_home
+from user_config import (
+    SECTION_ROOTS_KEY,
+    CortexConfigError,
+    load_user_config,
+    local_data_home,
+)
 
 # Windows process creation flags for a daemon that must outlive the MCP client that
 # started its relay: no console, its own process group, and out of the client's job.
@@ -138,6 +149,46 @@ def daemon_lock_held(paths: DaemonPaths) -> bool:
     return False
 
 
+def _normalized_path(value: str) -> str:
+    return os.path.normcase(os.path.normpath(value))
+
+
+def _comparable(name: str, value: Any) -> Any:
+    """Return one configuration value in a form that only differs when it matters."""
+    if value is None:
+        return None
+    if name in PATH_CONFIGURATION_FIELDS:
+        return _normalized_path(value)
+    if name == SECTION_ROOTS_KEY:
+        return {section: _normalized_path(root) for section, root in value.items()}
+    return sorted(value) if isinstance(value, (set, frozenset)) else value
+
+
+def configuration_fingerprint(environ: Mapping[str, str]) -> str | None:
+    """Hash the settings a Cortex process of this environment would answer with.
+
+    Two processes share one daemon when these are equal: the configuration resolved
+    from the file and the environment, plus the variables the loader does not read.
+    None when the configuration cannot be read or is invalid.
+    """
+    try:
+        config = load_user_config(environ=environ)
+    except (CortexConfigError, OSError, UnicodeDecodeError):
+        return None
+    resolved = {
+        item.name: _comparable(item.name, getattr(config, item.name))
+        for item in fields(config)
+        if item.name not in UNSHARED_CONFIGURATION_FIELDS
+    }
+    variables = [
+        (key, value)
+        for key, value in configuration_variables(environ)
+        if key not in FOLDED_ENVIRONMENT_VARIABLES
+    ]
+    document = {"configuration": resolved, "environment": variables}
+    return hashlib.sha256(json.dumps(document, sort_keys=True).encode("utf-8")).hexdigest()
+
+
 def opening_frame(kind: FrameKind, token: str, environ: Mapping[str, str]) -> dict[str, Any]:
     """Build the client opening frame."""
     return {
@@ -203,7 +254,7 @@ def daemon_command_line() -> list[str]:
     return [sys.executable, str(Path(__file__).resolve().with_name("cli.py")), "daemon", "run"]
 
 
-def spawn_detached_daemon(environ: Mapping[str, str]) -> None:
+def spawn_detached_daemon(environ: Mapping[str, str]) -> subprocess.Popen[bytes]:
     """Start `cortex daemon run` outside the caller's console, process group and job."""
     arguments: dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
@@ -217,14 +268,13 @@ def spawn_detached_daemon(environ: Mapping[str, str]) -> None:
     if sys.platform == "win32":
         flags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP
         try:
-            subprocess.Popen(  # noqa: S603 -- our own executable, fixed arguments.
+            return subprocess.Popen(  # noqa: S603 -- our own executable, fixed arguments.
                 command, creationflags=flags | _CREATE_BREAKAWAY_FROM_JOB, **arguments
             )
         except OSError:
             # The client's job forbids breakaway: the daemon then shares its fate.
-            subprocess.Popen(command, creationflags=flags, **arguments)  # noqa: S603
-        return
-    subprocess.Popen(command, start_new_session=True, **arguments)  # noqa: S603
+            return subprocess.Popen(command, creationflags=flags, **arguments)  # noqa: S603
+    return subprocess.Popen(command, start_new_session=True, **arguments)  # noqa: S603
 
 
 def wait_for_daemon_exit(paths: DaemonPaths, timeout: float) -> bool:
@@ -240,6 +290,7 @@ def wait_for_daemon_exit(paths: DaemonPaths, timeout: float) -> bool:
 __all__ = [
     "DaemonPaths",
     "DaemonRejectedError",
+    "configuration_fingerprint",
     "daemon_address",
     "daemon_command_line",
     "daemon_lock_held",

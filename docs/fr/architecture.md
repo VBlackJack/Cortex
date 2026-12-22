@@ -87,8 +87,11 @@ jamais journalisé.
 - Un démon par utilisateur, tenu par `<data home>\daemon\daemon.lock` ; le
   système le libère si le processus meurt.
 - Le premier relais qui ne trouve pas de démon en lance un, détaché, puis
-  l'attend 10 secondes au plus ; au-delà, il sert lui-même la session en mode
-  par client.
+  l'attend 20 secondes au plus (45 quand il se reconnecte) ; au-delà, il sert
+  lui-même la session en mode par client. Il ne lance pas un second démon tant
+  que celui qu'il a lancé tourne encore.
+- Le démon accepte les sessions dès que ses outils sont chargés ; le préchauffage
+  du modèle se fait en arrière-plan, et une recherche arrivée trop tôt l'attend.
 - Le démon se draine et s'arrête après `idle_timeout_seconds` sans session,
   quand `config.toml` change (il résout la configuration une fois au démarrage,
   comme tout processus Cortex), sur `cortex daemon stop`, ou quand un relais
@@ -98,10 +101,12 @@ jamais journalisé.
   requête en cours, sans jamais la rejouer, puis se reconnecte et rejoue
   l'échange `initialize` de la session. Après trois pertes en cinq minutes, il
   sert le reste de la session dans son propre processus.
-- Un relais dont l'environnement `CORTEX_*` diffère de celui du démon, ou qui
-  rencontre un démon plus récent ou un point d'accès tenu par un autre
-  processus, sert sa session en mode par client. Il ne prend jamais le contrôle
-  d'un point d'accès.
+- Un relais s'attache quand le démon répond avec les mêmes réglages : la
+  configuration résolue (fichier et environnement, hors table `[server]`), les
+  dossiers de données et les autres variables `CORTEX_*`. Un relais aux réglages
+  différents, ou qui rencontre un démon plus récent ou un point d'accès tenu par
+  un autre processus, sert sa session en mode par client. Il ne prend jamais le
+  contrôle d'un point d'accès.
 
 Limite connue : un client qui place ses serveurs dans un job Windows tué à la
 fermeture sans autoriser la sortie du job (c'est le cas du client du SDK MCP

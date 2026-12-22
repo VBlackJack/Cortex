@@ -17,13 +17,15 @@ Lifecycle:
 - one instance per user, through the dedicated `<data home>/daemon/daemon.lock`;
 - a fresh random token in `<data home>/daemon/token` at each start;
 - the endpoint is taken before the server modules load, so a relay connects within
-  the interpreter start-up; sessions wait for the model warm-up, as a per-client
-  server does in its lifespan;
+  the interpreter start-up; sessions are served once the tools are loaded, while the
+  model warms up in the background holding the read slot, so an early search waits
+  for it;
 - each accepted session runs on the single FastMCP instance, its synchronous tools
   executed in worker threads (read tools one at a time, a sync beside them under a
   process-level lock that fails immediately, like the cross-process write lock);
 - it drains and exits after the idle delay without a session, when `config.toml`
-  changes, on `cortex daemon stop`, or when a newer relay asks for it.
+  changes (checked again each time a session opens), on `cortex daemon stop`, or when
+  a newer relay asks for it.
 
 The token is never logged.
 """
@@ -52,7 +54,12 @@ import filelock
 
 from _version import __version__
 from confluence_writer.constants import EXIT_INVALID_INPUT, EXIT_OK
-from daemon_client import DaemonPaths, daemon_address, write_token
+from daemon_client import (
+    DaemonPaths,
+    configuration_fingerprint,
+    daemon_address,
+    write_token,
+)
 from daemon_contract import (
     COMPUTE_CONCURRENCY,
     CONFIG_POLL_INTERVAL_SECONDS,
@@ -216,6 +223,9 @@ class DaemonRuntime:
         self._config_fingerprint = self._read_config_fingerprint()
         self._config_checked = time.monotonic()
         self.environment = environment_fingerprint(environ)
+        self.configuration = configuration_fingerprint(environ)
+        self._warm_up: Callable[[], None] = lambda: None
+        self._warmed = False
         self.started_at = datetime.now(UTC)
         self._started = time.monotonic()
         self.last_activity = time.monotonic()
@@ -289,7 +299,7 @@ class DaemonRuntime:
 
     @asynccontextmanager
     async def _session_lifespan(self, _server: Any) -> AsyncIterator[dict[str, Any]]:
-        # The index and the model are already open and warm for the whole process.
+        # The index and the model belong to the whole process, warmed once in it.
         yield {"shared_daemon": True}
 
     def _read_tool(self, original: ToolFunction) -> Callable[..., Awaitable[Any]]:
@@ -356,7 +366,7 @@ class DaemonRuntime:
         return run
 
     def _prepare(self) -> ModuleType:
-        """Load the server, share the index readers, offload tools and warm the model."""
+        """Load the server, share the index readers and offload the tools."""
         from offline_models import activate_if_embedded
 
         activate_if_embedded()
@@ -381,12 +391,24 @@ class DaemonRuntime:
             wrap = self._sync_tool if tool.name == "cortex_sync" else self._read_tool
             tool.fn = wrap(tool.fn)
             tool.is_async = True
-        try:
+
+        def warm_up() -> None:
             collection = indexer.get_collection()
             collection.query(query_texts=["warmup"], n_results=1)
-        except Exception as exc:  # noqa: BLE001 -- tools report index errors per call.
-            _LOG.warning("daemon_warmup_failed error=%s", type(exc).__name__)
+
+        self._warm_up = warm_up
         return server
+
+    async def _warm_up_holding_read_slot(self) -> None:
+        """Open the sessions, then warm the model before any tool can use the slot."""
+        async with self._limiter:
+            self._ready.set()
+            try:
+                await anyio.to_thread.run_sync(self._warm_up)
+            except Exception as exc:  # noqa: BLE001 -- tools report index errors per call.
+                _LOG.warning("daemon_warmup_failed error=%s", type(exc).__name__)
+        self._warmed = True
+        _LOG.info("daemon_ready pid=%s", os.getpid())
 
     async def _prepare_in_background(self) -> None:
         try:
@@ -398,7 +420,7 @@ class DaemonRuntime:
             _LOG.critical("daemon_start_failed", exc_info=True)
             self.request_drain("startup_failed")
         else:
-            _LOG.info("daemon_ready pid=%s", os.getpid())
+            await self._warm_up_holding_read_slot()
         finally:
             self._ready.set()
 
@@ -411,6 +433,8 @@ class DaemonRuntime:
             "status": status,
             "reason": reason,
             "environment": self.environment,
+            "configuration": self.configuration,
+            "ready": self._warmed,
             "pid": os.getpid(),
         }
 
@@ -458,6 +482,8 @@ class DaemonRuntime:
         if kind not in (FRAME_KIND_SESSION, FRAME_KIND_DESKTOP):
             await self._send(connection, self._reply(FRAME_REJECTED, REJECT_MALFORMED))
             return
+        # A client that already read an edited configuration must be told to come back.
+        self._check_config()
         if self.draining:
             await self._send(connection, self._reply(FRAME_REJECTED, REJECT_DRAINING))
             return

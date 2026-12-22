@@ -38,9 +38,16 @@ from typing import Any
 import anyio
 import pytest
 
+import daemon_command
 import daemon_contract
+import daemon_server
 from _version import __version__
-from daemon_client import exchange_opening, opening_frame
+from daemon_client import (
+    DaemonRejectedError,
+    configuration_fingerprint,
+    exchange_opening,
+    opening_frame,
+)
 from daemon_contract import (
     MESSAGE_MAX_BYTES,
     OPENING_FRAME_MAX_BYTES,
@@ -541,3 +548,205 @@ def test_wake_gap_refreshes_active_sessions_and_drains_idle_sessions(
     runtime._check_monitor_tick(tick)
     assert runtime.draining is True
     assert runtime.stop_reason == "idle"
+
+
+# -- Configuration fingerprint -------------------------------------------------------
+
+
+def _configured_environ(tmp_path: Path, extra: str = "") -> dict[str, str]:
+    environ = {
+        "APPDATA": str(tmp_path / "appdata"),
+        "LOCALAPPDATA": str(tmp_path / "local"),
+    }
+    config = tmp_path / "appdata" / "Cortex" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        f"schema_version = 1\nkb_path = {json.dumps(str(tmp_path / 'kb'))}\n{extra}",
+        encoding="utf-8",
+    )
+    return environ
+
+
+def test_the_configured_folder_written_otherwise_is_the_same_configuration(
+    tmp_path: Path,
+) -> None:
+    environ = _configured_environ(tmp_path)
+    spelled = str(tmp_path / "kb") + os.sep
+    if sys.platform == "win32":
+        spelled = spelled.replace("\\", "/").upper()
+    plain = configuration_fingerprint(environ)
+    assert plain is not None
+    assert configuration_fingerprint({**environ, "CORTEX_KB_PATH": spelled}) == plain
+
+
+def test_other_settings_give_another_configuration_fingerprint(tmp_path: Path) -> None:
+    environ = _configured_environ(tmp_path)
+    plain = configuration_fingerprint(environ)
+    other_folder = {**environ, "CORTEX_KB_PATH": str(tmp_path / "other")}
+    assert configuration_fingerprint(other_folder) != plain
+    _configured_environ(tmp_path, 'included_sections = ["knowledge"]\n')
+    assert configuration_fingerprint(environ) != plain
+
+
+def test_unread_variables_and_data_folders_still_separate_configurations(
+    tmp_path: Path,
+) -> None:
+    environ = {
+        "APPDATA": str(tmp_path / "appdata"),
+        "LOCALAPPDATA": str(tmp_path / "local"),
+    }
+    plain = configuration_fingerprint(environ)
+    assert plain is not None
+    assert configuration_fingerprint({**environ, "CORTEX_UNKNOWN": "1"}) != plain
+    moved = {**environ, "LOCALAPPDATA": str(tmp_path / "elsewhere")}
+    assert configuration_fingerprint(moved) != plain
+    assert configuration_fingerprint({**environ, "CORTEX_SERVER_MODE": "shared"}) == plain
+
+
+def test_an_invalid_configuration_has_no_fingerprint(tmp_path: Path) -> None:
+    environ = _configured_environ(tmp_path, "unknown_key = 1\n")
+    assert configuration_fingerprint(environ) is None
+
+
+def test_environment_fingerprint_keeps_the_value_other_programs_compare() -> None:
+    environ = {
+        "APPDATA": "C:/u/appdata",
+        "LOCALAPPDATA": "C:/u/local",
+        "XDG_DATA_HOME": "C:/u/xdg",
+        "CORTEX_KB_PATH": "C:/u/kb",
+        "CORTEX_SERVER_MODE": "shared",
+        "CORTEX_UNKNOWN": "1",
+        "PATH": "ignored",
+    }
+    assert environment_fingerprint(environ) == (
+        "c843c864713670a11ec59f5c49150b525766adece05dc9f60fae4c1ece3b9ec2"
+    )
+
+
+# -- Configuration edits and warm-up -------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["session", "desktop"])
+async def test_an_opening_after_a_configuration_edit_is_told_to_come_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    # The monitor never polls here: only the opening itself can see the edit.
+    monkeypatch.setattr(daemon_server, "CONFIG_POLL_INTERVAL_SECONDS", 3600.0)
+    async with _Runtime(tmp_path) as runtime:
+        runtime.config.write_text("schema_version = 1\n# changed\n", encoding="utf-8")
+        with pytest.raises(DaemonRejectedError) as rejected:
+            connection, _reply = await runtime.open(kind)
+            await connection.close()
+        assert rejected.value.reason == "draining"
+        assert runtime.runtime.stop_reason == "config_changed"
+
+
+async def test_sessions_open_during_the_warm_up_and_tools_wait_for_it(
+    tmp_path: Path,
+) -> None:
+    release = threading.Event()
+    events: list[str] = []
+
+    def warm_up() -> None:
+        release.wait(10)
+        events.append("warmed")
+
+    runtime = _Runtime(tmp_path)
+    runtime.runtime._warm_up = warm_up
+    async with runtime:
+        try:
+            connection, reply = await runtime.open("session")
+            assert reply["ready"] is False
+            assert reply["configuration"] == configuration_fingerprint(runtime.environ)
+            connection.writer.write(b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+            await connection.writer.drain()
+            answer = json.loads(await asyncio.wait_for(connection.reader.readline(), 5))
+            assert answer["id"] == 1
+
+            tool = runtime.runtime._read_tool(lambda: events.append("tool"))
+            call = asyncio.create_task(tool())
+            await asyncio.sleep(0.2)
+            assert events == []
+            release.set()
+            await asyncio.wait_for(call, 5)
+            assert events == ["warmed", "tool"]
+
+            status, reply = await runtime.open("status")
+            await status.close()
+            assert reply["ready"] is True
+            await connection.close()
+        finally:
+            release.set()
+
+
+async def test_a_failed_warm_up_leaves_the_daemon_serving(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def warm_up() -> None:
+        raise RuntimeError("no model")
+
+    runtime = _Runtime(tmp_path)
+    runtime.runtime._warm_up = warm_up
+    with caplog.at_level("WARNING", logger="cortex.daemon"):
+        async with runtime:
+            connection, _reply = await runtime.open("session")
+            connection.writer.write(b'{"jsonrpc":"2.0","id":2,"method":"ping"}\n')
+            await connection.writer.drain()
+            answer = json.loads(await asyncio.wait_for(connection.reader.readline(), 5))
+            assert answer["id"] == 2
+            status, reply = await runtime.open("status")
+            await status.close()
+            assert reply["ready"] is True
+            assert runtime.runtime.draining is False
+            await connection.close()
+    assert "daemon_warmup_failed error=RuntimeError" in caplog.text
+
+
+# -- Command line contracts ----------------------------------------------------------
+
+
+def test_daemon_status_and_stop_documents_keep_their_keys(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environ = _configured_environ(tmp_path)
+    live = _bare_runtime(tmp_path)
+    reply = {**live._reply("accepted"), "daemon": live.status()}
+
+    class _ClosedConnection:
+        async def close(self) -> None:
+            return None
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_ClosedConnection, Any]:
+        return _ClosedConnection(), reply
+
+    monkeypatch.setattr(daemon_command, "open_daemon", fake_open)
+    assert daemon_command.main(["status", "--json"], environ=environ) == 0
+    assert set(json.loads(capsys.readouterr().out)) == {
+        "contract_version",
+        "operation",
+        "state",
+        "reason",
+        "endpoint",
+        "configured_mode",
+        "protocol_version",
+        "pid",
+        "product_version",
+        "started_at",
+        "uptime_seconds",
+        "sessions",
+        "in_flight",
+        "sync_running",
+        "draining",
+        "idle_timeout_seconds",
+    }
+    assert daemon_command.main(["stop", "--json"], environ=environ) == 0
+    assert set(json.loads(capsys.readouterr().out)) == {
+        "contract_version",
+        "operation",
+        "outcome",
+        "reason",
+        "waited",
+        "endpoint",
+    }

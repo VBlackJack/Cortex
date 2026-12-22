@@ -82,7 +82,11 @@ then limited to 8 MiB. The token is never logged.
 - One daemon per user, held by `<data home>\daemon\daemon.lock`; the operating
   system releases it if the process dies.
 - The first relay that finds no daemon starts one detached, then waits for it at
-  most 10 seconds; failing that, it serves the session itself in per-client mode.
+  most 20 seconds (45 when it reconnects); failing that, it serves the session
+  itself in per-client mode. It does not start a second daemon while the one it
+  started is still running.
+- The daemon accepts sessions once its tools are loaded; the model warm-up runs in
+  the background, and a search that arrives early waits for it.
 - The daemon drains and exits after `idle_timeout_seconds` without a session,
   when `config.toml` changes (it resolves the configuration once at start, like
   every Cortex process), on `cortex daemon stop`, or when a relay of a newer
@@ -91,9 +95,11 @@ then limited to 8 MiB. The token is never logged.
   in flight, never replays it, then reconnects and replays the session's
   `initialize` exchange. After three losses within five minutes it serves the
   rest of the session in its own process.
-- A relay whose `CORTEX_*` environment differs from the daemon's, or that meets
-  a newer daemon or an endpoint held by another process, serves its session in
-  per-client mode. It never takes over an endpoint.
+- A relay attaches when the daemon answers with the same settings: the resolved
+  configuration (file and environment, except the `[server]` table), the data
+  folders and the other `CORTEX_*` variables. A relay with other settings, or that
+  meets a newer daemon or an endpoint held by another process, serves its session
+  in per-client mode. It never takes over an endpoint.
 
 Known limit: a client that puts its servers in a kill-on-close Windows job
 without allowing breakaway (the MCP Python SDK client does) also kills the

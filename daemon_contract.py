@@ -25,8 +25,9 @@ the current user, or a Unix domain socket in a private directory):
    its product version, the session token read from the data home, the kind of
    connection and the fingerprint of its configuration environment.
 2. The daemon answers with one frame of the same shape and size bound: accepted or
-   rejected with a reason, its own product version, environment fingerprint and pid,
-   and for a status request the status document.
+   rejected with a reason, its own product version, environment fingerprint,
+   configuration fingerprint, warm-up state and pid, and for a status request the
+   status document.
 3. For a session connection, both sides then exchange JSON-RPC messages, one per line,
    each at most MESSAGE_MAX_BYTES bytes. A longer line closes the connection.
 """
@@ -118,13 +119,33 @@ REJECT_DRAINING: Final[RejectReason] = "draining"
 # -- Timings and limits --------------------------------------------------------
 
 HANDSHAKE_TIMEOUT_SECONDS: Final = 5.0
-RELAY_START_BUDGET_SECONDS: Final = 10.0
-"""Total time a relay spends reaching or starting the daemon, under the client's 20 s."""
+RELAY_START_BUDGET_SECONDS: Final = 20.0
+"""Total time a relay spends reaching or starting the daemon before its first session.
+
+The MCP client is waiting for `initialize` meanwhile: this stays below the 30 s that
+Claude Code allows a server to start (`cortex setup` writes 60 s for Codex).
+"""
+
+RELAY_RECONNECT_BUDGET_SECONDS: Final = 45.0
+"""Time a relay waits for a daemon, then for the replayed `initialize`, after a loss.
+
+No client start-up timeout runs any more, and the next daemon can only take over once
+the drained one has released its lock: up to DRAIN_TIMEOUT_SECONDS for requests in
+flight, plus the start of the new process.
+"""
+
+RELAY_TOKEN_BUDGET_SECONDS: Final = 2.0
+"""How long the same refused token is retried.
+
+A starting daemon rewrites the token file within moments. A token that stays refused
+belongs to a daemon writing its files somewhere else, which waiting cannot fix.
+"""
 
 RELAY_RETRY_INITIAL_DELAY_SECONDS: Final = 0.05
 RELAY_RETRY_MAX_DELAY_SECONDS: Final = 0.5
 RELAY_SPAWN_INTERVAL_SECONDS: Final = 2.0
-"""A relay starts at most one daemon per interval while it waits for the endpoint."""
+"""A relay starts at most one daemon per interval while it waits for the endpoint, and
+none while the one it started is still running."""
 
 RELAY_FAILURE_LIMIT: Final = 3
 RELAY_FAILURE_WINDOW_SECONDS: Final = 300.0
@@ -166,6 +187,29 @@ that sets HOME would otherwise split one user into two environments."""
 
 ABSENT_CONFIG_FINGERPRINT: Final = "absent"
 
+FOLDED_ENVIRONMENT_VARIABLES: Final = frozenset(
+    {
+        "CORTEX_KB_PATH",
+        "CORTEX_WRITE_LOCK_PATH",
+        "CORTEX_WRITE_LOCK_TIMEOUT_SECONDS",
+        "CORTEX_MAX_MARKDOWN_FILE_SIZE_BYTES",
+        "CORTEX_INDEX_MODE",
+        "CORTEX_INDEX_SECTIONS",
+        "CORTEX_SERVER_MODE",
+    }
+)
+"""Variables the user configuration loader already folds into the resolved
+configuration: the configuration fingerprint reads their effect, not their spelling."""
+
+UNSHARED_CONFIGURATION_FIELDS: Final = frozenset(
+    {"server_mode", "server_idle_timeout_seconds"}
+)
+"""Configuration fields that do not change what a daemon answers. Every other field,
+including one added later, separates two configuration fingerprints."""
+
+PATH_CONFIGURATION_FIELDS: Final = frozenset({"kb_path", "chroma_path", "write_lock_path"})
+"""Configuration fields compared as paths; section mounts are paths as well."""
+
 # -- Relay error & desktop JSON-RPC protocol -----------------------------------
 
 JSONRPC_VERSION: Final = "2.0"
@@ -195,16 +239,21 @@ class DaemonFrameError(ValueError):
     """Raised when an opening frame is malformed, too large or of another protocol."""
 
 
-def environment_fingerprint(environ: Mapping[str, str]) -> str:
-    """Hash every variable that changes which configuration a Cortex process resolves."""
+def configuration_variables(environ: Mapping[str, str]) -> list[tuple[str, str]]:
+    """Return, sorted, the variables that change which configuration a process resolves."""
     keys = set(ENVIRONMENT_FINGERPRINT_KEYS)
     if os.name != "nt":
         keys.update(POSIX_ENVIRONMENT_FINGERPRINT_KEYS)
-    selected = sorted(
+    return sorted(
         (key, value)
         for key, value in environ.items()
         if key.upper().startswith(ENVIRONMENT_FINGERPRINT_PREFIX) or key.upper() in keys
     )
+
+
+def environment_fingerprint(environ: Mapping[str, str]) -> str:
+    """Hash every variable that changes which configuration a Cortex process resolves."""
+    selected = configuration_variables(environ)
     return hashlib.sha256(json.dumps(selected).encode("utf-8")).hexdigest()
 
 
@@ -281,6 +330,7 @@ __all__ = [
     "DaemonFrameError",
     "ServerMode",
     "config_fingerprint",
+    "configuration_variables",
     "decode_frame",
     "encode_frame",
     "endpoint_suffix",
