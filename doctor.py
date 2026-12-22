@@ -1400,6 +1400,16 @@ def _stop_handshake_process(process: subprocess.Popen[str]) -> None:
         process.wait(timeout=2)
 
 
+def _handshake_timeout_message(timeout: float) -> str:
+    return f"MCP initialize timed out after {timeout:g}s"
+
+
+def _handshake_timed_out(check: Mapping[str, Any]) -> bool:
+    """Tell a server that answered too late from one that failed."""
+    timeout = check["details"].get("timeout_seconds")
+    return timeout is not None and check["message"] == _handshake_timeout_message(timeout)
+
+
 def _default_handshake_probe(
     python_exe: str,
     server_path: Path,
@@ -1452,7 +1462,7 @@ def _default_handshake_probe(
         return _check(
             "mcp.handshake",
             "FAIL",
-            f"MCP initialize timed out after {timeout:g}s",
+            _handshake_timeout_message(timeout),
             timeout_seconds=timeout,
         )
     except Exception as exc:  # noqa: BLE001 -- diagnostic boundaries must report all failures.
@@ -1759,6 +1769,19 @@ def _fix_reranker(check: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _fix_handshake(check: Mapping[str, Any]) -> str:
+    if _handshake_timed_out(check):
+        return "run cortex doctor again when the computer is less busy"
+    return f"run cortex doctor again; if it still fails, {_FIX_INSTALL}"
+
+
+def _fix_lexical(check: Mapping[str, Any]) -> str:
+    # A failure means the file is unreadable or locked by a running tool.
+    if check["status"] == "FAIL":
+        return f"close your AI tools, then run: {_FIX_SYNC}"
+    return _FIX_SYNC
+
+
 def _fix_client_entry(check: Mapping[str, Any]) -> str:
     if check["message"] in (_CLIENT_ENTRY_MISSING, _CLAUDE_ENTRY_MISSING):
         return _FIX_REGISTER
@@ -1789,10 +1812,10 @@ FIXES: dict[str, FixRule] = {
         "remove the CORTEX_KB_PATH variable if you did not set it on purpose"
     ),
     "freshness.summary": _FIX_SYNC,
-    "lexical.index": _FIX_SYNC,
+    "lexical.index": _fix_lexical,
     "write_lock.state": _fix_write_lock,
     "reranker.runtime": _fix_reranker,
-    "mcp.handshake": f"run cortex doctor again; if it still fails, {_FIX_INSTALL}",
+    "mcp.handshake": _fix_handshake,
     "client.claude-code.paths": (
         f"claude mcp remove --scope user cortex, then run: {_FIX_REGISTER}"
     ),
@@ -1810,9 +1833,7 @@ _PLAIN_MESSAGES = {
     "kb.accessible": "The knowledge base folder cannot be reached ({path})",
     f"{SECTION_FOLDER_CHECK_ID}.*": 'Section "{section}": its folder is missing ({path})',
     "index.chunks": "The index holds no documents",
-    "lexical.index": "The keyword index has to be rebuilt",
     "index.fingerprint": "The index was built with another model than the installed one",
-    "mcp.handshake": "The Cortex server does not start: {message}",
 }
 
 
@@ -1840,7 +1861,27 @@ def _reranker_message(check: Mapping[str, Any]) -> str:
     return "Sorting search results is slow on this computer"
 
 
+def _handshake_message(check: Mapping[str, Any]) -> str:
+    if _handshake_timed_out(check):
+        seconds = f"{check['details']['timeout_seconds']:g}"
+        return (
+            f"The Cortex server did not answer within {seconds} seconds; "
+            "this computer may be busy"
+        )
+    return f"The Cortex server does not start: {check['message']}"
+
+
+def _lexical_message(check: Mapping[str, Any]) -> str:
+    if check["status"] == "FAIL":
+        return "The keyword index could not be read"
+    return "The keyword index has to be rebuilt"
+
+
 def _plain_message(check: Mapping[str, Any]) -> str:
+    if check["id"] == "mcp.handshake":
+        return _handshake_message(check)
+    if check["id"] == "lexical.index":
+        return _lexical_message(check)
     if check["id"] == "reranker.runtime":
         return _reranker_message(check)
     if check["id"].startswith("client."):

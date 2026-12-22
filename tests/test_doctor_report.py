@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import fnmatch
 import json
+import os
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -345,3 +346,43 @@ def test_all_adds_the_full_list_below_the_summary(
     assert output.startswith("Cortex Doctor ")
     assert ("[UNKNOWN] client.gemini.auth" in output) is show_all
     assert ("Summary: OK=" in output) is show_all
+
+
+def test_a_late_answer_is_not_called_a_broken_installation(tmp_path: Path) -> None:
+    server = tmp_path / "server.py"
+    server.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+
+    check = doctor._default_handshake_probe(sys.executable, server, {**os.environ}, 0.5)
+    rendered = render_summary(_report([check.as_dict()]))
+
+    assert (
+        "PROBLEM  The Cortex server did not answer within 0.5 seconds; "
+        "this computer may be busy\n"
+        "         Fix: run cortex doctor again when the computer is less busy"
+    ) in rendered
+    assert "does not start" not in rendered
+
+
+def test_a_server_that_fails_is_still_said_not_to_start(tmp_path: Path) -> None:
+    server = tmp_path / "server.py"
+    server.write_text("raise SystemExit(3)\n", encoding="utf-8")
+
+    check = doctor._default_handshake_probe(sys.executable, server, {**os.environ}, 60)
+    rendered = render_summary(_report([check.as_dict()]))
+
+    assert "PROBLEM  The Cortex server does not start: MCP initialize failed" in rendered
+    assert "install Cortex again" in rendered
+
+
+def test_an_unreadable_keyword_index_is_not_said_to_need_a_rebuild(tmp_path: Path) -> None:
+    index = tmp_path / "lexical.db"
+    index.write_bytes(b"this is not a database")
+
+    checks = doctor._inspect_lexical_index(index, expected_contract_version="1", chroma_count=1)
+    rendered = render_summary(_report([check.as_dict() for check in checks]))
+
+    assert (
+        "PROBLEM  The keyword index could not be read\n"
+        "         Fix: close your AI tools, then run: cortex sync"
+    ) in rendered
+    assert "rebuilt" not in rendered
