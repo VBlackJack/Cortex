@@ -18,6 +18,7 @@ from __future__ import annotations
 import runtime_env as runtime_env
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 import fastembed
@@ -82,9 +83,12 @@ def legacy_index_fingerprint() -> dict[str, str]:
     }
 
 
-def _stored_fingerprint(collection: Any) -> dict[str, object]:
-    metadata = collection.metadata or {}
+def _fingerprint_of(metadata: Mapping[str, Any]) -> dict[str, object]:
     return {key: metadata[key] for key in _FINGERPRINT_KEYS if key in metadata}
+
+
+def _stored_fingerprint(collection: Any) -> dict[str, object]:
+    return _fingerprint_of(collection.metadata or {})
 
 
 def _is_attested_upgrade(
@@ -99,6 +103,25 @@ def _is_attested_upgrade(
             expected["fastembed_version"],
         )
     )
+
+
+def check_collection_fingerprint(metadata: Mapping[str, Any]) -> None:
+    """Refuse the metadata of a collection from another vector space; write nothing.
+
+    Same verdict and error text as opening the collection, for a reader that must
+    not stamp or migrate it. A collection without any fingerprint counts as the
+    attested unstamped index.
+    """
+    expected = current_embedding_fingerprint()
+    stored = _fingerprint_of(metadata) or dict(legacy_index_fingerprint())
+    if stored != expected and not _is_attested_upgrade(stored, expected):
+        _LOG.error(
+            "embedding_fingerprint_mismatch collection=%s stored=%s runtime=%s",
+            COLLECTION_NAME,
+            stored,
+            expected,
+        )
+        raise EmbeddingFingerprintMismatchError(expected, stored)
 
 
 def _validate_fingerprint(collection: Any) -> bool:

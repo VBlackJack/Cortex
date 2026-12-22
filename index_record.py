@@ -34,6 +34,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from index_metadata import read_only_uri
+
 _LOG = logging.getLogger("cortex.index_record")
 
 RECORD_VERSION = 1
@@ -161,7 +163,7 @@ def load_record(path: Path) -> IndexRecord:
     if not path.is_file():
         return IndexRecord()
     try:
-        uri = path.resolve().as_uri() + "?mode=ro"
+        uri = read_only_uri(path)
         with closing(sqlite3.connect(uri, uri=True, timeout=_SQLITE_TIMEOUT_SECONDS)) as link:
             return read_record(link)
     except _ERRORS:
@@ -170,7 +172,7 @@ def load_record(path: Path) -> IndexRecord:
 
 def _store(path: Path, values: Mapping[str, object]) -> None:
     # mode=rw: a record never creates an index, it only describes an existing one.
-    uri = path.resolve().as_uri() + "?mode=rw"
+    uri = read_only_uri(path, mode="rw")
     with closing(sqlite3.connect(uri, uri=True, timeout=_SQLITE_TIMEOUT_SECONDS)) as link, link:
         link.executemany(
             "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",

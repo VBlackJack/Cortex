@@ -25,6 +25,7 @@ import runtime_env as runtime_env
 
 import logging
 import os
+import sqlite3
 
 os.environ["CUDA_VISIBLE_DEVICES"] = ""  # force CPU, avoid GPU driver issues
 
@@ -41,9 +42,19 @@ from pydantic import Field
 
 import indexer
 from chunker_utils import reconstruct_contract_metadata
-from config import INDEX_WHOLE_FOLDER, ROOT_SECTION, CortexConfigError
-from data_home import CortexDataHomeError
-from embedding_fingerprint import EmbeddingFingerprintMismatchError
+from config import (
+    CHROMA_PATH,
+    COLLECTION_NAME,
+    INDEX_WHOLE_FOLDER,
+    LEGACY_CHROMA_PATH,
+    ROOT_SECTION,
+    CortexConfigError,
+)
+from data_home import CortexDataHomeError, ensure_index_location
+from embedding_fingerprint import (
+    EmbeddingFingerprintMismatchError,
+    check_collection_fingerprint,
+)
 from freshness import (
     annotate_search_hits,
     augment_ingestion_index_report,
@@ -51,13 +62,13 @@ from freshness import (
     cortex_ingestion_index_freshness_report,
 )
 from index_contract import DEFAULT_RETRIEVAL_MODE, RetrievalMode
+from index_metadata import MetadataCollection, is_busy, read_index
 from index_record import LEXICAL_FILE_NAME
 from indexer import (
     CortexSearchError,
     discover_out_of_policy_sections,
     discover_sections,
     documents_layout,
-    get_collection,
     search,
 )
 from ingestion.config import IngestionConfigError, load_ingestion_settings
@@ -98,6 +109,13 @@ SYNC_LOCKED_MESSAGE = (
 
 INDEX_UPDATING_MESSAGE = "Cortex is updating its index. Try again in a moment."
 """Answer of a read that cannot open the index while another writer holds it."""
+
+
+INDEX_UNREADABLE_MESSAGE = (
+    "The index could not be read. Try once more. If it fails again, ask the user "
+    "to run: cortex doctor"
+)
+"""Answer of a freshness report whose index is damaged or unreadable."""
 
 
 class SearchResponse(dict[str, Any]):
@@ -633,6 +651,17 @@ def cortex_list_sections() -> str:
     return "\n".join(lines)
 
 
+def _open_index_metadata() -> MetadataCollection:
+    """Read the index for a freshness report: no Chroma, no model, no write."""
+    index_path = Path(CHROMA_PATH)
+    ensure_index_location(Path(LEGACY_CHROMA_PATH), index_path)
+    content = read_index(index_path, COLLECTION_NAME)
+    if content is None:
+        return MetadataCollection([])
+    check_collection_fingerprint(content.collection_metadata)
+    return MetadataCollection(content.passages)
+
+
 @mcp.tool()
 def cortex_freshness(
     section: str | None = None,
@@ -646,11 +675,14 @@ def cortex_freshness(
     if err:
         return {"error": err}
     try:
-        collection = get_collection()
+        collection = _open_index_metadata()
     except (EmbeddingFingerprintMismatchError, CortexDataHomeError, CortexConfigError) as exc:
         return {"error": str(exc)}
-    except CortexWriteLockedError:
-        return {"error": INDEX_UPDATING_MESSAGE}
+    except (sqlite3.Error, OSError) as exc:
+        if is_busy(exc):
+            return {"error": INDEX_UPDATING_MESSAGE}
+        _LOG.warning("freshness_index_unreadable reason=%s", exc)
+        return {"error": INDEX_UNREADABLE_MESSAGE}
     try:
         report = cortex_freshness_report(
             collection,

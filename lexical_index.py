@@ -32,6 +32,7 @@ from config import (
     LEXICAL_INDEX_CONTRACT_VERSION,
     VAULT_SOURCE_KIND,
 )
+from index_metadata import read_only_uri as read_only_uri
 
 LEXICAL_SCHEMA_VERSION = "3"
 DEFAULT_LEXICAL_PATH = Path(CHROMA_PATH).parent / "lexical.db"
@@ -159,15 +160,6 @@ def _matches_min_coverage(
                 if len(matched) >= min_match:
                     return True
     return False
-
-
-def read_only_uri(path: Path) -> str:
-    """Return the URI that opens the SQLite database at ``path`` read-only."""
-    uri = path.resolve().as_uri()
-    if not uri.startswith("file:///"):
-        # A network path gives file://server/share, and SQLite takes no authority.
-        uri = "file:////" + uri.removeprefix("file://")
-    return uri + "?mode=ro"
 
 
 def _read_only_connection(path: Path) -> sqlite3.Connection:

@@ -41,6 +41,7 @@ from index_contract import (
     classify_index_domain,
     is_attested_fastembed_migration,
 )
+from index_metadata import read_only_uri
 from index_record import (
     EMBEDDING_KEYS,
     LEXICAL_FILE_NAME,
@@ -176,7 +177,7 @@ def _read_index(chroma_path: Path) -> _Index:
     if not lexical_path.is_file():
         return _Index(present=(chroma_path / _CHROMA_SQLITE_NAME).is_file())
     try:
-        uri = lexical_path.resolve().as_uri() + "?mode=ro"
+        uri = read_only_uri(lexical_path)
         with closing(sqlite3.connect(uri, uri=True, timeout=_SQLITE_TIMEOUT_SECONDS)) as link:
             tables = _tables(link)
             passages = int(link.execute("SELECT COUNT(*) FROM chunks_docsize").fetchone()[0])

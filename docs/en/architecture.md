@@ -33,7 +33,8 @@ files live under `kb_path` with `source_kind=note`. Optional source writers
 publish immutable Markdown generations under the ingestion data root with
 `source_kind=doc`; only the generation selected by `current.json` is eligible.
 `indexer.py` writes both ChromaDB and SQLite FTS5, then `server.py` exposes
-structured hybrid search and read-only freshness to MCP clients.
+structured hybrid search and read-only freshness to MCP clients. Freshness reads the index metadata with read-only SQL: it
+opens neither Chroma nor the embedding model.
 
 ## Per-client or shared server
 
@@ -123,6 +124,7 @@ daemon its relay started when it closes; the other relays then start a new one.
 |-- chunker_utils.py    <- Shared helpers (hash, split, paths)
 |-- indexer.py          <- Incremental sync to ChromaDB
 |-- lexical_index.py    <- Derived SQLite FTS5 index
+|-- index_metadata.py   <- Read-only SQL view of the index metadata
 |-- freshness.py        <- Vault and current-generation freshness
 |-- ingestion\          <- Atomic generations, scheduling, health, credentials
 |-- confluence_writer\  <- Allowlisted REST source and console bridge

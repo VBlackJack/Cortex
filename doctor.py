@@ -50,6 +50,14 @@ from index_contract import (
     LEXICAL_INDEX_CONTRACT_VERSION,
     is_attested_fastembed_migration,
 )
+from index_metadata import (
+    CHROMA_SQLITE_NAME,
+    MetadataCollection,
+    find_collection_id,
+    open_read_only,
+    read_collection_metadata,
+    read_passage_metadata,
+)
 from user_config import (
     CortexConfigError,
     CortexUserConfig,
@@ -83,14 +91,6 @@ _LOG_ORDER_OTHER = 0
 _LOG_ORDER_NUMBERED = 1
 _LOG_ORDER_LIVE = 2
 _FINGERPRINT_KEYS = ("embedding_model", "fastembed_version", "pooling")
-_FRESHNESS_KEYS = (
-    "path",
-    "section",
-    "content_hash",
-    "contract_id",
-    "content_hash_contract_version",
-    "source_kind",
-)
 
 
 @dataclass(frozen=True)
@@ -701,40 +701,6 @@ def _data_home_check(context: DoctorContext, config: CortexUserConfig) -> Diagno
     )
 
 
-class _MetadataCollection:
-    """Minimal Chroma get() adapter backed by read-only SQLite metadata."""
-
-    def __init__(self, metadatas: Sequence[dict[str, Any]]) -> None:
-        self._metadatas = list(metadatas)
-
-    def get(
-        self,
-        *,
-        where: Mapping[str, Any] | None = None,
-        limit: int = 5_000,
-        offset: int = 0,
-        **_kwargs: Any,
-    ) -> dict[str, Any]:
-        rows = self._metadatas
-        if where and "section" in where:
-            rows = [item for item in rows if item.get("section") == where["section"]]
-        return {"metadatas": rows[offset : offset + limit]}
-
-
-def _metadata_value(row: Sequence[Any]) -> Any:
-    for value in row:
-        if value is not None:
-            return value
-    return None
-
-
-def _open_index_read_only(sqlite_path: Path) -> sqlite3.Connection:
-    uri = sqlite_path.resolve().as_uri() + "?mode=ro&immutable=1"
-    connection = sqlite3.connect(uri, uri=True)
-    connection.execute("PRAGMA query_only = ON")
-    return connection
-
-
 def _open_lexical_read_only(sqlite_path: Path) -> sqlite3.Connection:
     """Open read-only while allowing SQLite to observe an existing WAL file."""
     uri = sqlite_path.resolve().as_uri() + "?mode=ro"
@@ -759,7 +725,7 @@ def _inspect_index(
             _check("index.chunks", "SKIP", "Skipped because index is absent"),
             _check("index.fingerprint", "SKIP", "Skipped because index is absent"),
         ], None
-    sqlite_path = index_path / "chroma.sqlite3"
+    sqlite_path = index_path / CHROMA_SQLITE_NAME
     if not sqlite_path.is_file():
         return [
             _check(
@@ -781,12 +747,10 @@ def _inspect_index(
         )
     )
     try:
-        with closing(_open_index_read_only(sqlite_path)) as connection:
-            collection_row = connection.execute(
-                "SELECT id FROM collections WHERE name = ?",
-                (contracts.collection_name,),
-            ).fetchone()
-            if collection_row is None:
+        # Immutable: a running update must not turn this check into a failure.
+        with closing(open_read_only(sqlite_path, immutable=True)) as connection:
+            collection_id = find_collection_id(connection, contracts.collection_name)
+            if collection_id is None:
                 checks.extend(
                     [
                         _check(
@@ -802,7 +766,6 @@ def _inspect_index(
                     ]
                 )
                 return checks, None
-            collection_id = str(collection_row[0])
             count = int(
                 connection.execute(
                     "SELECT COUNT(*) FROM embeddings e "
@@ -819,15 +782,10 @@ def _inspect_index(
                     count=count,
                 )
             )
-            stored_rows = connection.execute(
-                "SELECT key, str_value, int_value, float_value, bool_value "
-                "FROM collection_metadata WHERE collection_id = ?",
-                (collection_id,),
-            ).fetchall()
             stored = {
-                str(row[0]): _metadata_value(row[1:])
-                for row in stored_rows
-                if row[0] in _FINGERPRINT_KEYS
+                key: value
+                for key, value in read_collection_metadata(connection, collection_id).items()
+                if key in _FINGERPRINT_KEYS
             }
             differences = {
                 key: {
@@ -869,23 +827,7 @@ def _inspect_index(
                 )
             )
 
-            # SQLite pivots the key/value rows into one row per chunk, which
-            # avoids building a dictionary entry per metadata row in Python.
-            # COALESCE keeps _metadata_value's order: string, int, float, bool.
-            pivot_columns = ", ".join(
-                "MAX(CASE WHEN m.key = ? THEN COALESCE("
-                "m.string_value, m.int_value, m.float_value, m.bool_value) END)"
-                for _ in _FRESHNESS_KEYS
-            )
-            metadata_rows = connection.execute(
-                f"SELECT {pivot_columns} FROM embeddings e "
-                "JOIN segments s ON s.id = e.segment_id "
-                "JOIN embedding_metadata m ON m.id = e.id "
-                "WHERE s.collection = ? AND s.scope = 'METADATA' "
-                f"AND m.key IN ({','.join('?' for _ in _FRESHNESS_KEYS)}) "
-                "GROUP BY e.id ORDER BY e.id",
-                (*_FRESHNESS_KEYS, collection_id, *_FRESHNESS_KEYS),
-            ).fetchall()
+            metadatas = read_passage_metadata(connection, collection_id)
     except (OSError, sqlite3.Error) as exc:
         checks.append(
             _check(
@@ -897,10 +839,6 @@ def _inspect_index(
         )
         return checks, None
 
-    metadatas = [
-        {key: value for key, value in zip(_FRESHNESS_KEYS, row, strict=True) if value is not None}
-        for row in metadata_rows
-    ]
     return checks, metadatas
 
 
@@ -936,7 +874,7 @@ def _freshness_check(
     import freshness
 
     report = freshness.cortex_freshness_report(
-        _MetadataCollection(metadatas),
+        MetadataCollection(metadatas),
         include_entries=False,
         emit_log=False,
         scope=freshness.FreshnessScope(

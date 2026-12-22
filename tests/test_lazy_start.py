@@ -17,18 +17,21 @@ from __future__ import annotations
 
 from runtime_env import OPENBLAS_DEFAULT_THREADS, OPENBLAS_THREADS_VARIABLE
 
+import contextlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
 
+import index_metadata
 import indexer
 import reranker
 import server
@@ -46,6 +49,7 @@ _PROBE_TIMEOUT_SECONDS = 120
 # Long enough for an unguarded second thread to reach the constructor.
 _SECOND_THREAD_GRACE_SECONDS = 0.5
 _THREAD_TIMEOUT_SECONDS = 10.0
+_SHORT_WAIT_SECONDS = 0.005
 
 # Records the variable at the moment numpy is first imported, which is when
 # OpenBLAS reads it. The launcher imports `cli`, which would set the variable for
@@ -146,6 +150,35 @@ def _fail_every_opening(
     )
 
 
+@contextlib.contextmanager
+def _fail_the_freshness_reading(
+    failure: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    make_error: Callable[[], Exception],
+) -> Iterator[None]:
+    """Make cortex_freshness fail where it reads the index, which is not Chroma."""
+    if failure != "locked":
+
+        def refuse() -> None:
+            raise make_error()
+
+        monkeypatch.setattr(server, "_open_index_metadata", refuse)
+        yield
+        return
+    chroma = tmp_path / "chroma_db"
+    chroma.mkdir()
+    monkeypatch.setattr(server, "CHROMA_PATH", str(chroma))
+    monkeypatch.setattr(server, "LEGACY_CHROMA_PATH", str(chroma))
+    monkeypatch.setattr(index_metadata, "BUSY_WAIT_SECONDS", _SHORT_WAIT_SECONDS)
+    writer = sqlite3.connect(chroma / "chroma.sqlite3", isolation_level=None)
+    try:
+        writer.execute("BEGIN EXCLUSIVE")
+        yield
+    finally:
+        writer.close()
+
+
 @pytest.mark.parametrize("failure", list(_OPENING_FAILURES))
 def test_search_and_freshness_answer_when_the_first_opening_fails(
     failure: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -154,12 +187,13 @@ def test_search_and_freshness_answer_when_the_first_opening_fails(
     _fail_every_opening(monkeypatch, tmp_path, make_error)
     sentence = server.INDEX_UPDATING_MESSAGE if failure == "locked" else str(make_error())
 
-    for _question in range(2):
-        search_response = server.cortex_search("query")
-        assert isinstance(search_response, str)
-        assert search_response.startswith("## Cortex ")
-        assert sentence in search_response
-        assert server.cortex_freshness() == {"error": sentence}
+    with _fail_the_freshness_reading(failure, monkeypatch, tmp_path, make_error):
+        for _question in range(2):
+            search_response = server.cortex_search("query")
+            assert isinstance(search_response, str)
+            assert search_response.startswith("## Cortex ")
+            assert sentence in search_response
+            assert server.cortex_freshness() == {"error": sentence}
 
 
 @pytest.mark.parametrize("failure", list(_OPENING_FAILURES))

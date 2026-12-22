@@ -56,7 +56,7 @@ def test_cortex_freshness_defaults_to_summary(
             response["entries"] = [{"path": "knowledge/note.md"}]
         return response
 
-    monkeypatch.setattr(server, "get_collection", object)
+    monkeypatch.setattr(server, "_open_index_metadata", object)
     monkeypatch.setattr(server, "cortex_freshness_report", report)
     monkeypatch.setattr(
         server,
@@ -81,7 +81,7 @@ def test_cortex_freshness_details_are_explicit_and_section_scoped(
         }
 
     monkeypatch.setattr(server, "_resolve_section", lambda section: (section, None))
-    monkeypatch.setattr(server, "get_collection", object)
+    monkeypatch.setattr(server, "_open_index_metadata", object)
     monkeypatch.setattr(server, "cortex_freshness_report", report)
     monkeypatch.setattr(
         server,
@@ -128,7 +128,7 @@ def test_sync_and_freshness_format_missing_kb_configuration(
 
     monkeypatch.setattr(indexer, "sync_report", fail_sync)
     sync_response = server.cortex_sync()
-    monkeypatch.setattr(server, "get_collection", object)
+    monkeypatch.setattr(server, "_open_index_metadata", object)
     monkeypatch.setattr(server, "cortex_freshness_report", fail_report)
     freshness_response = server.cortex_freshness()
 
@@ -143,7 +143,7 @@ async def test_initialize_does_not_open_the_index(
 ) -> None:
     opened: list[str] = []
     monkeypatch.delenv("CORTEX_DOCTOR_READ_ONLY", raising=False)
-    monkeypatch.setattr(server, "get_collection", lambda: opened.append("collection"))
+    monkeypatch.setattr(server, "_open_index_metadata", lambda: opened.append("collection"))
     monkeypatch.setattr(indexer, "get_collection", lambda: opened.append("collection"))
     monkeypatch.setattr(indexer, "get_embedding_function", lambda: opened.append("model"))
     monkeypatch.setattr(indexer, "warmup_reranker", lambda: opened.append("reranker"))

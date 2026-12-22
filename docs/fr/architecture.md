@@ -34,7 +34,8 @@ writers optionnels publient des générations Markdown immuables sous la racine
 d'ingestion avec `source_kind=doc` ; seule la génération désignée par
 `current.json` est éligible. `indexer.py` écrit ChromaDB et SQLite FTS5, puis
 `server.py` expose la recherche hybride structurée et la fraîcheur en lecture
-seule aux clients MCP.
+seule aux clients MCP. La fraîcheur lit les métadonnées de l'index en SQL, en lecture
+seule : elle n'ouvre ni Chroma ni le modèle d'embedding.
 
 ## Mode par client ou mode partagé
 
@@ -133,6 +134,7 @@ relais en lancent alors un nouveau.
 |-- chunker_utils.py    <- Fonctions partagees (hash, split, paths)
 |-- indexer.py          <- Sync incrementale vers ChromaDB
 |-- lexical_index.py    <- Index SQLite FTS5 derive
+|-- index_metadata.py   <- Lecture SQL des métadonnées de l'index
 |-- freshness.py        <- Fraicheur du vault et de la generation courante
 |-- ingestion\          <- Generations atomiques, planification, sante, credentials
 |-- confluence_writer\  <- Source REST sur liste blanche et pont console

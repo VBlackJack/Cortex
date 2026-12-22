@@ -81,6 +81,7 @@ py-modules = [
   "embedding_fingerprint",
   "freshness",
   "index_contract",
+  "index_metadata",
   "index_record",
   "index_status",
   "indexer",

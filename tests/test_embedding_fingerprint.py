@@ -229,7 +229,7 @@ async def test_first_call_returns_the_refusal_for_a_mismatched_collection(
         raise EmbeddingFingerprintMismatchError(expected, stored)
 
     monkeypatch.delenv("CORTEX_DOCTOR_READ_ONLY", raising=False)
-    monkeypatch.setattr(server, "get_collection", refuse_collection)
+    monkeypatch.setattr(server, "_open_index_metadata", refuse_collection)
 
     async with server.app_lifespan(None):
         response = server.cortex_freshness()
