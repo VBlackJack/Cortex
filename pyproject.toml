@@ -92,6 +92,7 @@ py-modules = [
   "reranker",
   "runtime_env",
   "server",
+  "tool_runtime",
   "search_command",
   "section_roots",
   "sections_command",

@@ -751,9 +751,9 @@ def test_mcp_sync_survives_ingestion_lock_contention(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(server, "_resolve_section", lambda section: (section, None))
 
-    def locked_sync(*_args: object, **_kwargs: object) -> dict[str, int]:
+    def locked_sync(*_args: object, **_kwargs: object) -> object:
         raise IngestionLockedError("busy")
 
-    monkeypatch.setattr(server, "sync", locked_sync)
+    monkeypatch.setattr(indexer, "sync_report", locked_sync)
 
-    assert "Cortex sync locked" in server.cortex_sync()
+    assert server.cortex_sync() == server.SYNC_LOCKED_MESSAGE

@@ -86,7 +86,7 @@ from confluence_writer.constants import (  # noqa: E402
     EXIT_OK,
 )
 from confluence_writer.progress import emit_progress  # noqa: E402
-from data_home import ensure_index_location  # noqa: E402
+from data_home import CortexDataHomeError, ensure_index_location  # noqa: E402
 from embedding_fingerprint import (  # noqa: E402
     EmbeddingFingerprintMismatchError,
     get_validated_collection,
@@ -268,6 +268,23 @@ def discover_sections() -> list[str]:
         else:
             log.warning("Included section '%s' not found on disk at %s", name, root)
     return sections
+
+
+def documents_layout() -> tuple[Path | None, dict[str, str]]:
+    """Return the documents folder, and the name of each section by its folder.
+
+    The folders are keyed in their case-normalized form. None when no documents
+    folder is configured.
+    """
+    try:
+        root = Path(require_kb_path(KB_PATH))
+    except CortexConfigError:
+        return None, {}
+    folders = {
+        os.path.normcase(str(section_root(root, name, SECTION_ROOTS))): name
+        for name in INCLUDED_SECTIONS
+    }
+    return root, folders
 
 
 def discover_out_of_policy_sections() -> list[str]:
@@ -1078,7 +1095,7 @@ def _log_indexation_progress(current: int, total: int) -> None:
 
 def _run_json_sync(section: str | None) -> tuple[SyncReport, int]:
     """Run sync behind the machine-mode exception funnel."""
-    report, exit_code, _failure = _run_sync_funnel(
+    report, exit_code, _failure = run_sync_funnel(
         section,
         _emit_indexation_progress,
         surface="desktop",
@@ -1086,7 +1103,7 @@ def _run_json_sync(section: str | None) -> tuple[SyncReport, int]:
     return report, exit_code
 
 
-def _run_sync_funnel(
+def run_sync_funnel(
     section: str | None,
     progress: Callable[[int, int], None],
     *,
@@ -1136,6 +1153,16 @@ def _run_sync_funnel(
             phase="acquire_locks",
             status="locked",
             recommendation="retry_sync",
+        )
+    except CortexDataHomeError as exc:
+        failure = str(exc)
+        log.error("sync_data_migration_required")
+        report = _sync_failure_report(
+            section=section,
+            code="data_migration_required",
+            phase="validate",
+            status="failed",
+            recommendation="none",
         )
     except IngestionStorageError as exc:
         failure = str(exc)
@@ -1206,7 +1233,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "cortex sync") -> int
 
     # The human run shares the machine exit contract: a partial or failed
     # sync must not exit 0, or batch drivers and shortcuts never see it.
-    report, exit_code, failure = _run_sync_funnel(args.section, _log_indexation_progress)
+    report, exit_code, failure = run_sync_funnel(args.section, _log_indexation_progress)
     if failure is not None:
         sys.stderr.write(f"Cortex sync error: {failure}\n")
     if report.recommendation != "none":

@@ -177,9 +177,8 @@ DAEMON_EXIT_POLL_SECONDS: Final = 0.1
 COMPUTE_CONCURRENCY: Final = 1
 """Read tools running at once in the daemon.
 
-One keeps the embedding model and the shared Chroma client single-threaded for reads,
-which is also what lets the daemon reopen the client between two reads. A sync runs
-beside them under its own lock.
+One keeps the embedding model and the shared Chroma client single-threaded for reads.
+An index update runs beside them in a thread of its own.
 """
 
 # -- Fingerprints --------------------------------------------------------------

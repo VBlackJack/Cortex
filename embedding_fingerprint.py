@@ -36,6 +36,8 @@ from write_lock import chroma_write_lock
 _LOG = logging.getLogger("cortex.embedding_fingerprint")
 _FINGERPRINT_KEYS = ("embedding_model", "fastembed_version", "pooling")
 _IMMUTABLE_COLLECTION_METADATA_KEYS = {"hnsw:space"}
+# A search must not sit behind a writer: it answers that the index is being updated.
+READ_WRITE_LOCK_WAIT_SECONDS = 1.0
 
 
 class EmbeddingFingerprintMismatchError(RuntimeError):
@@ -158,14 +160,18 @@ def _stamp_legacy_collection(collection: Any) -> None:
 
 
 def get_validated_collection(client: Any, embedding_function: Any) -> Any:
-    """Open/create a collection, migrate an unstamped legacy index, and validate."""
+    """Open/create a collection, migrate an unstamped legacy index, and validate.
+
+    A caller that already holds the write lock, a sync, is not delayed. A read
+    waits for it READ_WRITE_LOCK_WAIT_SECONDS at most.
+    """
     try:
         collection = client.get_collection(
             name=COLLECTION_NAME,
             embedding_function=embedding_function,
         )
     except NotFoundError:
-        with chroma_write_lock():
+        with chroma_write_lock(timeout=READ_WRITE_LOCK_WAIT_SECONDS):
             try:
                 collection = client.get_collection(
                     name=COLLECTION_NAME,
@@ -188,7 +194,7 @@ def get_validated_collection(client: Any, embedding_function: Any) -> Any:
     if _validate_fingerprint(collection):
         return collection
 
-    with chroma_write_lock():
+    with chroma_write_lock(timeout=READ_WRITE_LOCK_WAIT_SECONDS):
         collection = client.get_collection(
             name=COLLECTION_NAME,
             embedding_function=embedding_function,

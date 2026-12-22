@@ -120,13 +120,13 @@ def test_sync_and_freshness_format_missing_kb_configuration(
         "Missing required 'kb_path'. Set CORTEX_KB_PATH or run `cortex setup`."
     )
 
-    def fail_sync(**_kwargs: object) -> dict[str, int]:
+    def fail_sync(**_kwargs: object) -> object:
         raise error
 
     def fail_report(*_args: object, **_kwargs: object) -> dict[str, object]:
         raise error
 
-    monkeypatch.setattr(server, "sync", fail_sync)
+    monkeypatch.setattr(indexer, "sync_report", fail_sync)
     sync_response = server.cortex_sync()
     monkeypatch.setattr(server, "get_collection", object)
     monkeypatch.setattr(server, "cortex_freshness_report", fail_report)
@@ -255,6 +255,7 @@ def test_run_stdio_configures_logging_and_runs_server(
     assert calls == ["logging", "index", "server"]
 
 
+@pytest.mark.usefixtures("restored_mcp_tools")
 def test_share_reopening_index_routes_reads_through_one_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

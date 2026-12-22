@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -38,6 +39,7 @@ import daemon_transport
 import indexer
 import source_walk
 import sync_hash_aware
+import tool_runtime
 from chroma_client import create_persistent_client
 from config import ROOT_SECTION
 from confluence_writer.constants import EXIT_ERROR, EXIT_OK
@@ -583,6 +585,7 @@ class _Client:
         pass
 
 
+@pytest.mark.usefixtures("restored_mcp_tools")
 def test_per_client_sync_reopens_although_it_holds_the_write_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -625,24 +628,34 @@ def test_per_client_sync_reopens_although_it_holds_the_write_lock(
     assert seen[0] is not before
 
 
-class _ReopenIndex:
-    def __init__(self, events: list[str], *, failure: bool = False) -> None:
-        self.events = events
-        self.failure = failure
+def _stale_service_index(tmp_path: Path, events: list[str], *, failure: bool) -> SharedIndex:
+    """Return a service index that has to reopen before the next write."""
+    database = tmp_path / "chroma.sqlite3"
+    _log_write(database)
+    opened = 0
 
-    def end_write(self, trusted: bool) -> None:
-        pass
+    def factory() -> Any:
+        nonlocal opened
+        opened += 1
+        if opened > 1:
+            events.append("reopen")
+            if failure:
+                raise OSError("reopen failed")
+        return _Client()
 
-    def begin_write(self) -> None:
-        self.events.append("reopen")
-        if self.failure:
-            raise OSError("reopen failed")
+    index = SharedIndex(
+        chroma_path=tmp_path, write_lock_path=str(tmp_path / "write.lock"), factory=factory
+    )
+    index.client()
+    _log_write(database)
+    return index
 
 
 async def test_service_reopen_waits_until_no_read_uses_the_client(tmp_path: Path) -> None:
     runtime = _bare_runtime(tmp_path)
     events: list[str] = []
-    runtime._index = _ReopenIndex(events)
+    index = _stale_service_index(tmp_path, events, failure=False)
+    runtime._tools.index = index
     release = threading.Event()
     entered = threading.Event()
 
@@ -652,34 +665,28 @@ async def test_service_reopen_waits_until_no_read_uses_the_client(tmp_path: Path
         events.append("read_done")
         return query
 
-    def sync(section: str | None = None) -> str:
-        runtime._reopen_before_write()
-        return "done"
-
-    read = asyncio.create_task(runtime._read_tool(slow_read)(query="q"))
-    await asyncio.to_thread(entered.wait, 5)
-    write = asyncio.create_task(runtime._sync_tool(sync)(section=None))
+    read = asyncio.create_task(runtime._tools.read(functools.partial(slow_read, query="q")))
+    assert await asyncio.to_thread(entered.wait, 5)
+    write = asyncio.create_task(asyncio.to_thread(index.begin_write))
     await asyncio.sleep(0.3)
     assert events == []
     release.set()
-    assert await asyncio.wait_for(write, 5) == "done"
+    await asyncio.wait_for(write, 5)
     await read
     assert events == ["read_done", "reopen"]
-    assert runtime._limiter.borrowed_tokens == 0
+    assert runtime._tools.slot.borrowed_tokens == 0
 
 
 async def test_a_failed_service_reopen_frees_the_read_slot(tmp_path: Path) -> None:
     runtime = _bare_runtime(tmp_path)
-    runtime._index = _ReopenIndex([], failure=True)
-
-    def sync(section: str | None = None) -> str:
-        runtime._reopen_before_write()
-        return "done"
+    index = _stale_service_index(tmp_path, [], failure=True)
+    runtime._tools.index = index
 
     with pytest.raises(OSError, match="reopen failed"):
-        await runtime._sync_tool(sync)(section=None)
+        await asyncio.to_thread(index.begin_write)
 
-    assert runtime._limiter.borrowed_tokens == 0
+    assert await asyncio.wait_for(runtime._tools.read(lambda: "read"), 5) == "read"
+    assert runtime._tools.slot.borrowed_tokens == 0
 
 
 def test_service_installs_the_reopen_before_write(
@@ -697,11 +704,12 @@ def test_service_installs_the_reopen_before_write(
     monkeypatch.setattr(indexer, "get_collection", no_collection)
     monkeypatch.setattr(server.mcp._mcp_server, "lifespan", server.mcp._mcp_server.lifespan)
     monkeypatch.setattr(server.mcp._tool_manager, "list_tools", lambda: [])
+    monkeypatch.setattr(tool_runtime, "_current", tool_runtime._current)
 
     runtime._prepare()
 
-    assert installed[0][2] == runtime._reopen_before_write
-    assert installed[0][3] == runtime._index.end_write
+    assert installed[0][2] == runtime._tools.index.begin_write
+    assert installed[0][3] == runtime._tools.index.end_write
 
 
 # -- Accept loop -------------------------------------------------------------------

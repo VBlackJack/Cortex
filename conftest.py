@@ -112,3 +112,15 @@ def _restore_cortex_logger() -> Iterator[None]:
     logger.handlers[:] = handlers
     logger.setLevel(level)
     logger.propagate = propagate
+
+
+@pytest.fixture
+def restored_mcp_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Undo, after the test, the wrapping of the tools by a tool runtime."""
+    import server
+    import tool_runtime
+
+    for tool in server.mcp._tool_manager.list_tools():
+        monkeypatch.setattr(tool, "fn", tool.fn)
+        monkeypatch.setattr(tool, "is_async", tool.is_async)
+    monkeypatch.setattr(tool_runtime, "_current", tool_runtime._current)

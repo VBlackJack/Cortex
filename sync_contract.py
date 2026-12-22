@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -49,6 +50,66 @@ SYNC_RECOMMENDATION_ADVICE: Mapping[SyncRecommendation, str] = {
     ),
     "none": "No action is needed.",
 }
+
+
+@dataclass(frozen=True)
+class SyncErrorText:
+    """What one error code says to a person."""
+
+    problem: str
+    """What happened, without a final period."""
+    consequence: str = ""
+    what: str | None = None
+    """What is concerned, when it is not the path of the error."""
+
+
+_KEYWORDS_UNAVAILABLE = "Searches by meaning still work."
+SYNC_ERROR_TEXTS: Mapping[str, SyncErrorText] = {
+    "vault_unavailable": SyncErrorText(
+        "it cannot be found", "Its older content is still searchable.", "documents folder"
+    ),
+    "vault_empty": SyncErrorText(
+        "it is empty, so nothing was removed from the index",
+        "Its older content is still searchable.",
+        "documents folder",
+    ),
+    "section_unavailable": SyncErrorText(
+        "its folder is missing", "Older content from it is still searchable."
+    ),
+    "folder_unreadable": SyncErrorText(
+        "this folder could not be read", "Older content from it is still searchable."
+    ),
+    "extraction_failed": SyncErrorText(
+        "could not be read", "Its older version, if there is one, is still searchable."
+    ),
+    "chroma_publication_failed": SyncErrorText("could not be updated in the index"),
+    "lexical_preparation_failed": SyncErrorText(
+        "the keyword search could not be prepared", _KEYWORDS_UNAVAILABLE, "index"
+    ),
+    "lexical_publication_failed": SyncErrorText(
+        "the keyword search could not be updated", _KEYWORDS_UNAVAILABLE
+    ),
+    "inconsistent_generation": SyncErrorText(
+        "the last download is incomplete or unreadable",
+        "The pages indexed before are still searchable.",
+        "downloaded pages",
+    ),
+    "invalid_configuration": SyncErrorText(
+        "they are not valid, so these pages were not checked",
+        what="settings of the downloaded pages (ingestion.toml)",
+    ),
+    "incompatible_index": SyncErrorText("it was built with another search model", what="index"),
+    "data_migration_required": SyncErrorText(
+        "it must first be moved to its new folder", what="index"
+    ),
+    "lock_unavailable": SyncErrorText("another update is running", what="index"),
+    "invalid_section": SyncErrorText("there is no section with this name"),
+    "invalid_arguments": SyncErrorText("these options cannot be used together", what="command"),
+    "unexpected_error": SyncErrorText(
+        "it stopped on an unexpected error", "The details are in the Cortex log.", "update"
+    ),
+}
+UNKNOWN_SYNC_ERROR_TEXT = SyncErrorText("could not be updated")
 
 
 def classify_sync_error(code: str) -> SyncErrorKind:
@@ -299,6 +360,9 @@ __all__ = [
     "CONFIGURATION_ERROR_CODES",
     "SOURCE_ERROR_CODES",
     "SYNC_CLI_CONTRACT_VERSION",
+    "SYNC_ERROR_TEXTS",
+    "UNKNOWN_SYNC_ERROR_TEXT",
+    "SyncErrorText",
     "SYNC_ERROR_SAMPLE_LIMIT",
     "SyncErrorLog",
     "SYNC_RECOMMENDATION_ADVICE",

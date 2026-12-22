@@ -55,10 +55,15 @@ MCP client --stdio--> cortex serve (relay) --+                         (one per 
 **What is shared.** The daemon hosts the single FastMCP instance and its four
 tools, the embedding model, the reranker, one Chroma client and one read-only
 lexical connection, the write lock and the logs. Each connection keeps its own
-MCP session: initialization, request ids and cancellation. Synchronous tools run
-in worker threads, so a long `cortex_sync` never freezes the other sessions;
-reads run one at a time, and a second sync started from another session gets the
-same "locked" answer as a sync blocked by another process.
+MCP session: initialization, request ids and cancellation.
+
+**How tools run, in both modes.** No tool runs on the event loop, so a server
+keeps answering while it works. Searches run one at a time. An index update runs
+in a thread of its own: searches answer during it, and it goes on when the call
+that started it is cancelled. A `cortex_sync` call waits 40 seconds at most and
+then answers that the update is still running; the next call tells how it ended.
+A call made during an update waits for it when the update covers what is asked,
+and otherwise starts its own afterwards.
 
 **Seeing other writers.** A long-lived Chroma client does not see vectors that
 another process wrote: its vector segment stays as it was loaded. The daemon

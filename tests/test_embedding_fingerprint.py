@@ -22,6 +22,7 @@ import pytest
 from chromadb.errors import NotFoundError
 
 import embedding_fingerprint
+import indexer
 import server
 from embedding_fingerprint import (
     EmbeddingFingerprintMismatchError,
@@ -65,7 +66,7 @@ def isolated_write_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         embedding_fingerprint,
         "chroma_write_lock",
-        lambda: nullcontext(),
+        lambda timeout=None: nullcontext(),
     )
 
 
@@ -205,10 +206,10 @@ def test_cortex_sync_returns_clean_fingerprint_refusal(
     expected = current_embedding_fingerprint()
     stored = {**expected, "fastembed_version": "0.5.1"}
 
-    def refuse_sync(**_kwargs: object) -> dict[str, int]:
+    def refuse_sync(**_kwargs: object) -> object:
         raise EmbeddingFingerprintMismatchError(expected, stored)
 
-    monkeypatch.setattr(server, "sync", refuse_sync)
+    monkeypatch.setattr(indexer, "sync_report", refuse_sync)
 
     response = server.cortex_sync()
 

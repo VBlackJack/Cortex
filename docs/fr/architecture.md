@@ -57,10 +57,17 @@ client MCP --stdio--> cortex serve (relais) --+                    (un par utili
 outils, le modèle d'embedding, le reranker, un client Chroma et une connexion
 lexicale en lecture seule, le verrou d'écriture et les journaux. Chaque
 connexion garde sa propre session MCP : initialisation, identifiants de requête
-et annulation. Les outils synchrones s'exécutent dans des threads de travail :
-une longue `cortex_sync` ne gèle jamais les autres sessions ; les lectures
-passent une à une, et une seconde sync lancée depuis une autre session reçoit la
-même réponse "locked" qu'une sync bloquée par un autre processus.
+et annulation.
+
+**Comment les outils s'exécutent, dans les deux modes.** Aucun outil ne
+s'exécute sur la boucle d'événements : un serveur continue de répondre pendant
+qu'il travaille. Les recherches passent une à une. Une mise à jour de l'index
+s'exécute dans un thread qui lui est propre : les recherches répondent pendant ce
+temps, et elle continue quand l'appel qui l'a lancée est annulé. Un appel
+`cortex_sync` attend au plus 40 secondes puis répond que la mise à jour est
+toujours en cours ; l'appel suivant dit comment elle s'est terminée. Un appel
+fait pendant une mise à jour l'attend quand elle couvre ce qui est demandé, et
+sinon lance la sienne ensuite.
 
 **Voir les autres écrivains.** Un client Chroma de longue durée ne voit pas les
 vecteurs écrits par un autre processus : son segment vectoriel reste tel qu'il a

@@ -87,7 +87,9 @@ class _Shared:
 
 
 @pytest.fixture
-def shared(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Shared]:
+def shared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restored_mcp_tools: None
+) -> Iterator[_Shared]:
     import server
 
     setup = _Shared(tmp_path)

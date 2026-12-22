@@ -30,13 +30,16 @@ os.environ["CUDA_VISIBLE_DEVICES"] = ""  # force CPU, avoid GPU driver issues
 
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import Annotated, Any
 
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from mcp.server.fastmcp import FastMCP
 from mcp.shared.message import SessionMessage
+from pydantic import Field
 
+import indexer
 from chunker_utils import reconstruct_contract_metadata
 from config import INDEX_WHOLE_FOLDER, ROOT_SECTION, CortexConfigError
 from data_home import CortexDataHomeError
@@ -48,17 +51,31 @@ from freshness import (
     cortex_ingestion_index_freshness_report,
 )
 from index_contract import DEFAULT_RETRIEVAL_MODE, RetrievalMode
+from index_record import LEXICAL_FILE_NAME
 from indexer import (
     CortexSearchError,
     discover_out_of_policy_sections,
     discover_sections,
+    documents_layout,
     get_collection,
     search,
-    sync,
 )
 from ingestion.config import IngestionConfigError, load_ingestion_settings
 from ingestion.freshness import augment_freshness_report
-from ingestion.locking import IngestionLockedError
+from sync_contract import (
+    SYNC_ERROR_TEXTS,
+    UNKNOWN_SYNC_ERROR_TEXT,
+    SyncError,
+    SyncReport,
+    classify_sync_error,
+)
+from tool_runtime import (
+    ProgressCallback,
+    ToolRuntime,
+    UpdateRequest,
+    UpdateTool,
+    install,
+)
 from untrusted_content import (
     CONTENT_TRUST_UNTRUSTED,
     UNTRUSTED_CONTENT_NOTICE,
@@ -72,11 +89,11 @@ from write_lock import CortexWriteLockedError
 _LOG = logging.getLogger("cortex.server")
 
 SYNC_LOCKED_MESSAGE = (
-    "## Cortex sync locked\n\n"
-    "Another sync is already in progress. Refusing to write "
-    "concurrently - try again once it finishes."
+    "## Index update not started\n\n"
+    "Another update is running (an earlier call, Cortex Companion, a scheduled update, "
+    "a download of Confluence pages or another AI tool). Try again in a few minutes."
 )
-"""cortex_sync result when another writer holds the index; the shared daemon reuses it."""
+"""cortex_sync result when the update cannot start because another one is running."""
 
 
 INDEX_UPDATING_MESSAGE = "Cortex is updating its index. Try again in a moment."
@@ -229,26 +246,6 @@ def _record_mcp_search(
     )
 
 
-def _record_mcp_sync(
-    *,
-    status: str,
-    started: float,
-    stats: Mapping[str, int] | None = None,
-) -> None:
-    from usage_metrics import record_sync_event
-
-    counters = stats or {}
-    record_sync_event(
-        surface="mcp",
-        status=status,
-        latency_ms=(perf_counter() - started) * 1000.0,
-        published_files=int(counters.get("published_files", 0)),
-        removed_files=int(counters.get("removed_files", 0)),
-        added_chunks=int(counters.get("added_chunks", 0)),
-        error_count=int(counters.get("errors", 0)),
-    )
-
-
 # -- Tool: cortex_search -------------------------------------------------------
 
 
@@ -371,58 +368,236 @@ def cortex_search(
 
 # -- Tool: cortex_sync ---------------------------------------------------------
 
+_SYNC_TOOL_DESCRIPTION = (
+    "Update the index after notes were added, changed or removed. Only changed files are "
+    "processed, but a first run can take minutes. Call it when the user asks, or agrees "
+    "because a result says the index is old. The answer names what could not be indexed."
+)
+_SYNC_PROBLEM_LIMIT = 5
+# Failures whose answer is the text of the exception: it names a path on purpose.
+_SYNC_EXCEPTION_TITLES: Mapping[str, str] = {
+    "invalid_configuration": "## Cortex sync configuration error",
+    "incompatible_index": "## Cortex sync refused",
+    "data_migration_required": "## Cortex data migration required",
+}
+_SYNC_JOINED_LINE = (
+    "This update had started before this call: call cortex_sync again if documents changed "
+    "since."
+)
+_SYNC_STILL_RUNNING = (
+    "It goes on in the background while this application stays open, and searches keep "
+    "working. Call cortex_sync again in a few minutes: it tells how this update ended, or "
+    "waits for it if it is still running."
+)
+_SYNC_NO_DOCUMENT = "No Markdown or PDF document was found."
+_NEXT_CHECK_LISTED = (
+    "Next: tell the user to check what is listed above: the folder on the disk, or the "
+    "setting in Cortex. Running the update again before that will not help."
+)
+_NEXT_CHECK_SETTINGS = (
+    "Next: tell the user to check the documents folder and its sections in the Cortex "
+    "settings. Running the update again will not help."
+)
+_NEXT_CHECK_SOURCES = "Next: tell the user which files or folders are listed above."
+_NEXT_RETRY = (
+    "Next: run cortex_sync once more. If it fails again, ask the user to run: cortex doctor"
+)
 
-@mcp.tool()
-def cortex_sync(section: str | None = None) -> str:
-    """
-    Trigger an incremental sync of the knowledge base index.
-    If section is provided, only that section is synced.
-    Sections are selected by the configured allowlist - use
-    cortex_list_sections to see included and out-of-policy directories.
-    Returns file/chunk publication, removal, skip and error counters.
-    """
+
+def _counted(number: int, one: str, many: str) -> str:
+    return f"{number} {one if number == 1 else many}"
+
+
+def _problem_subject(
+    error: SyncError,
+    documents_root: Path | None,
+    section_folders: Mapping[str, str],
+) -> str:
+    """Name what an error is about, without any absolute path."""
+    fixed = SYNC_ERROR_TEXTS.get(error.code, UNKNOWN_SYNC_ERROR_TEXT).what
+    if fixed is not None:
+        return fixed
+    if error.path is None:
+        return "update"
+    if error.code == "section_unavailable":
+        section = section_folders.get(os.path.normcase(error.path))
+        if section is not None:
+            return sanitize_inline_metadata(section)
+    path = Path(error.path)
+    if error.code == "lexical_publication_failed" and path.name == LEXICAL_FILE_NAME:
+        return "index"
+    if not path.is_absolute():
+        shown = path.as_posix()
+    elif documents_root is not None and path.is_relative_to(documents_root):
+        shown = path.relative_to(documents_root).as_posix()
+    else:
+        shown = path.name
+    if shown in {"", "."}:
+        return "documents folder"
+    return sanitize_inline_metadata(shown)
+
+
+def _problem_lines(
+    report: SyncReport,
+    documents_root: Path | None,
+    section_folders: Mapping[str, str],
+) -> list[str]:
+    # Missing folders and settings come first: they must not hide behind files.
+    errors = sorted(
+        report.errors, key=lambda error: classify_sync_error(error.code) != "configuration"
+    )
+    lines = []
+    for error in errors[:_SYNC_PROBLEM_LIMIT]:
+        text = SYNC_ERROR_TEXTS.get(error.code, UNKNOWN_SYNC_ERROR_TEXT)
+        subject = _problem_subject(error, documents_root, section_folders)
+        lines.append(f"- {subject}: {text.problem}. {text.consequence}".rstrip())
+    unshown = report.counters.errors - len(lines)
+    if unshown > 0:
+        lines.append(f"... and {unshown} more.")
+    return lines
+
+
+def _count_lines(report: SyncReport) -> str:
+    counters = report.counters
+    lines = [
+        f"Updated {_counted(counters.published_files, 'file', 'files')}, "
+        f"removed {counters.removed_files}, nothing to do for {counters.skipped_files}."
+    ]
+    if counters.empty_files:
+        lines.append(
+            "1 file has no text or is too large: it cannot be searched."
+            if counters.empty_files == 1
+            else f"{counters.empty_files} files have no text or are too large: "
+            "they cannot be searched."
+        )
+    return "\n".join(lines)
+
+
+def _next_step(report: SyncReport) -> str:
+    if report.recommendation == "fix_configuration":
+        return _NEXT_CHECK_LISTED
+    if report.recommendation == "check_sources":
+        return _NEXT_CHECK_SOURCES
+    if report.recommendation in {"retry_sync", "repair_lexical"}:
+        return _NEXT_RETRY
+    return ""
+
+
+def render_sync_report(
+    report: SyncReport,
+    label: str,
+    failure: str | None = None,
+    *,
+    documents_root: Path | None = None,
+    section_folders: Mapping[str, str] | None = None,
+) -> str:
+    """Word one finished update for an AI tool."""
+    if report.status == "locked":
+        return SYNC_LOCKED_MESSAGE
+    code = report.errors[0].code if report.errors else ""
+    if failure is not None and code in _SYNC_EXCEPTION_TITLES:
+        return f"{_SYNC_EXCEPTION_TITLES[code]}\n\n{failure}"
+    counters = report.counters
+    files = (
+        counters.published_files
+        + counters.removed_files
+        + counters.skipped_files
+        + counters.empty_files
+    )
+    # Every file found is without text: nothing of them can be searched.
+    without_text = (
+        counters.published_files + counters.removed_files == 0
+        and counters.empty_files > 0
+        and counters.skipped_files <= counters.empty_files
+    )
+    counts = _count_lines(report)
+    next_step = _next_step(report)
+    if report.status == "failed":
+        title, counts = "Index not updated", ""
+    elif files == 0 and report.status == "succeeded":
+        title, counts, next_step = "Nothing to index", _SYNC_NO_DOCUMENT, _NEXT_CHECK_SETTINGS
+    elif files == 0:
+        title, counts = "Nothing was indexed", ""
+    elif without_text:
+        title = "Nothing was indexed"
+    elif report.status == "partial":
+        state = "updated" if report.changed else "checked"
+        title = f"Index {state}, with problems"
+    else:
+        title = "Index updated" if report.changed else "Index already up to date"
+    problems = "\n".join(_problem_lines(report, documents_root, section_folders or {}))
+    blocks = (f"## {title} - {label}", counts, problems, next_step)
+    return "\n\n".join(block for block in blocks if block)
+
+
+def _prepare_update(section: str | None) -> UpdateRequest | str:
+    """Check the section name; a string answers a call that starts nothing."""
     try:
         section, err = _resolve_section(section)
     except CortexConfigError as exc:
         return f"## Cortex sync configuration error\n\n{exc}"
     if err:
         return err
+    if INDEX_WHOLE_FOLDER:
+        return UpdateRequest(section, None, "whole knowledge base")
+    label = f'section "{sanitize_inline_metadata(section)}"' if section else "all sections"
+    return UpdateRequest(section, section, label)
 
-    started = perf_counter()
-    try:
-        stats = sync(section=section, verbose=False)
-    except CortexConfigError as exc:
-        _record_mcp_sync(status="failed", started=started)
-        return f"## Cortex sync configuration error\n\n{exc}"
-    except EmbeddingFingerprintMismatchError as exc:
-        _record_mcp_sync(status="failed", started=started)
-        return f"## Cortex sync refused\n\n{exc}"
-    except CortexDataHomeError as exc:
-        _record_mcp_sync(status="failed", started=started)
-        return f"## Cortex data migration required\n\n{exc}"
-    except (CortexWriteLockedError, IngestionLockedError):
-        _record_mcp_sync(status="locked", started=started)
-        return SYNC_LOCKED_MESSAGE
-    _record_mcp_sync(
-        status="partial" if stats["errors"] > 0 else "succeeded",
-        started=started,
-        stats=stats,
+
+def _run_update(request: UpdateRequest, progress: ProgressCallback) -> tuple[str, str]:
+    """Run one update through the shared funnel, which records its usage event."""
+    report, _exit_code, failure = indexer.run_sync_funnel(
+        request.section, progress, surface="mcp"
     )
-    sec_label = (
-        "whole knowledge base"
-        if INDEX_WHOLE_FOLDER
-        else section or "all sections"
+    root, folders = documents_layout()
+    text = render_sync_report(
+        report, request.label, failure, documents_root=root, section_folders=folders
     )
+    return report.status, text
+
+
+def _unexpected_update(request: UpdateRequest) -> str:
+    text = SYNC_ERROR_TEXTS["unexpected_error"]
     return (
-        f"## Cortex sync complete - {sec_label}\n\n"
-        f"- **Published files:** {stats['published_files']}\n"
-        f"- **Added chunks:** {stats['added_chunks']}\n"
-        f"- **Deleted chunks:** {stats['deleted_chunks']}\n"
-        f"- **Removed files:** {stats['removed_files']}\n"
-        f"- **Skipped files:** {stats['skipped_files']}\n"
-        f"- **Non-indexable files:** {stats['empty_files']}\n"
-        f"- **Errors:** {stats['errors']}\n"
+        f"## Index not updated - {request.label}\n\n"
+        f"- {text.what}: {text.problem}. {text.consequence}\n\n{_NEXT_RETRY}"
     )
+
+
+def _still_running(request: UpdateRequest, checked: int | None) -> str:
+    lines = []
+    if checked is not None:
+        lines.append(f"{_counted(checked, 'file', 'files')} checked so far.")
+    lines.append(_SYNC_STILL_RUNNING)
+    return f"## Index update still running - {request.label}\n\n" + "\n".join(lines)
+
+
+SYNC_UPDATES = UpdateTool(
+    prepare=_prepare_update,
+    run=_run_update,
+    unexpected=_unexpected_update,
+    still_running=_still_running,
+    not_started=lambda: SYNC_LOCKED_MESSAGE,
+    joined_line=lambda: _SYNC_JOINED_LINE,
+)
+
+
+@mcp.tool(description=_SYNC_TOOL_DESCRIPTION)
+def cortex_sync(
+    section: Annotated[
+        str | None,
+        Field(description="One name from cortex_list_sections. Omit it to update everything."),
+    ] = None,
+) -> str:
+    """Update the index, waiting for the end; a server answers through its runtime."""
+    request = _prepare_update(section)
+    if isinstance(request, str):
+        return request
+    return _run_update(request, _ignore_progress)[1]
+
+
+def _ignore_progress(_current: int, _total: int) -> None:
+    return None
 
 
 # -- Tool: cortex_list_sections ------------------------------------------------
@@ -527,10 +702,10 @@ def share_reopening_index() -> None:
     process wrote and the write lock is free again; the check is one short
     read-only query. A sync of this process reopens it too, once it holds the
     write lock.
-    """
-    from pathlib import Path
 
-    import indexer
+    The same call gives the tools their runtime, which takes them off the event
+    loop: see ``tool_runtime``.
+    """
     from chroma_client import create_persistent_client
     from config import CHROMA_PATH, CORTEX_WRITE_LOCK_PATH
     from daemon_resources import SharedIndex
@@ -541,6 +716,10 @@ def share_reopening_index() -> None:
         factory=lambda: create_persistent_client(CHROMA_PATH),
     )
     indexer.install_shared_resources(index.client, None, index.begin_write, index.end_write)
+    runtime = ToolRuntime()
+    runtime.index = index
+    runtime.updates = SYNC_UPDATES
+    install(mcp, runtime)
 
 
 def run_stdio() -> None:

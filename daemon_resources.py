@@ -66,10 +66,16 @@ _EMPTY_MARKER: _Marker = ((), ())
 class SharedIndex:
     """One Chroma client for the whole daemon, reopened after an external write.
 
-    Callers serialize reads (the daemon's compute limiter allows one at a time), so a
-    reopen never closes a client that another read is still using. A write by this
-    process is bracketed, under the write lock, by begin_write() and end_write(): it
-    goes through this very client and needs no reopen while it runs.
+    Each read holds reading() for as long as it uses the client, and begin_write()
+    holds it while it replaces the client, so a reopen never closes a client in use.
+    The tool runtime also allows one read at a time, so the reopen made by client()
+    for one read never closes the client of another. A write by this process is
+    bracketed, under the write lock, by begin_write() and end_write(): it goes
+    through this very client and needs no reopen while it runs.
+
+    Order of the locks: reading() first, the guard second, never the other way
+    round, since a read holds reading() when it asks client() for the guard. Both
+    are blocking: never take them on the event loop.
     """
 
     def __init__(
@@ -83,6 +89,7 @@ class SharedIndex:
         self._write_lock_path = write_lock_path
         self._factory = factory
         self._guard = threading.Lock()
+        self._reading = threading.Lock()
         self._client: Any = None
         # None: unknown or no longer trusted, so the next known marker reopens.
         self._marker: _Marker | None = None
@@ -157,16 +164,22 @@ class SharedIndex:
         self.reopen_count += 1
         _LOG.info("daemon_index_reopened count=%s", self.reopen_count)
 
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """Keep the client of this read from being replaced by a write."""
+        with self._reading:
+            yield
+
     def begin_write(self) -> None:
         """Catch up with other writers, then mark a write by this process.
 
         The caller holds the write lock, so no other writer can be active and the
-        lock is not probed: the probe would see the caller's own lock. The caller
-        also keeps every read away from the client while it is replaced. An unknown
-        marker reopens too: a write through a client that is behind the disk
-        corrupts the vectors. Nothing stays marked when the reopen fails.
+        lock is not probed: the probe would see the caller's own lock. Every read
+        is waited for before the client is replaced. An unknown marker reopens too:
+        a write through a client that is behind the disk corrupts the vectors.
+        Nothing stays marked when the reopen fails.
         """
-        with self._guard:
+        with self._reading, self._guard:
             if self._client is not None:
                 marker = self._read_marker(_WRITE_MARKER_WAIT_SECONDS)
                 if marker is None or marker != self._marker:

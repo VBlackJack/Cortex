@@ -21,6 +21,7 @@ are. The cross-process proofs live in test_daemon_processes.py.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
 import os
@@ -41,6 +42,7 @@ import pytest
 import daemon_command
 import daemon_contract
 import daemon_server
+import tool_runtime
 from _version import __version__
 from daemon_client import (
     DaemonRejectedError,
@@ -295,14 +297,16 @@ async def test_drain_completes_within_sync_timeout_when_sync_lock_is_held(
     monkeypatch.setattr(daemon_server, "SYNC_DRAIN_TIMEOUT_SECONDS", 0.1)
     monkeypatch.setattr(daemon_server, "MONITOR_INTERVAL_SECONDS", 0.02)
     async with _Runtime(tmp_path) as runtime:
-        runtime.runtime.in_flight = 1
-        runtime.runtime.sync_lock.acquire()
+        # An update that no call is waiting for: it counts in in_flight.
+        request = tool_runtime.UpdateRequest(None, None, "all sections")
+        runtime.runtime._tools._run = tool_runtime._Run(request)
+        assert runtime.runtime.in_flight == 1
         try:
             runtime.runtime.request_drain("stop")
             assert runtime.task is not None
             assert await asyncio.wait_for(runtime.task, 5) == 0
         finally:
-            runtime.runtime.sync_lock.release()
+            runtime.runtime._tools._run = None
 
 
 async def test_draining_runtime_refuses_new_sessions(tmp_path: Path) -> None:
@@ -339,6 +343,9 @@ class _Index:
     def __init__(self) -> None:
         self.writers = 0
 
+    def reading(self) -> contextlib.AbstractContextManager[None]:
+        return contextlib.nullcontext()
+
     def begin_write(self) -> None:
         self.writers += 1
 
@@ -357,29 +364,39 @@ def _bare_runtime(tmp_path: Path) -> DaemonRuntime:
         config_path=config,
     )
     runtime._server = _FakeServer  # type: ignore[assignment]
-    runtime._index = _Index()
+    runtime._tools.index = _Index()
     return runtime
 
 
-async def test_second_concurrent_sync_is_refused_like_a_locked_index(tmp_path: Path) -> None:
+async def test_second_concurrent_sync_is_refused_like_a_locked_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     runtime = _bare_runtime(tmp_path)
     release = threading.Event()
     entered = threading.Event()
 
-    def slow_sync(section: str | None = None) -> str:
+    def slow_sync(*_args: object) -> tuple[str, str]:
         entered.set()
         release.wait(10)
-        return "done"
+        return "succeeded", "done"
 
-    tool = runtime._sync_tool(slow_sync)
-    first = asyncio.create_task(tool(section=None))
-    await asyncio.to_thread(entered.wait, 5)
-    assert await tool(section=None) == "locked"
+    runtime._tools.updates = tool_runtime.UpdateTool(
+        prepare=lambda section: tool_runtime.UpdateRequest(section, section, str(section)),
+        run=slow_sync,
+        unexpected=lambda _request: "unexpected",
+        still_running=lambda _request, _checked: "still running",
+        not_started=lambda: "locked",
+        joined_line=lambda: "joined",
+    )
+    first = asyncio.create_task(runtime._tools.update("first"))
+    assert await asyncio.to_thread(entered.wait, 5)
+    monkeypatch.setattr(tool_runtime, "SYNC_ANSWER_SECONDS", 0.2)
+    assert await asyncio.wait_for(runtime._tools.update("second"), 10) == "locked"
     assert runtime.status()["sync_running"] is True
     release.set()
     assert await first == "done"
     assert runtime.status()["sync_running"] is False
-    assert runtime._index.writers == 0
+    assert runtime.in_flight == 0
 
 
 async def test_read_tools_run_off_the_event_loop(tmp_path: Path) -> None:
@@ -397,7 +414,7 @@ async def test_read_tools_run_off_the_event_loop(tmp_path: Path) -> None:
             ticks += 1
 
     beating = asyncio.create_task(heartbeat())
-    assert await runtime._read_tool(slow_search)(query="q") == "q"
+    assert await runtime._tools.read(functools.partial(slow_search, query="q")) == "q"
     beating.cancel()
     # The loop kept turning while the tool slept in its thread (timer resolution
     # and machine load only lower the count, never to zero).
@@ -421,10 +438,9 @@ async def test_reads_share_one_compute_slot(tmp_path: Path) -> None:
             active -= 1
         return query
 
-    tool = runtime._read_tool(read)
     async with anyio.create_task_group() as group:
         for index in range(4):
-            group.start_soon(functools.partial(tool, query=str(index)))
+            group.start_soon(runtime._tools.read, functools.partial(read, query=str(index)))
     assert peak == daemon_contract.COMPUTE_CONCURRENCY
 
 
@@ -676,8 +692,9 @@ async def test_sessions_open_during_the_warm_up_and_tools_wait_for_it(
             answer = json.loads(await asyncio.wait_for(connection.reader.readline(), 5))
             assert answer["id"] == 1
 
-            tool = runtime.runtime._read_tool(lambda: events.append("tool"))
-            call = asyncio.create_task(tool())
+            call = asyncio.create_task(
+                runtime.runtime._tools.read(lambda: events.append("tool"))
+            )
             await asyncio.sleep(0.2)
             assert events == []
             release.set()
