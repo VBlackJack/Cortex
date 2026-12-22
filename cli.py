@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 _COMMANDS: tuple[tuple[str, str], ...] = (
     ("serve", "Run the MCP server over stdio, or relay to the shared daemon (MCP clients)."),
     ("sync", "Incrementally index the knowledge base and the current generation."),
+    ("status", "Say whether the index is up to date, and if not, why."),
     ("search", "Search the index from the console, the debugging twin of the MCP tool."),
     ("ingestion", "Report ingestion source health and whether a catch-up is due."),
     ("confluence", "Store the Confluence PAT or run the allowlisted writer."),
@@ -203,6 +204,10 @@ def _dispatch(namespace: argparse.Namespace, arguments: list[str]) -> int:
         from stats_command import main as stats_main
 
         return stats_main(arguments)
+    if namespace.command == "status":
+        from status_command import main as status_main
+
+        return status_main(arguments)
 
     if (
         namespace.command == "serve"

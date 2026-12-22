@@ -136,6 +136,7 @@ Le paquet installé expose une commande unique :
 | `cortex setup` | Config + index + enregistrement des clients en une fois (`--kb-path`, `--yes`, `--no-index`, `--reset`). |
 | `cortex serve` | Lance le serveur MCP (utilisé par les clients). |
 | `cortex sync` | Synchronisation incrémentale de l'index. |
+| `cortex status` | Dit si l'index est à jour et, sinon, ce qui a changé (`--json` ; n'écrit rien). |
 | `cortex search` | Recherche dans l'index depuis la console (aide au débogage). |
 | `cortex ingestion` | Affiche la santé d'une source et indique si un rattrapage est dû. |
 | `cortex confluence` | Stocke le PAT interactivement ou lance le writer sur liste blanche. |

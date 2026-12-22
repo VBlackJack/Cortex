@@ -546,8 +546,12 @@ def sync_section_report(
     errors: list[SyncError],
     progress: ProgressCallback | None = None,
     preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
+    without_content: dict[str, str] | None = None,
 ) -> dict[str, int]:
-    """Reconcile one section and append structured error samples."""
+    """Reconcile one section and append structured error samples.
+
+    ``without_content`` receives the reason of each file that gives no passage.
+    """
     with chroma_write_lock():
         return _sync_section_locked(
             collection,
@@ -559,6 +563,7 @@ def sync_section_report(
             errors=errors,
             progress=progress,
             preloaded_existing=preloaded_existing,
+            without_content=without_content,
         )
 
 
@@ -728,6 +733,7 @@ def _sync_section_locked(
     *,
     section_roots: Mapping[str, str] | None = None,
     preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
+    without_content: dict[str, str] | None = None,
 ) -> dict[str, int]:
     """Reconcile live, excluded and removed paths for one section.
 
@@ -776,6 +782,7 @@ def _sync_section_locked(
         errors=errors,
         progress=progress,
         preloaded_existing=preloaded_existing,
+        without_content=without_content,
     )
 
 
@@ -1078,6 +1085,7 @@ def _sync_single_file(
     checkpoint: SyncCheckpoint | None,
     stats: dict[str, int],
     errors: list[SyncError] | None,
+    without_content: dict[str, str] | None = None,
 ) -> None:
     if _can_skip_before_chunking(
         path, rel_path, section, source_kind, old_ids, old_metadata
@@ -1110,6 +1118,9 @@ def _sync_single_file(
             errors=errors,
         )
         return
+    if without_content is not None:
+        empty = result.status in {"empty", "too_large"}
+        without_content[rel_path] = result.status if empty else "extraction_failed"
     if result.status in {"empty", "too_large"}:
         _remove_non_indexable_file(
             collection,
@@ -1158,6 +1169,7 @@ def _sync_files_locked(
     preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
     unreadable_folders: list[Path] | None = None,
     location: SectionLocation | None = None,
+    without_content: dict[str, str] | None = None,
 ) -> dict[str, int]:
     """Reconcile an explicit immutable file set for one ownership domain.
 
@@ -1214,6 +1226,7 @@ def _sync_files_locked(
                 checkpoint=checkpoint,
                 stats=stats,
                 errors=errors,
+                without_content=without_content,
             )
 
         if progress is not None:

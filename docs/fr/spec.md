@@ -356,6 +356,50 @@ la commande affiche une ligne lisible et sort avec 0, ou 1 si le point d'accès
 refuse ou si `--wait` expire. `cortex daemon run` lance le démon au premier
 plan ; les relais le démarrent d'eux-mêmes.
 
+`cortex status --json` émet un document, opération `status`, avec
+`contract_version: 1`. Le code de sortie 0 signifie qu'un rapport a été
+produit, quel que soit l'état ; 6 signifie que la configuration est invalide,
+et le document est tout de même affiché.
+
+```json
+{"contract_version": 1, "operation": "status", "state": "outdated",
+ "checked_at": "2026-12-22T18:04:05Z", "cortex_version": "<version>",
+ "knowledge_base": {"path": "D:\\Docs", "exists": true, "origin": "config",
+                    "mode": "whole_folder", "sections": []},
+ "index": {"present": true, "documents": 3922, "passages": 165363},
+ "last_update": {"started_at": "<RFC 3339>", "completed_at": "<RFC 3339>",
+                 "result": "succeeded", "section": null, "recommendation": "none"},
+ "last_usable_update_at": "<RFC 3339>", "update_in_progress": false,
+ "changes": {"complete": true, "added": 12, "modified": 560, "removed": 3, "samples": ["a.md"]},
+ "unreadable": {"count": 2, "samples": ["x.pdf"]}, "sections_missing": [],
+ "configuration_changed": false,
+ "rebuild": {"required": false, "reasons": [], "documents": 0},
+ "confluence": {"published": "<generation>", "indexed": "<generation>", "pending": false},
+ "service_configuration": "<sha256>",
+ "notices": [{"code": "environment_override", "detail": "D:\\Other"}]}
+```
+
+`state` est le premier qui s'applique : `configuration_invalid`, `no_folder`,
+`folder_missing`, `never` (aucun index, ou aucun passage et aucune trace),
+`rebuild_required` (`rebuild.reasons` parmi `chunking` et `embedding`),
+`outdated` (un changement, une génération Confluence en attente, d'autres
+réglages, une synchronisation interrompue, ou une dernière synchronisation qui
+ne s'est pas terminée proprement), puis `current`, ou `unknown` quand il n'y a
+aucune trace et que rien ne diffère, quand le parcours s'est arrêté à sa limite
+de 10 secondes, ou quand du contenu indexé se trouve sous un dossier illisible.
+`last_update`, `last_usable_update_at`, `changes`, `confluence`,
+`index.documents`, `index.passages`, `knowledge_base.path` et
+`service_configuration` peuvent valoir `null` ; `samples` contient cinq noms au
+plus. `service_configuration` est la valeur que le serveur partagé envoie dans
+sa réponse d'ouverture : un client sait ainsi si un serveur en cours répondrait
+avec ces réglages. Les codes de notification sont `environment_override`,
+`private_config_copy` et `update_interrupted` ; un lecteur doit ignorer un code
+qu'il ne connaît pas.
+
+Chaque synchronisation laisse une trace dans la table `meta` de l'index lexical :
+début et fin, résultat, sections couvertes, et fichiers qui n'ont donné aucun
+passage. Son écriture ne fait jamais échouer une synchronisation.
+
 Si un index legacy existe à côté du code, Cortex refuse de créer un second
 index actif. La migration utilise un renommage atomique sans fallback copie ;
 si la source legacy et la cible existent toutes les deux, Cortex refuse de

@@ -65,6 +65,24 @@ their logical paths and chunk ids do not change; see
 4. Run `cortex sync`.
 5. Restart the MCP clients.
 
+## Is the index up to date?
+
+```powershell
+cortex status          # the answer first, then the details
+cortex status --json   # the same report for a program
+```
+
+The command compares the folder with the index and takes about a second. It
+loads neither the vector database nor the model, writes nothing and never starts
+a sync. It reports the files that are new, changed or deleted since the last
+sync, the folders it could not read, an interrupted or failed update, changed
+settings, collected Confluence pages still to index, and when the index must be
+rebuilt. It compares file dates, not contents: a file that was only touched
+counts as changed until the next sync. When it cannot be sure, it says so
+instead of answering "up to date"; an index built before this record existed
+stays in that state until its next sync. `cortex doctor` carries the same answer
+in its `index.up_to_date` check.
+
 ## Search
 
 ### From an MCP client
@@ -153,9 +171,10 @@ then restart the clients and run `cortex daemon stop`. Sessions already
 attached to the daemon keep it until they close.
 
 A change to `config.toml` makes the daemon drain and exit; the next request
-starts a fresh one with the new settings. If the daemon cannot be reached
-within 10 seconds, or a client passes different `CORTEX_*` variables, that
-session falls back to the per-client mode on its own. Details:
+starts a fresh one with the new settings. A session falls back to the
+per-client mode on its own when the daemon does not answer within 20 seconds at
+start (45 when it reconnects), or when the client resolves other settings than
+the running service. Details:
 [Configuration](configuration.md#shared-server) and
 [Architecture](architecture.md#per-client-or-shared-server).
 

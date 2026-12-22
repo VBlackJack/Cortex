@@ -69,6 +69,8 @@ MAX_ERROR_LINE_CHARS = 500
 ERROR_LINE_TRUNCATION_MARKER = "...[truncated]"
 MINIMUM_PYTHON_VERSION = (3, 11)
 SECTION_ROOTS_CHECK_ID = "config.section_roots"
+# The status notices that each get a check of their own.
+_STATUS_NOTICE_CHECKS = frozenset({"private_config_copy", "environment_override"})
 # The client probes and the MCP handshake, which run concurrently.
 _SUBPROCESS_PROBE_WORKERS = 2
 # Sort groups for log files, oldest content first.
@@ -1393,6 +1395,31 @@ def _section(section_id: str, title: str, checks: Sequence[DiagnosticCheck]) -> 
     }
 
 
+def _status_checks(context: DoctorContext) -> list[DiagnosticCheck]:
+    """Say whether the index is up to date, as ``cortex status`` does."""
+    from index_status import build_status, headline, notice_sentence
+
+    try:
+        report = build_status(
+            context.environ,
+            config_path=context.config_path,
+            lock_probe=context.lock_probe,
+        )
+    except Exception as exc:  # noqa: BLE001 -- report a failed diagnostic, never crash.
+        return [_check("index.up_to_date", "UNKNOWN", f"Status could not be read: {exc}")]
+    state = report["state"]
+    statuses = {"current": "OK", "configuration_invalid": "SKIP"}
+    checks = [
+        _check("index.up_to_date", statuses.get(state, "WARN"), headline(report), state=state)
+    ]
+    checks.extend(
+        _check(f"index.{notice['code']}", "WARN", notice_sentence(notice), path=notice["detail"])
+        for notice in report["notices"]
+        if notice["code"] in _STATUS_NOTICE_CHECKS
+    )
+    return checks
+
+
 def run_doctor(context: DoctorContext | None = None) -> dict[str, Any]:
     """Run every diagnostic without creating, repairing or logging anything."""
     current = default_context() if context is None else context
@@ -1514,6 +1541,7 @@ def run_doctor(context: DoctorContext | None = None) -> dict[str, Any]:
             ]
         )
 
+    index_checks.extend(_status_checks(current))
     index_checks.append(_reranker_check(current))
     clients = clients_future.result()
     handshake = [handshake_future.result()]

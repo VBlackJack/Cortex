@@ -42,7 +42,10 @@ warnings.filterwarnings("ignore", message=".*mean pooling.*", category=UserWarni
 
 from config import (  # noqa: E402
     CHROMA_PATH,
+    CHUNKING_CONTRACT_VERSION,
     EMBEDDING_MODEL,
+    EXCLUDE_FILES,
+    EXCLUDED_DIRS,
     FRESHNESS_CONTRACT_ID,
     FRESHNESS_CONTRACT_VERSION,
     INCLUDED_SECTIONS,
@@ -51,6 +54,8 @@ from config import (  # noqa: E402
     INGESTION_DOCUMENT_SOURCE_KIND,
     KB_PATH,
     LEGACY_CHROMA_PATH,
+    MAX_MARKDOWN_FILE_SIZE_BYTES,
+    MAX_PDF_SIZE_BYTES,
     ROOT_SECTION,
     SEARCH_HYBRID_CANDIDATES,
     SEARCH_RRF_K,
@@ -91,6 +96,17 @@ from index_contract import (  # noqa: E402
     RETRIEVAL_MODES,
     SOURCE_KINDS,
     RetrievalMode,
+)
+from index_record import (  # noqa: E402
+    EMBEDDING_KEYS,
+    LEXICAL_FILE_NAME,
+    IndexRecord,
+    UpdateRun,
+    configuration_fingerprint,
+    load_record,
+    utc_now,
+    write_attempt,
+    write_update,
 )
 from ingestion.config import (  # noqa: E402
     IngestionConfigError,
@@ -355,6 +371,8 @@ def _sync_locked_report(
     progress: ProgressCallback | None = None,
 ) -> SyncReport:
     """Run synchronization with the Chroma lock already held."""
+    started_at = utc_now()
+    without_content: dict[str, str] = {}
     kb_root = Path(require_kb_path(KB_PATH))
     stats = empty_sync_stats()
     errors: SyncErrorLog = SyncErrorLog()
@@ -421,6 +439,9 @@ def _sync_locked_report(
         load_collection_sync_snapshot(collection) if use_snapshot else None
     )
     lexical_index = None
+    # Read before preparing: a rebuild of the lexical index drops the record.
+    record_path = Path(CHROMA_PATH).parent / LEXICAL_FILE_NAME
+    previous = load_record(record_path)
     try:
         lexical_path = Path(CHROMA_PATH).parent / "lexical.db"
         lexical_index = (
@@ -443,6 +464,7 @@ def _sync_locked_report(
                 path=str(Path(CHROMA_PATH).parent / "lexical.db"),
             )
         )
+    write_attempt(record_path, previous, started_at)
 
     for sec_name in section_names:
         if verbose:
@@ -464,6 +486,7 @@ def _sync_locked_report(
             errors=errors,
             progress=progress,
             preloaded_existing=preloaded,
+            without_content=without_content,
         )
         merge_sync_stats(stats, section_stats)
 
@@ -513,7 +536,7 @@ def _sync_locked_report(
             stats["empty_files"],
             stats["errors"],
         )
-    return _build_sync_report(
+    report = _build_sync_report(
         section=section,
         section_names=section_names,
         should_sync_documents=should_sync_documents,
@@ -521,6 +544,59 @@ def _sync_locked_report(
         errors=errors,
         lexical_prepared=lexical_prepared,
         indexed_generation_id=indexed_generation_id,
+    )
+    _record_update(
+        record_path,
+        previous,
+        report,
+        collection,
+        started_at=started_at,
+        without_content=without_content,
+    )
+    return report
+
+
+def _record_update(
+    record_path: Path,
+    previous: IndexRecord,
+    report: SyncReport,
+    collection: Any,
+    *,
+    started_at: str,
+    without_content: Mapping[str, str],
+) -> None:
+    """Leave in the index what this sync did, for ``cortex status``."""
+    requested = report.scope.requested_section
+    covered = [
+        name
+        for name in report.scope.resolved_sections
+        if section_root(Path(str(KB_PATH)), name, SECTION_ROOTS).is_dir()
+    ]
+    stored = getattr(collection, "metadata", None) or {}
+    write_update(
+        record_path,
+        previous,
+        UpdateRun(
+            started_at=started_at,
+            result=report.status,
+            recommendation=report.recommendation,
+            section=None if requested == ROOT_SECTION else requested,
+            covered_sections=covered,
+            chunking_version=CHUNKING_CONTRACT_VERSION,
+            embedding={key: str(stored[key]) for key in EMBEDDING_KEYS if key in stored},
+            configuration=configuration_fingerprint(
+                kb_path=str(KB_PATH),
+                index_whole_folder=INDEX_WHOLE_FOLDER,
+                included_sections=INCLUDED_SECTIONS,
+                section_roots=SECTION_ROOTS,
+                excluded_dirs=EXCLUDED_DIRS,
+                exclude_files=EXCLUDE_FILES,
+                max_markdown_file_size_bytes=MAX_MARKDOWN_FILE_SIZE_BYTES,
+                max_pdf_size_bytes=MAX_PDF_SIZE_BYTES,
+            ),
+            ingestion_generation=report.ingestion.indexed_generation_id,
+            without_content=without_content,
+        ),
     )
 
 

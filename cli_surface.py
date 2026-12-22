@@ -111,6 +111,12 @@ def _doctor_parser() -> argparse.ArgumentParser:
     return build_parser()
 
 
+def _status_parser() -> argparse.ArgumentParser:
+    from status_command import build_parser
+
+    return build_parser()
+
+
 def _register_parser() -> argparse.ArgumentParser:
     from setup_config import build_parser
 
@@ -130,6 +136,7 @@ _MACHINE_PARSERS: dict[str, Callable[[], argparse.ArgumentParser]] = {
     "purge": _purge_parser,
     "register": _register_parser,
     "stats": _stats_parser,
+    "status": _status_parser,
 }
 
 

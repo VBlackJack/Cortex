@@ -69,6 +69,26 @@ changent pas ; voir
 4. Lancer `cortex sync`.
 5. Relancer les clients MCP.
 
+## L'index est-il à jour ?
+
+```powershell
+cortex status          # la réponse d'abord, puis le détail
+cortex status --json   # le même rapport pour un programme
+```
+
+La commande compare le dossier avec l'index et prend environ une seconde. Elle
+ne charge ni la base vectorielle ni le modèle, n'écrit rien et ne lance jamais
+de synchronisation. Elle signale les fichiers nouveaux, modifiés ou supprimés
+depuis la dernière synchronisation, les dossiers illisibles, une mise à jour
+interrompue ou en échec, des réglages modifiés, des pages Confluence collectées
+qui restent à indexer, et le cas où l'index doit être reconstruit. Elle compare
+les dates des fichiers, pas leur contenu : un fichier seulement touché compte
+comme modifié jusqu'à la synchronisation suivante. Quand elle ne peut pas
+conclure, elle le dit au lieu de répondre "à jour" ; un index construit avant
+l'existence de cette trace reste dans cet état jusqu'à sa prochaine
+synchronisation. `cortex doctor` porte la même réponse dans son contrôle
+`index.up_to_date`.
+
 ## Recherche
 
 ### Depuis un client MCP
@@ -164,9 +184,10 @@ puis redémarrez les clients et lancez `cortex daemon stop`. Les sessions déjà
 rattachées au démon le gardent jusqu'à leur fermeture.
 
 Une modification de `config.toml` fait se drainer et s'arrêter le démon ; la
-requête suivante en relance un neuf avec les nouveaux réglages. Si le démon
-reste injoignable 10 secondes, ou si un client passe des variables `CORTEX_*`
-différentes, la session concernée repasse d'elle-même en mode par client.
+requête suivante en relance un neuf avec les nouveaux réglages. Une session
+repasse d'elle-même en mode par client quand le démon ne répond pas en 20
+secondes au démarrage (45 à la reconnexion), ou quand le client résout d'autres
+réglages que le service en cours.
 Détails : [Configuration](configuration.md#serveur-partagé) et
 [Architecture](architecture.md#mode-par-client-ou-mode-partagé).
 
