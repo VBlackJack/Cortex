@@ -138,9 +138,10 @@ Le paquet installé expose une commande unique :
 | `cortex sync` | Synchronisation incrémentale de l'index. |
 | `cortex status` | Dit si l'index est à jour et, sinon, ce qui a changé (`--json` ; n'écrit rien). |
 | `cortex search` | Recherche dans l'index depuis la console (aide au débogage). |
+| `cortex sections` | Liste, ajoute ou retire les dossiers dans lesquels la recherche porte. |
 | `cortex ingestion` | Affiche la santé d'une source et indique si un rattrapage est dû. |
-| `cortex confluence` | Stocke le PAT interactivement ou lance le writer sur liste blanche. |
-| `cortex config` | Lit ou modifie la configuration via un contrat JSON atomique, notamment pour Companion. |
+| `cortex confluence` | Stocke le jeton d'accès et sa date d'expiration, ou lance le writer sur liste blanche. |
+| `cortex config` | Affiche ou modifie les réglages ; avec `--json`, le contrat atomique utilisé par Companion. |
 | `cortex daemon` | Lance, inspecte ou arrête le serveur partagé par utilisateur utilisé quand `[server] mode = "shared"` (défaut de la configuration `per-client` ; l'installeur Windows choisit `shared`). |
 | `cortex bundle` | Décrit ou vérifie une archive portable chiffrée. |
 | `cortex doctor` | Diagnostic de l'installation (lecture seule). |

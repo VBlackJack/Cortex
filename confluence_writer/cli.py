@@ -20,15 +20,21 @@ import getpass
 import logging
 import sys
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from pathlib import Path
 
 from pydantic import BaseModel
 
 from confluence_writer.config import (
     ConfluenceConfigError,
+    confluence_config_path,
     load_confluence_settings,
     require_sync_settings,
+)
+from confluence_writer.config_mutation import (
+    ConfluenceConfigMutationError,
+    read_confluence_config_snapshot,
+    write_confluence_config_cas,
 )
 from confluence_writer.constants import (
     EXIT_AUTH,
@@ -85,6 +91,10 @@ _CREDENTIAL_ERROR_CODES = {
     ERROR_AUTH_EXPIRED,
     "credential_unavailable",
 }
+_EXPIRED_CREDENTIAL_MESSAGE = "Cortex Confluence error: credential unavailable or expired.\n"
+_EXPIRY_FORMAT = "YYYY-MM-DD"
+_END_OF_DAY = time(23, 59, 59)
+_NEXT_FORCED_SYNC = "Next: cortex confluence sync --force"
 
 
 def _rechunk_v2_ready() -> bool:
@@ -97,15 +107,59 @@ def _rechunk_v2_ready() -> bool:
     return metadata_ready or chunking_version != "v3"
 
 
-def _store_credential(target_name: str) -> int:
+def _parse_expiry(text: str) -> datetime:
+    """Return the end, in local time, of the day a token expires; refuse a past day."""
+    value = text.strip()
     try:
+        day = date.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(f"'{value}' is not a date written as {_EXPIRY_FORMAT}.") from exc
+    if day.isoformat() != value:
+        raise ValueError(f"'{value}' is not a date written as {_EXPIRY_FORMAT}.")
+    if day < date.today():
+        raise ValueError(f"{value} is in the past.")
+    return datetime.combine(day, _END_OF_DAY).astimezone()
+
+
+def _save_expiry(path: Path, expires_at: datetime) -> None:
+    snapshot = read_confluence_config_snapshot(path)
+    write_confluence_config_cas(
+        path,
+        snapshot.settings.model_copy(update={"auth_expires_at": expires_at}),
+        expected_hash=snapshot.content_hash,
+    )
+
+
+def _store_credential(target_name: str, config_path: Path, expires: str | None) -> int:
+    try:
+        expires_at = None if expires is None else _parse_expiry(expires)
         secret = SecretValue(getpass.getpass("Confluence PAT: "))
+        # Without a settings file there is nowhere to record a date: do not ask.
+        if expires_at is None and sys.stdin.isatty() and config_path.exists():
+            expires_at = _parse_expiry(input(f"Token expiry date ({_EXPIRY_FORMAT}): "))
         WindowsCredentialWriter().write(target_name, secret)
+    except (ValueError, EOFError) as exc:
+        sys.stderr.write(f"Cortex Confluence error: {exc} The token was not stored.\n")
+        return EXIT_INVALID_INPUT
     except (CredentialReadError, CredentialWriteError) as exc:
         _LOG.error("confluence_credential_store_failed error_type=%s", type(exc).__name__)
         sys.stderr.write(f"Cortex Confluence error: {exc}\n")
         return EXIT_ERROR
     sys.stdout.write(f"Credential stored in Windows Credential Manager as '{target_name}'.\n")
+    if expires_at is None:
+        sys.stdout.write("The expiry date did not change.\n")
+    else:
+        try:
+            _save_expiry(config_path, expires_at)
+        except (OSError, ConfluenceConfigError, ConfluenceConfigMutationError) as exc:
+            _LOG.error("confluence_expiry_save_failed error_type=%s", type(exc).__name__)
+            sys.stderr.write(
+                "Cortex Confluence error: the token is stored, but the expiry date "
+                f"was not saved in {config_path}: {exc}\n"
+            )
+            return EXIT_ERROR
+        sys.stdout.write(f"Expiry date saved: {expires_at.date().isoformat()}\n")
+    sys.stdout.write(_NEXT_FORCED_SYNC + "\n")
     return EXIT_OK
 
 
@@ -162,9 +216,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="INGESTION.toml to use instead of the per-user file",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
-    subparsers.add_parser(
+    store_parser = subparsers.add_parser(
         "store-credential",
         help="Prompt for the PAT and store it in Windows Credential Manager",
+    )
+    store_parser.add_argument(
+        "--expires",
+        metavar=_EXPIRY_FORMAT,
+        help="Last day the token is valid; asked at the console when absent",
     )
     sync_parser = subparsers.add_parser(
         "sync",
@@ -214,7 +273,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         configure_logging()
         settings = load_confluence_settings(path=namespace.config)
         if namespace.command == "store-credential":
-            return _store_credential(settings.credential_target)
+            return _store_credential(
+                settings.credential_target,
+                namespace.config or confluence_config_path(),
+                namespace.expires,
+            )
         if namespace.command == "catalog":
             mapping = next(
                 (item for item in settings.spaces if item.space_key == namespace.space_key), None
@@ -224,6 +287,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if settings.base_url is None or settings.auth_expires_at is None:
                 raise ConfluenceConfigError("Catalogue requires base_url and auth_expires_at.")
             if settings.auth_expires_at <= datetime.now(UTC):
+                sys.stderr.write(_EXPIRED_CREDENTIAL_MESSAGE)
                 return EXIT_AUTH
             secret = WindowsCredentialReader().read(settings.credential_target)
             client = ConfluenceRestClient(settings.base_url, secret)
@@ -246,7 +310,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             validate_page_reference(namespace.reference, base_url=settings.base_url)
             if settings.auth_expires_at <= datetime.now(UTC):
-                sys.stderr.write("Cortex Confluence error: credential unavailable or expired.\n")
+                sys.stderr.write(_EXPIRED_CREDENTIAL_MESSAGE)
                 return EXIT_AUTH
             secret = WindowsCredentialReader().read(settings.credential_target)
             client = ConfluenceRestClient(settings.base_url, secret)

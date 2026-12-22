@@ -94,6 +94,7 @@ py-modules = [
   "server",
   "search_command",
   "section_roots",
+  "sections_command",
   "setup_config",
   "setup_wizard",
   "source_walk",

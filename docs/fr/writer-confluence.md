@@ -266,6 +266,13 @@ Credential Manager. Le PAT n'est jamais accepté en argument, variable
 d'environnement ou fichier, et n'est jamais affiché. `auth_expires_at` est une
 donnée de configuration, pas un secret.
 
+Pour renouveler un jeton, lancez la même commande : elle demande le nouveau jeton,
+puis son dernier jour de validité, et enregistre ce jour (fin de journée, heure
+locale) dans `auth_expires_at`. Une date passée est refusée avant tout
+enregistrement. Sans terminal, passez `--expires AAAA-MM-JJ` (format
+`YYYY-MM-DD`) ; sans cette option, la date enregistrée ne change pas. Lancez
+ensuite `cortex confluence sync --force`.
+
 ## Synchronisation et planification
 
 Le schema de métadonnées v2 est requis avant une publication réelle. Le build

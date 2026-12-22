@@ -192,7 +192,7 @@ space, and the classification. The command-line path remains available:
 ```powershell
 cortex ingestion status doc
 cortex ingestion due doc
-cortex confluence store-credential
+cortex confluence store-credential   # asks for the token, then for its expiry date
 cortex confluence sync
 cortex confluence sync --force
 ```
@@ -240,6 +240,11 @@ historical scripts:
 cortex setup [--clients all] [--no-index] [--reset] [--yes]
 cortex sync [section] [--json]
 cortex search QUERY [--section SECTION] [--top-k N]
+cortex status [--json]
+cortex sections [add NAME [--folder PATH] | remove NAME]
+cortex config [get|set|roots|set-root|clear-root|server|set-server-mode]
+cortex purge [--dry-run] [--yes]
+cortex stats [--days N | --all] [--json]
 cortex ingestion [--config FILE] {status,due} SOURCE_KIND
 cortex confluence [--config FILE] [--ingestion-config FILE] {store-credential,sync}
 cortex doctor [--json]

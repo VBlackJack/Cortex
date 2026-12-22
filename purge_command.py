@@ -58,6 +58,17 @@ _INGESTION_DIRNAME = "ingestion"
 _REPARSE_POINT_FLAG = 0x400
 _CRED_STATUS_FOREIGN_OWNER = "skipped_foreign_owner"
 _CRED_STATUS_OWNER_UNVERIFIED = "skipped_owner_unverified"
+_CONFIRM_TOKEN = "purge"
+_CRED_STATUS_TEXTS = {
+    "deleted": "deleted",
+    "absent": "none stored",
+    "would_delete": "would be deleted",
+    "failed": "could not be deleted",
+    "skipped_keep": "kept",
+    "skipped_non_windows": "not handled on this system",
+    _CRED_STATUS_FOREIGN_OWNER: "kept, it belongs to another program",
+    _CRED_STATUS_OWNER_UNVERIFIED: "kept, its owner could not be checked",
+}
 _OUT_OF_SCOPE_NOTES: tuple[str, ...] = (
     "Source knowledge-base directories (kb_path and [section_roots]) are never modified.",
     "CortexCompanion desktop state and Windows Scheduled Tasks are removed separately "
@@ -608,8 +619,12 @@ def _run_unregister_quietly(environ: Mapping[str, str], quiet: bool) -> list[str
     return [f"{item.client}:{item.status}" for item in client_results]
 
 
-def _confirm_execution(namespace: argparse.Namespace) -> bool:
-    if namespace.dry_run or namespace.yes:
+def _is_interactive_run(namespace: argparse.Namespace) -> bool:
+    return not (namespace.dry_run or namespace.yes)
+
+
+def _can_ask(namespace: argparse.Namespace) -> bool:
+    if not _is_interactive_run(namespace):
         return True
     if namespace.json or not sys.stdin.isatty():
         sys.stderr.write(
@@ -617,12 +632,40 @@ def _confirm_execution(namespace: argparse.Namespace) -> bool:
             "Pass --yes or preview with --dry-run.\n"
         )
         return False
+    return True
+
+
+def _render_plan(preview: PurgeReport, plan: _PurgePlan, *, unregister: bool) -> None:
+    """List, before the question, everything the answer would delete."""
+    lines = ["Cortex purge will delete:"]
+    settings_dir = None if plan.config_dir is None else str(plan.config_dir)
+    settings_files = {str(path) for path in plan.extra_config_paths}
+    for path in preview.removed_paths:
+        is_settings = path == settings_dir or path in settings_files
+        lines.append(f"  {path}   (settings)" if is_settings else f"  {path}")
+    for entry in preview.credentials:
+        if entry["status"] == "would_delete":
+            lines.append(f"  Stored Confluence token, if any: {entry['target']}")
+    if unregister:
+        lines.append("  The Cortex entry of your AI tools")
+    if len(lines) == 1:
+        lines.append("  nothing: no Cortex data was found")
+    if preview.skipped_paths:
+        lines.append("It will keep:")
+        lines.extend(f"  {path}" for path in preview.skipped_paths)
+    sys.stdout.write("\n".join(lines) + "\n")
+    sys.stdout.flush()
+
+
+def _confirm_execution() -> bool:
     try:
-        answer = input("Type 'purge' to confirm deleting local Cortex data: ").strip()
+        answer = input(
+            f"Type '{_CONFIRM_TOKEN}' to delete everything listed above: "
+        ).strip()
     except EOFError:
         return False
-    if answer != "purge":
-        sys.stderr.write("Purge cancelled.\n")
+    if answer != _CONFIRM_TOKEN:
+        sys.stderr.write("Purge cancelled. Nothing was deleted.\n")
         return False
     return True
 
@@ -702,23 +745,36 @@ def _remaining_targets(plan: _PurgePlan, *, include_models: bool) -> list[str]:
 
 
 def _render_text_report(report: PurgeReport) -> None:
-    mode = "dry-run" if report.dry_run else "executed"
-    sys.stdout.write(
-        f"Cortex purge ({mode}): verified_clean={report.verified_clean}, "
-        f"daemon={report.daemon_status}, models_preserved={report.models_preserved}\n"
-    )
+    kept = list(report.skipped_paths)
+    could_not = list(report.failed_paths)
+    if report.dry_run:
+        lines = ["Cortex purge, dry run: nothing was deleted."]
+        deleted_label = "Would delete:"
+    else:
+        done = "done." if report.verified_clean else "not everything could be deleted."
+        lines = [f"Cortex purge: {done}"]
+        deleted_label = "Deleted:"
+        # What is still there without having failed was held back on purpose.
+        kept.extend(
+            path for path in report.remaining if path not in kept and path not in could_not
+        )
     for label, entries in (
-        ("Removed" if not report.dry_run else "Would remove", report.removed_paths),
-        ("Skipped", report.skipped_paths),
-        ("Failed", report.failed_paths),
-        ("Remaining", report.remaining),
+        (deleted_label, report.removed_paths),
+        ("Kept:", kept),
+        ("Could not delete:", could_not),
     ):
         if entries:
-            sys.stdout.write(f"  {label}: {', '.join(entries)}\n")
-    for entry in report.credentials:
-        sys.stdout.write(f"  Credential {entry['target']}: {entry['status']}\n")
+            lines.append(label)
+            lines.extend(f"  {entry}" for entry in entries)
+    if report.models_preserved:
+        lines.append("The downloaded models are kept (--include-models deletes them).")
+    for credential in report.credentials:
+        status = _CRED_STATUS_TEXTS.get(credential["status"], credential["status"])
+        lines.append(f"Stored Confluence token {credential['target']}: {status}")
     if report.unregistered_clients:
-        sys.stdout.write(f"  Unregister: {', '.join(report.unregistered_clients)}\n")
+        lines.append("AI tools:")
+        lines.extend(f"  {entry}" for entry in report.unregistered_clients)
+    sys.stdout.write("\n".join(lines) + "\n")
 
 
 def run_purge(
@@ -737,7 +793,7 @@ def run_purge(
     owner_reader: CredentialOwnerReader = (
         credential_owner_reader or WindowsCredentialOwnerReader()
     )
-    if not _confirm_execution(namespace):
+    if not _can_ask(namespace):
         return EXIT_INVALID_INPUT, None
 
     plan = _build_purge_plan(
@@ -745,14 +801,19 @@ def run_purge(
         keep_config=namespace.keep_config,
         include_models=namespace.include_models,
     )
-    if namespace.dry_run:
-        return EXIT_OK, _dry_run_report(
+    if namespace.dry_run or _is_interactive_run(namespace):
+        preview = _dry_run_report(
             plan,
             include_models=namespace.include_models,
             keep_credentials=namespace.keep_credentials,
             deleter=deleter,
             owner_reader=owner_reader,
         )
+        if namespace.dry_run:
+            return EXIT_OK, preview
+        _render_plan(preview, plan, unregister=namespace.unregister)
+        if not _confirm_execution():
+            return EXIT_INVALID_INPUT, None
 
     daemon_status = stop_daemon_fn(values)
     _close_cortex_log_handlers()

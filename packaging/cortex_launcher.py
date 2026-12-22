@@ -108,6 +108,7 @@ _run_daemon_control_if_requested(sys.argv[1:])
 _run_early_subcommand_if_requested(sys.argv[1:], "profile", "profile_command")
 _run_early_subcommand_if_requested(sys.argv[1:], "stats", "stats_command")
 _run_early_subcommand_if_requested(sys.argv[1:], "status", "status_command")
+_run_early_subcommand_if_requested(sys.argv[1:], "sections", "sections_command")
 
 try:
     import truststore

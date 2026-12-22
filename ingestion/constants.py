@@ -58,7 +58,8 @@ ACTION_ATTEMPT_IN_PROGRESS = (
     "The previous generation remains active until this ingestion attempt completes."
 )
 ACTION_RENEW_CREDENTIAL = (
-    "Renew the Windows Credential Manager entry interactively, then run ingestion again."
+    "Renew the Confluence access token in Cortex Companion (Settings), "
+    "or run: cortex confluence store-credential"
 )
 ACTION_LOCKED = "Wait for the active ingestion attempt to finish, then retry."
 

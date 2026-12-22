@@ -259,6 +259,12 @@ Manager entry. It is never accepted as an argument, environment variable, or
 file value, and it is never printed. `auth_expires_at` is configuration, not a
 secret.
 
+To renew a token, run the same command: it asks for the new token, then for the
+last day it is valid, and records that day (end of day, local time) in
+`auth_expires_at`. A date in the past is refused before anything is stored.
+Without a terminal, pass `--expires YYYY-MM-DD`; without it, the recorded date
+does not change. Then run `cortex confluence sync --force`.
+
 ## Sync and scheduling
 
 Metadata schema v2 is required before a real publication. The current build

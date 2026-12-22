@@ -18,6 +18,7 @@ from __future__ import annotations
 import runtime_env as runtime_env
 
 import argparse
+import difflib
 import sys
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
@@ -36,31 +37,68 @@ from sync_contract import SyncError, build_sync_failure_report
 if TYPE_CHECKING:
     from user_config import CortexConfigError
 
-# One line per public subcommand, rendered by `cortex --help`. Keep this table
-# and the command table in both READMEs describing the same surface.
-_COMMANDS: tuple[tuple[str, str], ...] = (
-    ("serve", "Run the MCP server over stdio, or relay to the shared daemon (MCP clients)."),
-    ("sync", "Incrementally index the knowledge base and the current generation."),
-    ("status", "Say whether the index is up to date, and if not, why."),
-    ("search", "Search the index from the console, the debugging twin of the MCP tool."),
-    ("ingestion", "Report ingestion source health and whether a catch-up is due."),
-    ("confluence", "Store the Confluence PAT or run the allowlisted writer."),
-    ("bundle", "Describe or verify an encrypted portable archive."),
-    ("config", "Read or change the configuration through the atomic JSON contract."),
+# Group, name and one line per public subcommand, rendered by `cortex --help` in
+# this order. Keep this table and the command table in both READMEs describing the
+# same surface.
+_COMMANDS: tuple[tuple[str, str, str], ...] = (
+    ("Start", "setup", "Choose the documents folder, connect your AI tools and build the index."),
+    ("Start", "status", "Say whether the index is up to date, and what changed."),
+    ("Start", "sync", "Update the index with new, changed and removed documents."),
+    ("Start", "search", "Search the documents from the console."),
+    ("Settings", "sections", "List, add or remove the folders that are searched."),
+    ("Settings", "config", "Show or change the settings."),
+    ("Settings", "register", "Connect Cortex to the AI tools of this computer."),
+    ("Settings", "unregister", "Disconnect Cortex from the AI tools."),
     (
-        "daemon",
-        "Run, inspect or stop the shared per-user server (installer: shared, config: per-client).",
+        "Settings",
+        "confluence",
+        "Store the Confluence access token, or download the selected pages.",
     ),
-    ("doctor", "Diagnose the installation without writing anything."),
-    ("profile", "Validate, export, or apply non-secret team configuration profiles."),
-    ("purge", "Delete local Cortex indexes, snapshots, logs, config, and credentials."),
-    ("stats", "Show local anonymized search and sync adoption metrics."),
-    ("setup", "Initialize the config, register MCP clients, and build the index."),
-    ("init", "Create the per-user configuration only."),
-    ("register", "Add Cortex to the detected MCP clients."),
-    ("unregister", "Remove Cortex from the detected MCP clients."),
-    ("check", "Verify that the installation is usable."),
+    ("Settings", "profile", "Check, export or apply team settings."),
+    ("Repair", "doctor", "Check the installation and say how to fix it."),
+    ("Repair", "check", "Check that the AI tools are connected to this installation."),
+    ("Repair", "purge", "Delete the Cortex data of this computer."),
+    ("Advanced", "serve", "Run the server that AI tools start by themselves."),
+    ("Advanced", "daemon", "Run, inspect or stop the shared service."),
+    ("Advanced", "ingestion", "Show the state of the Confluence download."),
+    ("Advanced", "bundle", "Describe or check an encrypted archive."),
+    ("Advanced", "stats", "Show local usage figures."),
+    ("Advanced", "init", "Create the settings file only."),
 )
+_DESCRIPTION = "Search your own documents from AI tools, on this computer."
+_EPILOG = "Run `cortex <command> --help` for the options of one command."
+_SERVE_HELP = (
+    "usage: cortex serve\n\n"
+    "Run the server that gives AI tools access to your documents, over standard input and\n"
+    "output. The AI tools start it by themselves once Cortex is registered with them\n"
+    "(cortex register), so there is nothing to type here. It takes no option.\n"
+)
+_HELP_FLAGS = frozenset({"-h", "--help"})
+
+
+class _RootParser(argparse.ArgumentParser):
+    """Root parser whose help lists the commands by group, in the order of the table."""
+
+    def format_help(self) -> str:
+        width = max(len(name) for _group, name, _summary in _COMMANDS) + 2
+        lines = [f"usage: {self.prog} [-h] [--version] <command> ...", "", _DESCRIPTION]
+        current = ""
+        for group, name, summary in _COMMANDS:
+            if group != current:
+                current = group
+                lines.extend(["", f"{group}:"])
+            lines.append(f"  {name:<{width}}{summary}")
+        lines.extend(
+            [
+                "",
+                "Options:",
+                "  -h, --help  Show this help.",
+                "  --version   Show the version.",
+                "",
+                _EPILOG,
+            ]
+        )
+        return "\n".join(lines) + "\n"
 
 
 # argparse exits with this status on a usage error. Cortex reserves 2 for lock
@@ -143,26 +181,41 @@ def build_parser() -> argparse.ArgumentParser:
     The subcommands carry no options here; each one parses its own arguments,
     which is why callers use `parse_known_args` and forward the remainder.
     """
-    parser = argparse.ArgumentParser(
-        prog="cortex",
-        description="Local multi-client RAG server over the Model Context Protocol.",
-        epilog="Run `cortex <command> --help` for the options of one command.",
-    )
+    parser = _RootParser(prog="cortex", description=_DESCRIPTION, epilog=_EPILOG)
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(
         dest="command",
         required=True,
         metavar="<command>",
+        parser_class=argparse.ArgumentParser,
     )
-    for name, summary in _COMMANDS:
+    for _group, name, summary in _COMMANDS:
         subparsers.add_parser(name, add_help=False, help=summary)
     return parser
+
+
+def _unknown_command_message(command: str) -> str:
+    names = [name for _group, name, _summary in _COMMANDS]
+    close = difflib.get_close_matches(command, names, n=1)
+    suggestion = f" Did you mean: {close[0]}?" if close else ""
+    return (
+        f"Unknown command: {command}.{suggestion}\n"
+        "Run `cortex --help` for the list of commands.\n"
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Dispatch a Cortex subcommand without duplicating domain logic."""
     force_utf8_stdio()
-    namespace, arguments = build_parser().parse_known_args(argv)
+    given = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+    if not given:
+        sys.stdout.write(parser.format_help())
+        return EXIT_INVALID_INPUT
+    if not given[0].startswith("-") and given[0] not in {name for _, name, _ in _COMMANDS}:
+        sys.stderr.write(_unknown_command_message(given[0]))
+        return EXIT_INVALID_INPUT
+    namespace, arguments = parser.parse_known_args(given)
     try:
         return _dispatch(namespace, arguments)
     except KeyboardInterrupt:
@@ -208,6 +261,18 @@ def _dispatch(namespace: argparse.Namespace, arguments: list[str]) -> int:
         from status_command import main as status_main
 
         return status_main(arguments)
+    if namespace.command == "sections":
+        from sections_command import main as sections_main
+
+        return sections_main(arguments)
+    if namespace.command == "serve" and arguments:
+        # Answered before anything loads: serving reads its input, so a person who
+        # asks for help must not start it.
+        if _HELP_FLAGS.intersection(arguments):
+            sys.stdout.write(_SERVE_HELP)
+            return EXIT_OK
+        sys.stderr.write(f"Cortex serve takes no argument: {' '.join(arguments)}\n")
+        return EXIT_INVALID_INPUT
 
     if (
         namespace.command == "serve"

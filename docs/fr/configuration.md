@@ -150,9 +150,15 @@ disponibles.
 
 ### Ajouter une nouvelle section
 
-1. Exporter la section sous le dossier `kb_path` configuré.
-2. Ajouter son nom à `included_sections` dans `config.toml`.
+1. Placer le dossier directement sous le dossier des documents (`kb_path`).
+2. Lancer `cortex sections add NOM`.
 3. Lancer `cortex sync` (ou `cortex_sync` depuis Claude).
+
+`cortex sections` liste les dossiers recherchés, les absents et ceux qui ne sont
+pas recherchés. `cortex sections add NOM --folder CHEMIN` recherche dans un
+dossier situé ailleurs, et `cortex sections remove NOM` cesse de chercher dans
+un dossier sans toucher à ses fichiers. Le dernier dossier recherché ne peut pas
+être retiré. La commande ne vaut qu'en mode sections.
 
 Sans cet opt-in, le dossier reste visible comme "out of policy" mais n'est
 jamais envoyé au modèle d'embedding.
@@ -190,6 +196,11 @@ Un dossier monté absent n'est jamais ignoré en silence : `cortex doctor`
 affiche un contrôle `config.section_roots.<section>` par montage, en FAIL avec
 le chemin quand le dossier manque, et une sync signale `section_unavailable`
 avec le chemin du montage tout en conservant le contenu indexé.
+
+À la main, `cortex config roots`, `cortex config set-root NOM CHEMIN` et
+`cortex config clear-root NOM` ne demandent aucune option. Sans `--json`,
+`cortex config` affiche les réglages et une modification lit elle-même le fichier
+courant avant d'écrire.
 
 Deux commandes machine lisent et modifient la table avec la même protection
 compare-and-swap que `cortex config set` (code de sortie 0 en cas de succès, 9

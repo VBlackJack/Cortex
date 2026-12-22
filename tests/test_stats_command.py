@@ -295,3 +295,37 @@ async def test_daemon_sync_lock_contention_records_locked_metric(tmp_path: Path)
     assert loaded.records[0]["op"] == "sync"
     assert loaded.records[0]["surface"] == "mcp"
     assert loaded.records[0]["status"] == "locked"
+
+
+def test_stats_text_on_an_empty_store_is_one_sentence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert stats_command.main([], environ=_isolated_env(tmp_path)) == EXIT_OK
+
+    assert capsys.readouterr().out == "No search has been recorded yet.\n"
+
+
+def test_stats_text_gives_sentences(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = _isolated_env(tmp_path)
+    for hits, latency in ((0, 100.0), (2, 300.0)):
+        usage_metrics.record_search_event(
+            surface="cli",
+            mode="hybrid",
+            degraded=False,
+            section_filtered=False,
+            source_filtered=False,
+            hit_count=hits,
+            latency_ms=latency,
+            environ=env,
+        )
+
+    assert stats_command.main([], environ=env) == EXIT_OK
+
+    assert capsys.readouterr().out.splitlines() == [
+        "Searches in the last 30 days: 2 (0.5 per week).",
+        "Searches without a result: 1 (50.0%).",
+        "Answer time: 100 ms typically, 300 ms for the slow ones.",
+        "Index updates in the last 30 days: 0, errors: 0.",
+    ]

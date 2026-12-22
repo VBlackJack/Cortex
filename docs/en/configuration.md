@@ -140,9 +140,15 @@ From Claude, the `cortex_list_sections` MCP tool lists all available sections.
 
 ### Add a new section
 
-1. Export the section under the configured `kb_path` folder.
-2. Add its name to `included_sections` in `config.toml`.
+1. Put the folder directly under the documents folder (`kb_path`).
+2. Run `cortex sections add NAME`.
 3. Run `cortex sync` (or `cortex_sync` from Claude).
+
+`cortex sections` lists the searched folders, the missing ones and those that are
+not searched. `cortex sections add NAME --folder PATH` searches a folder that
+lives elsewhere, and `cortex sections remove NAME` stops searching one without
+touching its files. The last searched folder cannot be removed. The command
+applies to sections mode only.
 
 Without this opt-in, the folder stays visible as "out of policy" but is never
 sent to the embedding model.
@@ -177,6 +183,10 @@ A mounted folder that does not exist is never silently skipped: `cortex doctor`
 reports one `config.section_roots.<section>` check per mount, FAIL with the
 path when the folder is missing, and a sync reports `section_unavailable` with
 the mount path while it preserves the indexed content.
+
+By hand, `cortex config roots`, `cortex config set-root NAME PATH` and
+`cortex config clear-root NAME` need no option. Without `--json`, `cortex config`
+shows the settings and a change reads the current file itself before writing.
 
 Two machine commands read and change the table through the same
 compare-and-swap protection as `cortex config set` (exit code 0 on success, 9

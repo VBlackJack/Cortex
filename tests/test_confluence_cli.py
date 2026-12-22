@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -422,3 +423,120 @@ def test_source_status_uses_local_publication_evidence_without_credentials(
     health.selection_fingerprint = "different"
     assert confluence_cli.main(["source-status", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["selection_current"] is False
+
+
+_EXPIRY_CONFIG = (
+    "schema_version = 2\n"
+    'base_url = "https://confluence.example.test"\n'
+    'auth_expires_at = "2020-01-01T00:00:00+00:00"\n'
+    "[[spaces]]\n"
+    'space_key = "DOC"\n'
+    'target = "knowledge/doc"\n'
+    'classification = "perso-non-sensible"\n'
+    'selection = "whole_space"\n'
+)
+
+
+def _expiry_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, terminal: bool
+) -> tuple[Path, FakeCredentialWriter]:
+    path = tmp_path / "confluence.toml"
+    path.write_text(_EXPIRY_CONFIG, encoding="utf-8")
+    writer = FakeCredentialWriter()
+    monkeypatch.setattr(confluence_cli.getpass, "getpass", lambda _prompt: _FAKE_SECRET)
+    monkeypatch.setattr(confluence_cli, "WindowsCredentialWriter", lambda: writer)
+    monkeypatch.setattr(confluence_cli.sys.stdin, "isatty", lambda: terminal)
+    return path, writer
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_store_credential_saves_the_end_of_the_day_in_local_time(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    typed: bool,
+) -> None:
+    path, writer = _expiry_setup(tmp_path, monkeypatch, terminal=typed)
+    day = (datetime.now() + timedelta(days=30)).date()
+    monkeypatch.setattr("builtins.input", lambda _prompt: day.isoformat())
+    extra = [] if typed else ["--expires", day.isoformat()]
+
+    code = confluence_cli.main(["--config", str(path), "store-credential", *extra])
+
+    assert code == 0
+    assert writer.target == "cortex-spike"
+    saved = load_confluence_settings(path=path, environ={})
+    expected = datetime(day.year, day.month, day.day, 23, 59, 59).astimezone()
+    assert saved.auth_expires_at == expected
+    assert saved.auth_expires_at is not None
+    assert saved.auth_expires_at.utcoffset() == expected.utcoffset()
+    assert [space.space_key for space in saved.spaces] == ["DOC"]
+    assert "Next: cortex confluence sync --force" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", ["2020-01-01", "next week", "20991231"])
+def test_store_credential_refuses_a_bad_date_before_storing_the_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    value: str,
+) -> None:
+    path, writer = _expiry_setup(tmp_path, monkeypatch, terminal=False)
+    before = path.read_bytes()
+
+    code = confluence_cli.main(["--config", str(path), "store-credential", "--expires", value])
+
+    assert code == 6
+    assert writer.target is None
+    assert path.read_bytes() == before
+    assert "The token was not stored." in capsys.readouterr().err
+
+
+def test_store_credential_without_terminal_says_the_date_did_not_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path, writer = _expiry_setup(tmp_path, monkeypatch, terminal=False)
+    before = path.read_bytes()
+
+    assert confluence_cli.main(["--config", str(path), "store-credential"]) == 0
+    assert writer.target == "cortex-spike"
+    assert path.read_bytes() == before
+    assert "The expiry date did not change." in capsys.readouterr().out
+
+
+def test_store_credential_tells_when_only_the_token_was_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path, writer = _expiry_setup(tmp_path, monkeypatch, terminal=False)
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(confluence_cli, "write_confluence_config_cas", refuse)
+
+    code = confluence_cli.main(
+        ["--config", str(path), "store-credential", "--expires", "2099-12-31"]
+    )
+
+    assert code == 1
+    assert writer.target == "cortex-spike"
+    captured = capsys.readouterr()
+    assert "the token is stored, but the expiry date was not saved" in captured.err
+    assert _FAKE_SECRET not in captured.out + captured.err
+
+
+def test_catalog_with_an_expired_token_says_so(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path, _writer = _expiry_setup(tmp_path, monkeypatch, terminal=False)
+
+    assert confluence_cli.main(["--config", str(path), "catalog", "DOC", "--json"]) == 4
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "credential unavailable or expired" in captured.err

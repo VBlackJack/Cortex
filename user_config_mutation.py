@@ -271,6 +271,63 @@ def write_section_root_cas(
     )
 
 
+def write_section_list_cas(
+    path: Path,
+    *,
+    add: str | None = None,
+    remove: str | None = None,
+    root: str | None = None,
+    expected_hash: str,
+    environ: Mapping[str, str] | None = None,
+    timeout_seconds: float = DEFAULT_CONFIG_MUTATION_LOCK_TIMEOUT_SECONDS,
+) -> UserConfigMutationResult:
+    """Add one searched section, or remove one together with its mount.
+
+    ``root`` mounts the added section outside the knowledge base. The existing
+    file must be valid. Whole-folder mode, an unknown section, the removal of
+    the last section and a relative root raise ValueError before anything is
+    written.
+    """
+    if (add is None) == (remove is None):
+        raise ValueError("exactly one section must be added or removed")
+
+    def transform(base: CortexUserConfig) -> CortexUserConfig:
+        if base.index_whole_folder:
+            raise ValueError("The whole documents folder is searched; there is no section list.")
+        sections = set(base.included_sections)
+        roots = dict(base.section_roots)
+        if remove is not None:
+            if remove not in sections:
+                raise ValueError(f"'{remove}' is not a searched section.")
+            sections.remove(remove)
+            if not sections:
+                raise ValueError("The last searched section cannot be removed.")
+            roots.pop(remove, None)
+        if add is not None:
+            sections.add(add)
+            if root is not None:
+                roots[add] = normalize_section_root(
+                    add,
+                    root,
+                    included_sections=frozenset(sections),
+                    index_whole_folder=False,
+                )
+        return replace(
+            base,
+            included_sections=frozenset(sections),
+            section_roots=dict(sorted(roots.items())),
+        )
+
+    return _mutate_user_config_cas(
+        path,
+        transform,
+        expected_hash=expected_hash,
+        environ=environ,
+        timeout_seconds=timeout_seconds,
+        rebuild_invalid=False,
+    )
+
+
 def write_server_settings_cas(
     path: Path,
     *,
@@ -524,6 +581,7 @@ __all__ = [
     "user_config_backup_path",
     "user_config_mutation_lock_path",
     "write_profile_user_settings_cas",
+    "write_section_list_cas",
     "write_section_root_cas",
     "write_user_config_cas",
     "write_server_settings_cas",

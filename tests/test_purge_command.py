@@ -552,3 +552,74 @@ def test_purge_dry_run_reports_foreign_owner_and_unverified_owner(
     assert unverified is not None
     assert unverified.credentials[0]["status"] == "skipped_owner_unverified"
     assert deleter.calls == ["cortex-spike"]
+
+
+@pytest.mark.parametrize("answer", ["no", "", None])
+def test_interactive_refusal_shows_the_plan_first_and_touches_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: str | None,
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    deleter = _RecordingDeleter()
+    shown: list[str] = []
+    touched: list[str] = []
+
+    def ask(prompt: str) -> str:
+        shown.append(capsys.readouterr().out)
+        assert prompt == "Type 'purge' to delete everything listed above: "
+        if answer is None:
+            raise EOFError
+        return answer
+
+    monkeypatch.setattr("builtins.input", ask)
+
+    code, report = purge_command.run_purge(
+        ["--unregister"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: touched.append("stop") or "stopped",
+        credential_deleter=deleter,
+        unregister_fn=lambda _env, _quiet: touched.append("unregister") or [],
+    )
+
+    assert (code, report) == (EXIT_INVALID_INPUT, None)
+    assert touched == []
+    assert deleter.calls == []
+    assert (paths["data_home"] / "chroma_db" / "chroma.sqlite3").is_file()
+    lines = shown[0].splitlines()
+    assert f"  {paths['data_home'] / 'chroma_db'}" in lines
+    assert f"  {paths['cfg_dir']}   (settings)" in lines
+    assert "  Stored Confluence token, if any: cortex-prod-pat" in lines
+    assert f"  {paths['models_dir']}" in lines[lines.index("It will keep:") :]
+
+
+def test_confirmed_interactive_purge_reports_in_words(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "purge")
+    deleter = _RecordingDeleter()
+
+    code, report = purge_command.run_purge(
+        [],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "not_running",
+        credential_deleter=deleter,
+    )
+    assert code == EXIT_OK
+    assert report is not None
+    capsys.readouterr()
+    purge_command._render_text_report(report)
+
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0] == "Cortex purge: done."
+    assert f"  {paths['data_home'] / 'chroma_db'}" in lines[lines.index("Deleted:") :]
+    assert "Stored Confluence token cortex-prod-pat: deleted" in lines
+    assert not any("verified_clean" in line or "=" in line for line in lines)
