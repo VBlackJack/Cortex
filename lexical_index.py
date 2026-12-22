@@ -161,9 +161,17 @@ def _matches_min_coverage(
     return False
 
 
+def read_only_uri(path: Path) -> str:
+    """Return the URI that opens the SQLite database at ``path`` read-only."""
+    uri = path.resolve().as_uri()
+    if not uri.startswith("file:///"):
+        # A network path gives file://server/share, and SQLite takes no authority.
+        uri = "file:////" + uri.removeprefix("file://")
+    return uri + "?mode=ro"
+
+
 def _read_only_connection(path: Path) -> sqlite3.Connection:
-    uri = path.resolve().as_uri() + "?mode=ro"
-    connection = sqlite3.connect(uri, uri=True)
+    connection = sqlite3.connect(read_only_uri(path), uri=True)
     connection.execute("PRAGMA query_only = ON")
     return connection
 

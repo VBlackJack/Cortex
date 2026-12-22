@@ -26,6 +26,7 @@ import threading
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import filelock
@@ -46,7 +47,7 @@ from lexical_index import LexicalIndex
 from source_walk import walk_source_files
 from sync_contract import SyncError
 from sync_hash_aware import _sync_section_locked, sync_file
-from tests.test_daemon import _bare_runtime, _Runtime
+from tests.test_daemon import _bare_runtime, _log_write, _Runtime
 from tests.test_sync_hash_aware import Collection, _chunks
 
 _SUFFIXES = frozenset({".md"})
@@ -564,11 +565,12 @@ def test_reopen_before_a_write_keeps_the_vectors_of_another_process(tmp_path: Pa
     # vector segment: a later reader fails with "Error finding id".
     own = [f"a{i}" for i in range(1, 2001)]
     with filelock.FileLock(lock_path):
-        index.reopen_before_write()
+        index.begin_write()
         second = index.client()
         second.get_collection("shared", embedding_function=None).upsert(
             ids=own, embeddings=[_vector(i) for i in own], documents=own
         )
+        index.end_write(True)
 
     assert _run_peer(script, "check", str(chroma)).split() == ["3501", "3501", "3501"]
     assert second is not first
@@ -589,9 +591,14 @@ def test_per_client_sync_reopens_although_it_holds_the_write_lock(
 
     chroma = tmp_path / "chroma"
     chroma.mkdir()
-    (chroma / "chroma.sqlite3").write_bytes(b"a")
+    _log_write(chroma / "chroma.sqlite3")
     lock_path = str(tmp_path / "write.lock")
-    for name in ("_client_provider", "_lexical_provider", "_before_write_provider"):
+    for name in (
+        "_client_provider",
+        "_lexical_provider",
+        "_before_write_provider",
+        "_after_write_provider",
+    ):
         monkeypatch.setattr(indexer, name, None)
     monkeypatch.setattr("config.CHROMA_PATH", str(chroma))
     monkeypatch.setattr("config.CORTEX_WRITE_LOCK_PATH", lock_path)
@@ -604,11 +611,14 @@ def test_per_client_sync_reopens_although_it_holds_the_write_lock(
     monkeypatch.setattr(indexer, "_should_sync_ingestion_documents", lambda _sec: False)
     server.share_reopening_index()
     before = indexer.get_client()
-    (chroma / "chroma.sqlite3").write_bytes(b"ab")
+    _log_write(chroma / "chroma.sqlite3")
     seen: list[Any] = []
-    monkeypatch.setattr(
-        indexer, "_sync_locked_report", lambda *_a, **_k: seen.append(indexer.get_client())
-    )
+
+    def run(*_args: Any, **_kwargs: Any) -> Any:
+        seen.append(indexer.get_client())
+        return SimpleNamespace(indexes=SimpleNamespace(chroma="ok"))
+
+    monkeypatch.setattr(indexer, "_sync_locked_report", run)
 
     indexer.sync_report(verbose=False)
 
@@ -620,13 +630,10 @@ class _ReopenIndex:
         self.events = events
         self.failure = failure
 
+    def end_write(self, trusted: bool) -> None:
+        pass
+
     def begin_write(self) -> None:
-        pass
-
-    def end_write(self) -> None:
-        pass
-
-    def reopen_before_write(self) -> None:
         self.events.append("reopen")
         if self.failure:
             raise OSError("reopen failed")
@@ -694,6 +701,7 @@ def test_service_installs_the_reopen_before_write(
     runtime._prepare()
 
     assert installed[0][2] == runtime._reopen_before_write
+    assert installed[0][3] == runtime._index.end_write
 
 
 # -- Accept loop -------------------------------------------------------------------

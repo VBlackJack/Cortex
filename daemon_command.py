@@ -38,6 +38,7 @@ from daemon_contract import (
     PROTOCOL_VERSION,
     STOP_WAIT_TIMEOUT_SECONDS,
     DaemonFrameError,
+    DaemonNoReplyError,
     ServerMode,
 )
 from daemon_transport import EndpointForeignError, EndpointUnavailableError
@@ -96,6 +97,13 @@ _EMPTY_STATUS: dict[str, Any] = {
 }
 
 
+# Internal reason of a service that stays silent: the JSON documents keep calling it
+# a malformed reply, which Cortex Companion reads; the human text says what happened.
+_NO_REPLY = "no_reply"
+_NO_REPLY_JSON_REASON = "malformed_reply"
+_NO_REPLY_TEXT = "the service does not answer"
+
+
 def _configured_mode(environ: Mapping[str, str]) -> ServerMode | None:
     try:
         return load_user_config(environ=environ).server_mode
@@ -114,6 +122,8 @@ async def _query_status(
         return "unavailable", "endpoint_foreign", {}
     except DaemonRejectedError as exc:
         return "unavailable", exc.reason, {}
+    except DaemonNoReplyError:
+        return "unavailable", _NO_REPLY, {}
     except DaemonFrameError:
         return "unavailable", "malformed_reply", {}
     except (ConnectionError, OSError):
@@ -125,19 +135,27 @@ async def _query_status(
 
 def status_report(environ: Mapping[str, str]) -> DaemonStatusReport:
     """Ask the daemon for its counters; a missing daemon is a valid `stopped` state."""
+    report, _silent = _ask_status(environ)
+    return report
+
+
+def _ask_status(environ: Mapping[str, str]) -> tuple[DaemonStatusReport, bool]:
+    """Return the status report, and whether the service stayed silent."""
     state, reason, live = asyncio.run(_query_status(environ))
+    silent = reason == _NO_REPLY
     fields = {**_EMPTY_STATUS, **{key: live.get(key) for key in _EMPTY_STATUS if key in live}}
-    return DaemonStatusReport(
+    report = DaemonStatusReport(
         state=state,
-        reason=reason,
+        reason=_NO_REPLY_JSON_REASON if silent else reason,
         endpoint=daemon_address(environ),
         configured_mode=_configured_mode(environ),
         **fields,
     )
+    return report, silent
 
 
 def _status(namespace: argparse.Namespace, environ: Mapping[str, str]) -> int:
-    report = status_report(environ)
+    report, silent = _ask_status(environ)
     if namespace.json:
         sys.stdout.write(report.model_dump_json(indent=2) + "\n")
         return EXIT_OK
@@ -149,7 +167,8 @@ def _status(namespace: argparse.Namespace, environ: Mapping[str, str]) -> int:
     elif report.state == "stopped":
         sys.stdout.write(f"Cortex daemon: stopped (endpoint {report.endpoint})\n")
     else:
-        sys.stdout.write(f"Cortex daemon: unavailable ({report.reason})\n")
+        reason = _NO_REPLY_TEXT if silent else report.reason
+        sys.stdout.write(f"Cortex daemon: unavailable ({reason})\n")
     sys.stdout.write(f"Configured server mode: {report.configured_mode or 'unknown'}\n")
     return EXIT_OK
 
@@ -163,6 +182,8 @@ async def _request_stop(environ: Mapping[str, str]) -> tuple[DaemonStopOutcome, 
         return "unavailable", "endpoint_foreign"
     except DaemonRejectedError as exc:
         return "unavailable", exc.reason
+    except DaemonNoReplyError:
+        return "unavailable", _NO_REPLY
     except DaemonFrameError:
         return "unavailable", "malformed_reply"
     except (ConnectionError, OSError):
@@ -174,6 +195,9 @@ async def _request_stop(environ: Mapping[str, str]) -> tuple[DaemonStopOutcome, 
 def _stop(namespace: argparse.Namespace, environ: Mapping[str, str]) -> int:
     waited = bool(namespace.wait)
     outcome, reason = asyncio.run(_request_stop(environ))
+    silent = reason == _NO_REPLY
+    if silent:
+        reason = _NO_REPLY_JSON_REASON
     exit_code = EXIT_OK
     if outcome == "unavailable":
         exit_code = EXIT_ERROR
@@ -196,7 +220,8 @@ def _stop(namespace: argparse.Namespace, environ: Mapping[str, str]) -> int:
         sys.stdout.write(report.model_dump_json(indent=2) + "\n")
         return exit_code
     if outcome == "unavailable":
-        sys.stderr.write("Cortex daemon: the endpoint did not accept the stop request.\n")
+        problem = _NO_REPLY_TEXT if silent else "the endpoint did not accept the stop request"
+        sys.stderr.write(f"Cortex daemon: {problem}.\n")
         return EXIT_ERROR
     if outcome == "not_running":
         sys.stdout.write("Cortex daemon: not running.\n")

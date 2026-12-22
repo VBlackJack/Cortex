@@ -206,6 +206,7 @@ def get_embedding_function() -> FastEmbedFunction:
 _client_provider: Callable[[], Any] | None = None
 _lexical_provider: Callable[[], LexicalIndex] | None = None
 _before_write_provider: Callable[[], None] | None = None
+_after_write_provider: Callable[[bool], None] | None = None
 
 # Two first questions at the same time must not open the index twice.
 _OPEN_LOCK = threading.Lock()
@@ -215,16 +216,21 @@ def install_shared_resources(
     client_provider: Callable[[], Any] | None,
     lexical_provider: Callable[[], LexicalIndex] | None,
     before_write_provider: Callable[[], None] | None = None,
+    after_write_provider: Callable[[bool], None] | None = None,
 ) -> None:
     """Route get_client() and the hybrid search reader through process-wide providers.
 
     ``before_write_provider`` runs once a sync holds the write lock and before its
     first client access, so a shared client can catch up with other writers.
+    ``after_write_provider`` runs before the lock is released, once for every before
+    hook that returned; its argument tells whether the run left a client that can be
+    trusted to be current.
     """
-    global _client_provider, _lexical_provider, _before_write_provider
+    global _client_provider, _lexical_provider, _before_write_provider, _after_write_provider
     _client_provider = client_provider
     _lexical_provider = lexical_provider
     _before_write_provider = before_write_provider
+    _after_write_provider = after_write_provider
 
 
 def get_client() -> chromadb.PersistentClient:
@@ -323,39 +329,62 @@ def sync_report(
     with chroma_write_lock():
         if _before_write_provider is not None:
             _before_write_provider()
-        if should_sync_documents:
-            try:
-                ingestion_settings = load_ingestion_settings()
-            except IngestionConfigError as exc:
-                return _sync_locked_report(
-                    section,
-                    verbose,
-                    ingestion_settings_state=exc,
-                    validate_requested_section=True,
-                    progress=progress,
-                )
-            storage = IngestionStorage(
-                ingestion_settings.data_root,
-                INGESTION_DOCUMENT_SOURCE_KIND,
-                ingestion_settings.retention_generations,
+        trusted = False
+        try:
+            report = _sync_sources_report(
+                section,
+                verbose,
+                should_sync_documents=should_sync_documents,
+                progress=progress,
             )
-            with source_sync_lock(
-                storage,
-                timeout_seconds=ingestion_settings.lock_timeout_seconds,
-            ):
-                return _sync_locked_report(
-                    section,
-                    verbose,
-                    ingestion_settings_state=ingestion_settings,
-                    validate_requested_section=True,
-                    progress=progress,
-                )
-        return _sync_locked_report(
-            section,
-            verbose,
-            validate_requested_section=True,
-            progress=progress,
+            trusted = report.indexes.chroma == "ok"
+            return report
+        finally:
+            if _after_write_provider is not None:
+                _after_write_provider(trusted)
+
+
+def _sync_sources_report(
+    section: str | None,
+    verbose: bool,
+    *,
+    should_sync_documents: bool,
+    progress: ProgressCallback | None,
+) -> SyncReport:
+    """Run the sync, holding the lock of the ingestion source when it is in scope."""
+    if should_sync_documents:
+        try:
+            ingestion_settings = load_ingestion_settings()
+        except IngestionConfigError as exc:
+            return _sync_locked_report(
+                section,
+                verbose,
+                ingestion_settings_state=exc,
+                validate_requested_section=True,
+                progress=progress,
+            )
+        storage = IngestionStorage(
+            ingestion_settings.data_root,
+            INGESTION_DOCUMENT_SOURCE_KIND,
+            ingestion_settings.retention_generations,
         )
+        with source_sync_lock(
+            storage,
+            timeout_seconds=ingestion_settings.lock_timeout_seconds,
+        ):
+            return _sync_locked_report(
+                section,
+                verbose,
+                ingestion_settings_state=ingestion_settings,
+                validate_requested_section=True,
+                progress=progress,
+            )
+    return _sync_locked_report(
+        section,
+        verbose,
+        validate_requested_section=True,
+        progress=progress,
+    )
 
 
 def _sync_locked(section: str | None = None, verbose: bool = True) -> dict[str, int]:

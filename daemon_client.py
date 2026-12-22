@@ -51,6 +51,7 @@ from daemon_contract import (
     TOKEN_FILE_NAME,
     UNSHARED_CONFIGURATION_FIELDS,
     DaemonFrameError,
+    DaemonNoReplyError,
     FrameKind,
     configuration_variables,
     decode_frame,
@@ -200,17 +201,24 @@ def opening_frame(kind: FrameKind, token: str, environ: Mapping[str, str]) -> di
     }
 
 
-async def exchange_opening(connection: Connection, frame: Mapping[str, Any]) -> dict[str, Any]:
+async def exchange_opening(
+    connection: Connection,
+    frame: Mapping[str, Any],
+    *,
+    reply_timeout: float = HANDSHAKE_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
     """Send the opening frame and return the daemon's accepted reply."""
     connection.writer.write(encode_frame(frame))
     await connection.writer.drain()
     try:
         line = await asyncio.wait_for(
             read_line(connection.reader, OPENING_FRAME_MAX_BYTES),
-            HANDSHAKE_TIMEOUT_SECONDS,
+            reply_timeout,
         )
-    except (TimeoutError, FrameTooLargeError) as exc:
-        raise DaemonFrameError("daemon reply missing or too large") from exc
+    except TimeoutError as exc:
+        raise DaemonNoReplyError("daemon sent no reply in time") from exc
+    except FrameTooLargeError as exc:
+        raise DaemonFrameError("daemon reply too large") from exc
     if line is None:
         raise EndpointUnavailableError("daemon closed the connection during the handshake")
     reply = decode_frame(line)
@@ -224,23 +232,32 @@ async def open_daemon(
     environ: Mapping[str, str],
     *,
     connect_timeout: float = HANDSHAKE_TIMEOUT_SECONDS,
+    time_left: float | None = None,
 ) -> tuple[Connection, dict[str, Any]]:
     """Connect to the daemon and complete the opening exchange for `kind`.
 
     Raises EndpointUnavailableError when no daemon answers, EndpointForeignError when
-    another process holds the endpoint, DaemonRejectedError on a rejection, and
-    DaemonFrameError on a reply that is not protocol version 1.
+    another process holds the endpoint, DaemonRejectedError on a rejection,
+    DaemonNoReplyError when the reply does not come in time, and DaemonFrameError on
+    a reply that is not protocol version 1. `time_left` bounds the whole call: the
+    wait for the reply gets what the connection left of it.
     """
     paths = DaemonPaths.from_environ(environ)
     token = read_token(paths)
     if token is None:
         raise EndpointUnavailableError("no daemon token")
+    started = time.monotonic()
     try:
         connection = await asyncio.wait_for(connect(daemon_address(environ)), connect_timeout)
     except TimeoutError as exc:
         raise EndpointUnavailableError("daemon endpoint busy") from exc
     try:
-        reply = await exchange_opening(connection, opening_frame(kind, token, environ))
+        reply_timeout = HANDSHAKE_TIMEOUT_SECONDS
+        if time_left is not None:
+            reply_timeout = min(reply_timeout, max(time_left - (time.monotonic() - started), 0.0))
+        reply = await exchange_opening(
+            connection, opening_frame(kind, token, environ), reply_timeout=reply_timeout
+        )
     except BaseException:
         await connection.close()
         raise

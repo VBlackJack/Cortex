@@ -62,9 +62,11 @@ same "locked" answer as a sync blocked by another process.
 
 **Seeing other writers.** A long-lived Chroma client does not see vectors that
 another process wrote: its vector segment stays as it was loaded. The daemon
-therefore reopens its client before a read once the index files have changed and
-the write lock is free again, so a `cortex sync` run from a console or a
-scheduled task is visible to the next search.
+therefore reopens its client before a read once another process has written to the
+index and the write lock is free again, so a `cortex sync` run from a console or a
+scheduled task is visible to the next search. A write is recognized by the last
+write logged in the index database, not by the size or time of its files: opening
+or searching the index reloads nothing.
 
 **Endpoint security.** No TCP port is ever opened. On Windows the endpoint is
 the named pipe `\\.\pipe\cortex-<user SID>-v1`, created with a DACL that grants

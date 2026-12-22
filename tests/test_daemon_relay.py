@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -25,14 +26,18 @@ from typing import Any
 import pytest
 
 import cli
+import daemon_client
 import daemon_relay
 from _version import __version__
 from daemon_client import DaemonRejectedError, configuration_fingerprint
 from daemon_contract import (
+    HANDSHAKE_TIMEOUT_SECONDS,
     RELAY_FAILURE_LIMIT,
     RELAY_HEALTHY_CONNECTION_SECONDS,
     RELAY_INTERRUPTED_ERROR_CODE,
+    RELAY_START_BUDGET_SECONDS,
     RELAY_TOKEN_BUDGET_SECONDS,
+    DaemonNoReplyError,
 )
 from daemon_relay import Relay
 from daemon_transport import EndpointUnavailableError
@@ -675,3 +680,89 @@ async def test_the_in_process_fallback_survives_a_slow_initialize(
 
     assert relay.in_process is True
     assert local.sent == [_INITIALIZE, _INITIALIZED]
+
+
+# -- A late first reply --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("late", "expect_connection"), [(1, True), (2, False)])
+async def test_a_late_first_reply_is_retried_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    late: int,
+    expect_connection: bool,
+) -> None:
+    clock = _simulated_time(monkeypatch)
+    started = clock.now
+    relay = _relay(tmp_path)
+    connection = _Connection()
+    attempts: list[float] = []
+
+    async def fake_open(*_args: Any, **kwargs: Any) -> tuple[_Connection, Any]:
+        attempts.append(kwargs["time_left"])
+        if len(attempts) <= late:
+            clock.now += min(kwargs["time_left"], HANDSHAKE_TIMEOUT_SECONDS)
+            raise DaemonNoReplyError("daemon sent no reply in time")
+        return connection, _reply(configuration=configuration_fingerprint(relay._environ))
+
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+    result = await relay.connect()
+
+    assert (result is connection) is expect_connection
+    assert len(attempts) == 2
+    assert attempts[0] <= RELAY_START_BUDGET_SECONDS
+    assert clock.now - started < RELAY_START_BUDGET_SECONDS
+
+
+async def test_a_service_that_stays_silent_is_given_up_after_two_attempts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _simulated_time(monkeypatch)
+    started = clock.now
+    relay = _relay(tmp_path)
+    attempts: list[int] = []
+
+    async def fake_open(*_args: Any, **kwargs: Any) -> tuple[_Connection, Any]:
+        attempts.append(1)
+        clock.now += min(kwargs["time_left"], HANDSHAKE_TIMEOUT_SECONDS)
+        raise DaemonNoReplyError("daemon sent no reply in time")
+
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+
+    assert await relay.connect() is None
+    assert len(attempts) == 2
+    assert clock.now - started < RELAY_START_BUDGET_SECONDS
+
+
+class _Writer:
+    def write(self, _data: bytes) -> None:
+        pass
+
+    async def drain(self) -> None:
+        pass
+
+
+async def test_the_wait_for_a_reply_never_exceeds_the_time_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = _Connection()
+    connection.reader = None  # type: ignore[attr-defined]
+    connection.writer = _Writer()  # type: ignore[attr-defined]
+
+    async def fake_connect(_address: str) -> _Connection:
+        return connection
+
+    async def silent(*_args: Any) -> bytes:
+        await asyncio.sleep(HANDSHAKE_TIMEOUT_SECONDS * 2)
+        return b""
+
+    monkeypatch.setattr(daemon_client, "connect", fake_connect)
+    monkeypatch.setattr(daemon_client, "read_line", silent)
+    monkeypatch.setattr(daemon_client, "read_token", lambda _paths: "token")
+    started = time.monotonic()
+
+    with pytest.raises(DaemonNoReplyError):
+        await daemon_client.open_daemon("session", {}, time_left=0.2)
+
+    assert time.monotonic() - started < HANDSHAKE_TIMEOUT_SECONDS / 2
+    assert connection.closed is True

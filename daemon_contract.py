@@ -141,6 +141,13 @@ A starting daemon rewrites the token file within moments. A token that stays ref
 belongs to a daemon writing its files somewhere else, which waiting cannot fix.
 """
 
+RELAY_LATE_REPLY_LIMIT: Final = 2
+"""Late first replies after which the relay gives the service up.
+
+A computer that wakes up or a busy disk delays one reply. Two in a row leave time for
+the private server before the AI tool stops waiting.
+"""
+
 RELAY_RETRY_INITIAL_DELAY_SECONDS: Final = 0.05
 RELAY_RETRY_MAX_DELAY_SECONDS: Final = 0.5
 RELAY_SPAWN_INTERVAL_SECONDS: Final = 2.0
@@ -239,6 +246,10 @@ class DaemonFrameError(ValueError):
     """Raised when an opening frame is malformed, too large or of another protocol."""
 
 
+class DaemonNoReplyError(DaemonFrameError):
+    """Raised when the daemon accepted a connection and sent nothing in time."""
+
+
 def configuration_variables(environ: Mapping[str, str]) -> list[tuple[str, str]]:
     """Return, sorted, the variables that change which configuration a process resolves."""
     keys = set(ENVIRONMENT_FINGERPRINT_KEYS)
@@ -328,6 +339,7 @@ __all__ = [
     "SERVER_MODE_PER_CLIENT",
     "SERVER_MODE_SHARED",
     "DaemonFrameError",
+    "DaemonNoReplyError",
     "ServerMode",
     "config_fingerprint",
     "configuration_variables",

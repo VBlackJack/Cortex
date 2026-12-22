@@ -439,11 +439,24 @@ class _Client:
         self.closed = True
 
 
+def _log_write(database: Path) -> None:
+    """Record one more write in a database shaped like the one of Chroma."""
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("CREATE TABLE IF NOT EXISTS segments (id TEXT, scope TEXT)")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS max_seq_id (segment_id TEXT PRIMARY KEY, seq_id INTEGER)"
+        )
+        if connection.execute("SELECT COUNT(*) FROM segments").fetchone() == (0,):
+            connection.execute("INSERT INTO segments VALUES ('s', 'METADATA')")
+            connection.execute("INSERT INTO max_seq_id VALUES ('s', 0)")
+        connection.execute("UPDATE max_seq_id SET seq_id = seq_id + 1")
+
+
 def test_shared_index_reopens_only_after_an_observed_external_write(tmp_path: Path) -> None:
     chroma = tmp_path / "chroma"
     chroma.mkdir()
     database = chroma / "chroma.sqlite3"
-    database.write_bytes(b"a")
+    _log_write(database)
     lock_path = str(tmp_path / "write.lock")
     opened: list[_Client] = []
 
@@ -457,7 +470,7 @@ def test_shared_index_reopens_only_after_an_observed_external_write(tmp_path: Pa
 
     import filelock
 
-    database.write_bytes(b"ab")
+    _log_write(database)
     with filelock.FileLock(lock_path):
         # Another writer still holds the lock: keep the consistent old view.
         holder = threading.Thread(target=lambda: results.append(index.client()))
@@ -470,9 +483,9 @@ def test_shared_index_reopens_only_after_an_observed_external_write(tmp_path: Pa
     assert index.reopen_count == 1
 
     index.begin_write()
-    database.write_bytes(b"abc")
+    _log_write(database)
     assert index.client() is second
-    index.end_write()
+    index.end_write(True)
     # The daemon's own write went through this very client: no reopen after it.
     assert index.client() is second
     assert index.reopen_count == 1
@@ -703,6 +716,27 @@ async def test_a_failed_warm_up_leaves_the_daemon_serving(
 
 
 # -- Command line contracts ----------------------------------------------------------
+
+
+def test_a_silent_service_is_named_in_the_human_text_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environ = _configured_environ(tmp_path)
+
+    async def silent(*_args: Any, **_kwargs: Any) -> Any:
+        raise daemon_contract.DaemonNoReplyError("daemon sent no reply in time")
+
+    monkeypatch.setattr(daemon_command, "open_daemon", silent)
+    assert daemon_command.main(["status"], environ=environ) == 0
+    assert "unavailable (the service does not answer)" in capsys.readouterr().out
+    assert daemon_command.main(["stop"], environ=environ) == 1
+    assert "the service does not answer" in capsys.readouterr().err
+    assert daemon_command.main(["status", "--json"], environ=environ) == 0
+    assert json.loads(capsys.readouterr().out)["reason"] == "malformed_reply"
+    assert daemon_command.main(["stop", "--json"], environ=environ) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "malformed_reply"
 
 
 def test_daemon_status_and_stop_documents_keep_their_keys(

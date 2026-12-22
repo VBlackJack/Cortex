@@ -19,7 +19,11 @@ counts and metadata, read from SQLite, already show the new rows. Measured on ch
 1.5.7: after an external upsert, a query through the old client, and through a new
 client object on the same path, still missed the new chunks; a client opened after the
 system cache was dropped found them. The daemon therefore reopens its client once it
-observes that the index files changed and the write lock is free again.
+observes that another process wrote and the write lock is free again.
+
+A write is observed through a marker: the identity of the database file and the last
+logged write of each collection. Unlike the size and time of the files, the marker does
+not move when a process only opens or queries the index.
 """
 
 from __future__ import annotations
@@ -29,29 +33,43 @@ import logging
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
 import filelock
 
-from lexical_index import DEFAULT_LEXICAL_PATH, LexicalIndex
+from lexical_index import DEFAULT_LEXICAL_PATH, LexicalIndex, read_only_uri
 
 _LOG = logging.getLogger("cortex.daemon.resources")
 
-CHROMA_SQLITE_FILE_NAMES = ("chroma.sqlite3", "chroma.sqlite3-wal")
-"""Files whose size and modification time change on every Chroma write."""
+_CHROMA_DATABASE_NAME = "chroma.sqlite3"
+_LOGGED_WRITES_QUERY = (
+    "SELECT s.id, m.seq_id FROM segments s LEFT JOIN max_seq_id m ON m.segment_id = s.id "
+    "WHERE s.scope = 'METADATA' ORDER BY s.id"
+)
+_MARKER_TABLES_QUERY = (
+    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
+    "AND name IN ('segments', 'max_seq_id')"
+)
+_MARKER_TABLE_COUNT = 2
+# A read keeps its client rather than wait for a writer: it looks again next time.
+_READ_MARKER_WAIT_SECONDS = 0.05
+# A write has no next time: the client must be current before it starts.
+_WRITE_MARKER_WAIT_SECONDS = 2.0
 
-_Signature = tuple[tuple[int, int] | None, ...]
+# (identity of the database file, last logged write of each collection)
+_Marker = tuple[tuple[int, ...], tuple[tuple[Any, ...], ...]]
+_EMPTY_MARKER: _Marker = ((), ())
 
 
 class SharedIndex:
     """One Chroma client for the whole daemon, reopened after an external write.
 
     Callers serialize reads (the daemon's compute limiter allows one at a time), so a
-    reopen never closes a client that another read is still using. A write by the
-    daemon itself is bracketed by begin_write() and end_write(): it goes through this
-    very client and needs no reopen while it runs.
+    reopen never closes a client that another read is still using. A write by this
+    process is bracketed, under the write lock, by begin_write() and end_write(): it
+    goes through this very client and needs no reopen while it runs.
     """
 
     def __init__(
@@ -66,20 +84,29 @@ class SharedIndex:
         self._factory = factory
         self._guard = threading.Lock()
         self._client: Any = None
-        self._signature: _Signature | None = None
+        # None: unknown or no longer trusted, so the next known marker reopens.
+        self._marker: _Marker | None = None
         self._writers = 0
         self.reopen_count = 0
 
-    def _current_signature(self) -> _Signature:
-        signature: list[tuple[int, int] | None] = []
-        for name in CHROMA_SQLITE_FILE_NAMES:
-            try:
-                status = (self._chroma_path / name).stat()
-            except OSError:
-                signature.append(None)
-            else:
-                signature.append((status.st_mtime_ns, status.st_size))
-        return tuple(signature)
+    def _read_marker(self, wait_seconds: float) -> _Marker | None:
+        """Return the marker of the database on disk, or None when it cannot be read."""
+        database = self._chroma_path / _CHROMA_DATABASE_NAME
+        try:
+            status = database.stat()
+            with closing(
+                sqlite3.connect(read_only_uri(database), uri=True, timeout=wait_seconds)
+            ) as connection:
+                (tables,) = connection.execute(_MARKER_TABLES_QUERY).fetchone()
+                if tables < _MARKER_TABLE_COUNT:
+                    return _EMPTY_MARKER
+                writes = tuple(connection.execute(_LOGGED_WRITES_QUERY).fetchall())
+        except FileNotFoundError:
+            return _EMPTY_MARKER
+        except (OSError, sqlite3.Error):
+            return None
+        # Without any collection there is nothing a client could have missed.
+        return ((status.st_dev, status.st_ino), writes) if writes else _EMPTY_MARKER
 
     def _external_writer_active(self) -> bool:
         probe = filelock.FileLock(self._write_lock_path, timeout=0)
@@ -93,12 +120,11 @@ class SharedIndex:
         return False
 
     def _open(self) -> None:
-        # Opening a PersistentClient itself rewrites the SQLite files, so the
-        # signature is taken once the client is open. A write by another process
-        # cannot land meanwhile unnoticed: the reopen only happens while the write
-        # lock is free, and a writer that starts later changes the files again.
+        # The marker is read first: a write that lands while the client opens then
+        # differs from it and reopens once more, instead of going unseen.
+        marker = self._read_marker(_READ_MARKER_WAIT_SECONDS)
         self._client = self._factory()
-        self._signature = self._current_signature()
+        self._marker = marker
 
     def _close(self) -> None:
         from chromadb.api.shared_system_client import SharedSystemClient
@@ -115,24 +141,15 @@ class SharedIndex:
         with self._guard:
             if self._client is None:
                 self._open()
-            elif (
-                self._writers == 0
-                and self._current_signature() != self._signature
-                and not self._external_writer_active()
-            ):
-                self._reopen()
+            elif self._writers == 0:
+                marker = self._read_marker(_READ_MARKER_WAIT_SECONDS)
+                if (
+                    marker is not None
+                    and marker != self._marker
+                    and not self._external_writer_active()
+                ):
+                    self._reopen()
             return self._client
-
-    def reopen_before_write(self) -> None:
-        """Reopen when the index files changed, before a write by this process.
-
-        The caller holds the write lock, so no other writer can be active and the
-        lock is not probed: the probe would see the caller's own lock. The caller
-        also keeps every read away from the client while it is replaced.
-        """
-        with self._guard:
-            if self._client is not None and self._current_signature() != self._signature:
-                self._reopen()
 
     def _reopen(self) -> None:
         self._close()
@@ -141,21 +158,34 @@ class SharedIndex:
         _LOG.info("daemon_index_reopened count=%s", self.reopen_count)
 
     def begin_write(self) -> None:
-        """Mark a write by this process; no reopen happens until end_write()."""
+        """Catch up with other writers, then mark a write by this process.
+
+        The caller holds the write lock, so no other writer can be active and the
+        lock is not probed: the probe would see the caller's own lock. The caller
+        also keeps every read away from the client while it is replaced. An unknown
+        marker reopens too: a write through a client that is behind the disk
+        corrupts the vectors. Nothing stays marked when the reopen fails.
+        """
         with self._guard:
+            if self._client is not None:
+                marker = self._read_marker(_WRITE_MARKER_WAIT_SECONDS)
+                if marker is None or marker != self._marker:
+                    self._reopen()
             self._writers += 1
 
-    def end_write(self) -> None:
-        """End a write by this process; its own writes need no reopen."""
+    def end_write(self, trusted: bool) -> None:
+        """End a write by this process; never raises.
+
+        A trusted client is current with what it wrote itself. After any other end
+        the marker is forgotten, so that the next read reopens.
+        """
         with self._guard:
             self._writers -= 1
-            if self._writers == 0 and self._client is not None:
-                self._signature = self._current_signature()
+            self._marker = self._read_marker(_WRITE_MARKER_WAIT_SECONDS) if trusted else None
 
 
 def _shared_read_only_connection(path: Path) -> sqlite3.Connection:
-    uri = path.resolve().as_uri() + "?mode=ro"
-    connection = sqlite3.connect(uri, uri=True, check_same_thread=False)
+    connection = sqlite3.connect(read_only_uri(path), uri=True, check_same_thread=False)
     connection.execute("PRAGMA query_only = ON")
     return connection
 
@@ -206,4 +236,4 @@ class HeldLexicalIndex(LexicalIndex):
             self._drop()
 
 
-__all__ = ["CHROMA_SQLITE_FILE_NAMES", "HeldLexicalIndex", "SharedIndex"]
+__all__ = ["HeldLexicalIndex", "SharedIndex"]

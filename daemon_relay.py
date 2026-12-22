@@ -72,6 +72,7 @@ from daemon_contract import (
     RELAY_HEALTHY_CONNECTION_SECONDS,
     RELAY_INTERRUPTED_ERROR_CODE,
     RELAY_INTERRUPTED_MESSAGE,
+    RELAY_LATE_REPLY_LIMIT,
     RELAY_RECONNECT_BUDGET_SECONDS,
     RELAY_RETRY_INITIAL_DELAY_SECONDS,
     RELAY_RETRY_MAX_DELAY_SECONDS,
@@ -80,6 +81,7 @@ from daemon_contract import (
     RELAY_TOKEN_BUDGET_SECONDS,
     WAKE_GAP_THRESHOLD_SECONDS,
     DaemonFrameError,
+    DaemonNoReplyError,
     parse_product_version,
 )
 from daemon_transport import (
@@ -291,6 +293,7 @@ class Relay:
         last_spawn = float("-inf")
         delay = RELAY_RETRY_INITIAL_DELAY_SECONDS
         mine = parse_product_version(__version__)
+        late_replies = 0
         while time.monotonic() < deadline:
             remaining = max(deadline - time.monotonic(), RELAY_RETRY_INITIAL_DELAY_SECONDS)
             presented = read_token(self._paths)
@@ -299,6 +302,7 @@ class Relay:
                     FRAME_KIND_SESSION,
                     self._environ,
                     connect_timeout=min(remaining, HANDSHAKE_TIMEOUT_SECONDS),
+                    time_left=remaining,
                 )
             except EndpointUnavailableError:
                 last_spawn = self._maybe_spawn(last_spawn)
@@ -315,6 +319,12 @@ class Relay:
                     elif time.monotonic() - refused_since >= RELAY_TOKEN_BUDGET_SECONDS:
                         _LOG.warning("relay_token_refused fallback=per-client")
                         return None
+            except DaemonNoReplyError:
+                late_replies += 1
+                if late_replies >= RELAY_LATE_REPLY_LIMIT:
+                    _LOG.warning("relay_no_reply fallback=per-client")
+                    return None
+                _LOG.info("relay_no_reply action=retry")
             except DaemonFrameError:
                 _LOG.warning("relay_protocol_mismatch fallback=per-client")
                 return None

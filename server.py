@@ -523,9 +523,10 @@ def share_reopening_index() -> None:
 
     An MCP session lives for days, and a long-lived Chroma client does not see the
     vectors that another process (Companion, a scheduled task, `cortex sync`) wrote
-    after it opened. The shared client is reopened before a read once the index
-    files changed and the write lock is free again; the check is two stat calls.
-    A sync of this process reopens it too, once it holds the write lock.
+    after it opened. The shared client is reopened before a read once another
+    process wrote and the write lock is free again; the check is one short
+    read-only query. A sync of this process reopens it too, once it holds the
+    write lock.
     """
     from pathlib import Path
 
@@ -539,7 +540,7 @@ def share_reopening_index() -> None:
         write_lock_path=CORTEX_WRITE_LOCK_PATH,
         factory=lambda: create_persistent_client(CHROMA_PATH),
     )
-    indexer.install_shared_resources(index.client, None, index.reopen_before_write)
+    indexer.install_shared_resources(index.client, None, index.begin_write, index.end_write)
 
 
 def run_stdio() -> None:

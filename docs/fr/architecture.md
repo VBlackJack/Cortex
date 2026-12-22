@@ -64,10 +64,12 @@ même réponse "locked" qu'une sync bloquée par un autre processus.
 
 **Voir les autres écrivains.** Un client Chroma de longue durée ne voit pas les
 vecteurs écrits par un autre processus : son segment vectoriel reste tel qu'il a
-été chargé. Le démon rouvre donc son client avant une lecture dès que les
-fichiers de l'index ont changé et que le verrou d'écriture est de nouveau libre :
+été chargé. Le démon rouvre donc son client avant une lecture dès qu'un autre
+processus a écrit dans l'index et que le verrou d'écriture est de nouveau libre :
 une `cortex sync` lancée depuis une console ou une tâche planifiée est visible
-dès la recherche suivante.
+dès la recherche suivante. Une écriture se reconnaît à la dernière écriture
+consignée dans la base de l'index, et non à la taille ou à la date de ses
+fichiers : ouvrir ou interroger l'index ne recharge rien.
 
 **Sécurité du point d'accès.** Aucun port TCP n'est jamais ouvert. Sous Windows,
 le point d'accès est le named pipe `\\.\pipe\cortex-<SID utilisateur>-v1`, créé

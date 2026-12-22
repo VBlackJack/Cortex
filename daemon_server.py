@@ -318,11 +318,11 @@ class DaemonRuntime:
         return run
 
     def _reopen_before_write(self) -> None:
-        """Reopen the shared client from the sync worker thread, with no read running."""
+        """Begin a write from the sync worker thread, reopening with no read running."""
         borrower = object()
         anyio.from_thread.run(self._limiter.acquire_on_behalf_of, borrower)
         try:
-            self._index.reopen_before_write()
+            self._index.begin_write()
         finally:
             anyio.from_thread.run_sync(self._limiter.release_on_behalf_of, borrower)
 
@@ -351,13 +351,7 @@ class DaemonRuntime:
                 return server.SYNC_LOCKED_MESSAGE
             self.in_flight += 1
             try:
-                await anyio.to_thread.run_sync(self._index.begin_write)
-                try:
-                    return await anyio.to_thread.run_sync(
-                        functools.partial(original, **arguments)
-                    )
-                finally:
-                    self._index.end_write()
+                return await anyio.to_thread.run_sync(functools.partial(original, **arguments))
             finally:
                 self.in_flight -= 1
                 self.sync_lock.release()
@@ -382,7 +376,9 @@ class DaemonRuntime:
             factory=lambda: create_persistent_client(CHROMA_PATH),
         )
         lexical = HeldLexicalIndex()
-        indexer.install_shared_resources(index.client, lambda: lexical, self._reopen_before_write)
+        indexer.install_shared_resources(
+            index.client, lambda: lexical, self._reopen_before_write, index.end_write
+        )
         self._index = index
         server.mcp._mcp_server.lifespan = self._session_lifespan
         for tool in server.mcp._tool_manager.list_tools():
