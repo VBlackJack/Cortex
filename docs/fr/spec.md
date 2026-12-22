@@ -451,11 +451,11 @@ Hugging Face forcé hors ligne.
 | Secrets | Les PAT Confluence sont acceptés uniquement par une invite interactive et stockés dans Windows Credential Manager, jamais dans TOML, l'environnement, les arguments ou les logs |
 
 ChromaDB est toujours ouvert par `chromadb.PersistentClient` avec
+l'implémentation embarquée imposée, aucun fichier `.env` lu et
 `anonymized_telemetry=False`. Cortex ne lance jamais le serveur HTTP ChromaDB,
-n'utilise pas `HttpClient` et ne passe pas `trust_remote_code=true`. Pour cette
-raison, le workflow CI ignore temporairement `PYSEC-2026-311`
-(`CVE-2026-45829`), qui vise ce chemin serveur HTTP. Cet ignore unique doit être
-retiré lorsqu'une version ChromaDB corrigée compatible peut être épinglée.
+n'utilise pas `HttpClient` et ne passe pas `trust_remote_code=true`. Le workflow
+CI ignore temporairement des avis que cet usage n'atteint pas ; ils sont listés
+dans [Vulnérabilités ignorées](security.md#vulnérabilités-ignorées).
 
 Cortex n'envoie pas le contenu du corpus vers un service distant. Un client MCP
 est toutefois un produit distinct : il peut transmettre au modèle les chunks

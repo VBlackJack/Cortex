@@ -85,9 +85,10 @@ Retrieved Confluence pages and team notes are treated as untrusted inputs:
   files (`packages.lock.json` + `--locked-mode`) for Cortex Companion.
 - **Continuous vulnerability scanning**: `pip_audit` across all three Python
   lock files and `dotnet list package --vulnerable --include-transitive` plus a
-  weekly NuGet audit job in CI. Four HTTP-server-only ChromaDB CVEs remain
-  explicitly ignored with documented non-reachability and automated `HttpClient`
-  absence checks.
+  weekly NuGet audit job in CI. Nine advisories that Cortex does not reach
+  remain explicitly ignored (ChromaDB HTTP server, `orjson`, and Pillow
+  `ImageMath`), with tests bound to the pinned versions; see
+  [Ignored vulnerabilities](security.md#ignored-vulnerabilities).
 - **Regulatory posture**:
   - **ANSSI hygiene / NIS2**: least privilege via per-user tokens and allowlists,
     explicit TLS + same-origin redirect boundary, zero unrequested telemetry,
