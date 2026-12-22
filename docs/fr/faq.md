@@ -143,18 +143,17 @@ et ce premier téléchargement utilisent le réseau, mais le contenu de la base 
 connaissances n'est pas envoyé.
 
 <!-- faq:pip-audit -->
-## Pourquoi pip-audit ignore-t-il PYSEC-2026-311 pour ChromaDB ?
+## Pourquoi pip-audit ignore-t-il certaines vulnérabilités ?
 
-`PYSEC-2026-311` (`CVE-2026-45829`) concerne une exécution de code à distance
-avant authentification dans le serveur HTTP ChromaDB, via l'API REST avec
-`trust_remote_code=true`. Cortex n'emprunte pas ce chemin : il utilise uniquement
-`chromadb.PersistentClient` embarqué, sans serveur REST ni `HttpClient`, avec des
-modèles ONNX locaux fixés via FastEmbed.
+Certains avis visant des paquets verrouillés n'ont pas de version corrigée
+utilisable et concernent du code que Cortex n'exécute jamais : le serveur HTTP
+ChromaDB, et les fonctions `orjson` que ChromaDB n'appelle que pour HTTP. La
+liste et les raisons sont dans
+[Vulnérabilités ignorées](security.md#vulnérabilités-ignorées).
 
-Le workflow CI ignore donc cette seule vulnérabilité tant qu'aucune version
-ChromaDB corrigée compatible n'existe. L'audit porte toujours sur tout l'arbre
-transitif verrouillé et toute autre vulnérabilité fait échouer le job. L'ignore
-doit être retiré dès qu'un correctif peut être épinglé.
+L'audit porte toujours sur tout l'arbre transitif verrouillé et toute autre
+vulnérabilité fait échouer le job. Un ignore est retiré dès qu'un correctif peut
+être épinglé.
 
 <!-- faq:parallel-clients -->
 ## Puis-je utiliser plusieurs clients Cortex en parallèle ?

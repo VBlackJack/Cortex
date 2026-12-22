@@ -223,6 +223,15 @@ jobs:
       # trust_remote_code path is never reached). No fixed chromadb release
       # exists yet; remove these ignores once one ships and the pin is bumped.
       #
+      # PYSEC-2026-4403, -4404, -4405, and -4406 affect orjson 3.13.0: `loads`
+      # (4403, 4405) and the compact serializer of `dumps` (4404, 4406). No fixed
+      # release exists. orjson cannot be removed: chromadb requires it and imports
+      # it when loaded. chromadb calls it only from its HTTP client and server;
+      # Cortex runs the embedded client and never calls it
+      # (tests/test_dependency_policy.py checks this for the audited pins). In the
+      # dev lock, mypy also uses orjson for cache files that mypy writes itself.
+      # Remove these four ignores once a fixed orjson release is locked.
+      #
       # Scan every fully-pinned, hash-locked environment used to build or ship
       # Cortex so the runtime, release toolchain, and model fetcher are covered.
       - name: Audit every locked dependency tree for known CVEs
@@ -231,12 +240,20 @@ jobs:
             --ignore-vuln PYSEC-2026-311 \
             --ignore-vuln CVE-2026-45830 \
             --ignore-vuln CVE-2026-45831 \
-            --ignore-vuln CVE-2026-45833
+            --ignore-vuln CVE-2026-45833 \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406
           python -m pip_audit -r requirements-dev.lock \
             --ignore-vuln PYSEC-2026-311 \
             --ignore-vuln CVE-2026-45830 \
             --ignore-vuln CVE-2026-45831 \
-            --ignore-vuln CVE-2026-45833
+            --ignore-vuln CVE-2026-45833 \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4404 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406
           python -m pip_audit -r requirements-model.lock
 
   # A failed weekly scan would otherwise only show as a red run nobody opens.

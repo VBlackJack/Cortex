@@ -47,17 +47,32 @@ origin of each hop with the origin of the initial request, refuses the hop when
 they differ, and bounds the hop count. A compromised Confluence instance or an
 intermediary cannot forward the token to a third-party origin.
 
-## Ignored ChromaDB vulnerabilities
+## Ignored vulnerabilities
 
-The CI audit explicitly ignores four vulnerabilities in the ChromaDB HTTP
-server, its tenant layer, and its authorization provider: `PYSEC-2026-311`
-(CVE-2026-45829), `CVE-2026-45830`, `CVE-2026-45831`, and `CVE-2026-45833`.
-None is exploitable in Cortex: Cortex uses an embedded `PersistentClient` only,
-never runs the ChromaDB HTTP server or REST API, and loads a locally pinned ONNX
-model via fastembed, so `trust_remote_code` is never reachable. A CI source check
-verifies that `HttpClient` does not appear in Cortex sources. These ignores are
-documented in `.github/workflows/ci.yml` and must be removed once an upstream
-ChromaDB release fixes them.
+The CI audit and the release gate explicitly ignore eight advisories. This
+section is the only place that lists them.
+
+| Package | Advisories | Affected code |
+|---|---|---|
+| `chromadb` 1.5.7 | `PYSEC-2026-311` (CVE-2026-45829), `CVE-2026-45830`, `CVE-2026-45831`, `CVE-2026-45833` | HTTP server, tenant layer, authorization provider |
+| `orjson` 3.13.0 | `PYSEC-2026-4403`, `PYSEC-2026-4404`, `PYSEC-2026-4405`, `PYSEC-2026-4406` | JSON reading (4403, 4405) and writing (4404, 4406) |
+
+Cortex opens ChromaDB inside its own process. It passes the embedded
+implementation explicitly and does not read `.env` files, so neither an
+environment variable nor a stray file can turn the client into an HTTP client.
+It never runs the ChromaDB HTTP server or REST API, and it loads a locally
+pinned ONNX model through fastembed, so `trust_remote_code` is never reachable.
+
+`orjson` cannot be removed: ChromaDB requires it and imports it when loaded.
+ChromaDB calls it only from its HTTP client and server, and a test runs the
+embedded operations with a counting substitute that records no call. In the
+development environment only, mypy also uses it for cache files that mypy writes
+itself.
+
+Each assessment is valid for the pinned version only: a new version fails the
+dependency policy tests until it is assessed again. The reasons are also
+recorded in `.github/workflows/ci.yml`. An ignore is removed once a fixed
+release can be locked.
 
 ## Untrusted-content boundary (prompt injection mitigation)
 
