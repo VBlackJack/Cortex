@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+import setup_config
 import setup_wizard
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -372,9 +373,24 @@ def test_release_smokes_installed_embedding_and_reranker_offline() -> None:
     [(False, False, "all"), (True, False, "registered"), (True, True, "all")],
 )
 def test_installer_setup_command_never_calls_indexer(
-    monkeypatch: pytest.MonkeyPatch, existing: bool, reset: bool, clients: str
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    existing: bool,
+    reset: bool,
+    clients: str,
 ) -> None:
     """Exercise the shipped command through CLI parsing and setup orchestration."""
+    config_path = tmp_path / "config.toml"
+    monkeypatch.setattr(setup_config, "CORTEX_CONFIG_PATH", config_path)
+    if existing:
+        config_path.write_text(
+            f"schema_version = 1\nkb_path = '{tmp_path}'\n", encoding="utf-8"
+        )
+    # The installer passes the folder unless it keeps an existing configuration.
+    if existing and not reset:
+        monkeypatch.delenv("CORTEX_KB_PATH", raising=False)
+    else:
+        monkeypatch.setenv("CORTEX_KB_PATH", str(tmp_path))
     script = INSTALLER.read_text(encoding="utf-8")
     commands = {
         command.split()[command.split().index("--clients") + 1]: command

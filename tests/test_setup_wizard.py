@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from types import ModuleType
 
 import pytest
@@ -24,6 +25,13 @@ import cli
 import setup_config
 import setup_wizard
 from setup_wizard import SetupPlan, SetupResult, run_setup
+
+
+@pytest.fixture(autouse=True)
+def _isolated_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test away from the configuration and documents of this computer."""
+    monkeypatch.setattr(setup_config, "CORTEX_CONFIG_PATH", tmp_path / "config.toml")
+    monkeypatch.setenv("CORTEX_KB_PATH", str(tmp_path))
 
 
 def _ok(client: str = "claude-desktop") -> setup_config.ClientResult:
