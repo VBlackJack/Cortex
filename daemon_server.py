@@ -307,6 +307,15 @@ class DaemonRuntime:
 
         return run
 
+    def _reopen_before_write(self) -> None:
+        """Reopen the shared client from the sync worker thread, with no read running."""
+        borrower = object()
+        anyio.from_thread.run(self._limiter.acquire_on_behalf_of, borrower)
+        try:
+            self._index.reopen_before_write()
+        finally:
+            anyio.from_thread.run_sync(self._limiter.release_on_behalf_of, borrower)
+
     def _sync_tool(self, original: ToolFunction) -> Callable[..., Awaitable[Any]]:
         @functools.wraps(original)
         async def run(**arguments: Any) -> Any:
@@ -363,7 +372,7 @@ class DaemonRuntime:
             factory=lambda: create_persistent_client(CHROMA_PATH),
         )
         lexical = HeldLexicalIndex()
-        indexer.install_shared_resources(index.client, lambda: lexical)
+        indexer.install_shared_resources(index.client, lambda: lexical, self._reopen_before_write)
         self._index = index
         server.mcp._mcp_server.lifespan = self._session_lifespan
         for tool in server.mcp._tool_manager.list_tools():
@@ -777,7 +786,11 @@ class DaemonRuntime:
 
     async def main(self) -> int:
         """Serve until a drain is requested; return the process exit code."""
-        listener = Listener(self.address, self.handle)
+        listener = Listener(
+            self.address,
+            self.handle,
+            functools.partial(self.request_drain, "endpoint_lost"),
+        )
         try:
             await listener.start()
         except EndpointForeignError:

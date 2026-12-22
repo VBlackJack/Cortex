@@ -76,8 +76,10 @@ over source.
 - **configuration** (`section_unavailable`, `vault_unavailable`,
   `invalid_section`, `invalid_configuration`): `partial`, both indexes `ok`,
   `fix_configuration`.
-- **source** (`extraction_failed`): `partial`, both indexes `ok`,
-  `check_sources`.
+- **source** (`extraction_failed`, `folder_unreadable`, `vault_empty`):
+  `partial`, both indexes `ok`, `check_sources`. What was already indexed is
+  kept; an index is emptied on purpose with
+  `cortex purge --keep-config --keep-credentials`.
 - **no error**: `succeeded`, both indexes `ok`, `none`.
 
 Exit codes do not depend on the kind: `1` for `partial` or `failed`, `6` when

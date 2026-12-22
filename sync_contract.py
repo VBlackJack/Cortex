@@ -26,9 +26,10 @@ SyncRecommendation = Literal[
     "retry_sync", "repair_lexical", "check_sources", "fix_configuration", "none"
 ]
 SyncErrorKind = Literal["source", "configuration", "index"]
-# Errors raised by an unreadable source file. They never damage either index,
+# Errors raised by a source file or folder that cannot be read, or by a knowledge
+# folder found empty. They never damage either index,
 # so a sync whose only errors are these is partial, not failed.
-SOURCE_ERROR_CODES = frozenset({"extraction_failed"})
+SOURCE_ERROR_CODES = frozenset({"extraction_failed", "folder_unreadable", "vault_empty"})
 # Errors raised by a configured location or setting that does not resolve.
 # They leave both indexes untouched and no retry can fix them; only the
 # configuration can.
@@ -39,7 +40,10 @@ CONFIGURATION_ERROR_CODES = frozenset(
 SYNC_RECOMMENDATION_ADVICE: Mapping[SyncRecommendation, str] = {
     "retry_sync": "Run the sync again once the reported index error is resolved.",
     "repair_lexical": "Repair the lexical index by running the sync again.",
-    "check_sources": "Check the listed source files: Cortex could not read them.",
+    "check_sources": (
+        "Check the listed source files and folders: Cortex could not read them or found them "
+        "empty, and what was already indexed from them is kept."
+    ),
     "fix_configuration": (
         "Fix the configured knowledge-base path, section root or setting listed in the errors."
     ),

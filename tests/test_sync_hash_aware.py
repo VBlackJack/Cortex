@@ -1295,7 +1295,9 @@ def test_legacy_ingestion_rows_labelled_with_the_root_section_are_not_orphaned(
         collection, root, vault_section, ingestion_root, lexical
     )
 
-    assert vault_stats["errors"] == 0
+    # Under the root label these rows count as vault rows. The vault folder is
+    # empty, so a whole-folder pass keeps them and says so.
+    assert vault_stats["errors"] == (1 if vault_section == ROOT_SECTION else 0)
     assert document_stats["errors"] == 0
     assert set(collection.rows) == expected_ids
     assert {row["metadata"]["section"] for row in collection.rows.values()} == {

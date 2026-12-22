@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -56,10 +55,12 @@ from ingestion.config import load_ingestion_settings
 from ingestion.constants import DOCUMENTS_DIRECTORY_NAME
 from ingestion.storage import IngestionStorage, IngestionStorageError
 from section_roots import SectionLocation, locate_section, resolve_logical_path
+from source_walk import SourceWalk, walk_source_files
 
 _LOG = logging.getLogger("cortex.freshness")
 _HASH_LENGTH = 64
 _SOURCE_SUFFIXES = frozenset({".md", ".pdf"})
+_UNREADABLE_FOLDER_REASON = "folder is not readable"
 
 
 @dataclass(frozen=True)
@@ -175,7 +176,7 @@ def cortex_freshness_report(
             emit_log=emit_log,
         )
 
-    walked: dict[Path, list[Path]] = {}
+    walked: dict[Path, SourceWalk] = {}
     for excluded, location in _discover_excluded(root, section, active, walked):
         rel_path = location.logical_path(excluded)
         seen_paths.add(rel_path)
@@ -196,19 +197,21 @@ def cortex_freshness_report(
             continue
         entries.append(_classify_present(snapshot, indexed.pop(rel_path, []), source))
 
+    unreadable = _unreadable_paths(root, section, active, walked)
     for rel_path, metadata in sorted(indexed.items()):
         if rel_path in seen_paths:
             continue
-        status = "missing"
+        entry = {"path": rel_path, "status": "missing", "chunks": str(len(metadata))}
         if is_excluded_path(
             Path(rel_path),
             excluded_dirs=active.excluded_dirs,
             exclude_files=active.exclude_files,
         ):
-            status = "excluded"
-        entries.append(
-            {"path": rel_path, "status": status, "chunks": str(len(metadata))}
-        )
+            entry["status"] = "excluded"
+        elif any(Path(rel_path).is_relative_to(folder) for folder in unreadable):
+            entry["status"] = "error"
+            entry["reason"] = _UNREADABLE_FOLDER_REASON
+        entries.append(entry)
 
     out_of_policy = []
     if not active.index_whole_folder:
@@ -267,44 +270,40 @@ def _excluded_scan_bases(
     return _locations(root, sorted(scope.included_sections | scope.excluded_dirs), scope)
 
 
-def _source_candidates(base: Path, walked: dict[Path, list[Path]] | None) -> list[Path]:
+def _source_candidates(base: Path, walked: dict[Path, SourceWalk] | None) -> list[Path]:
     """Return every Markdown or PDF file under ``base``, walking it once.
 
-    One ``os.scandir`` walk reuses the file type each directory entry already
-    carries, where ``rglob`` plus ``is_file`` costs one more stat per entry.
-    Like ``rglob``, it does not descend into symbolic links to directories.
-    The excluded and source scans share ``walked`` so that a section is
-    walked once per report.
+    The excluded and source scans share ``walked`` so that a section is walked
+    once per report.
     """
     if walked is not None and base in walked:
-        return walked[base]
-    found: list[Path] = []
-    pending = [base]
-    while pending:
-        directory = pending.pop()
-        try:
-            iterator = os.scandir(directory)
-        except OSError:
-            continue
-        with iterator:
-            for entry in iterator:
-                try:
-                    if entry.is_dir(follow_symlinks=False):
-                        pending.append(Path(entry.path))
-                    elif entry.is_file() and Path(entry.name).suffix.lower() in _SOURCE_SUFFIXES:
-                        found.append(Path(entry.path))
-                except OSError:
-                    continue
+        return walked[base].files
+    walk = walk_source_files(base, _SOURCE_SUFFIXES)
     if walked is not None:
-        walked[base] = found
-    return found
+        walked[base] = walk
+    return walk.files
+
+
+def _unreadable_paths(
+    root: Path,
+    section: str | None,
+    scope: FreshnessScope,
+    walked: dict[Path, SourceWalk],
+) -> list[Path]:
+    """Return the logical paths of the locations the source scan could not read."""
+    paths: list[Path] = []
+    for location in _source_scan_bases(root, section, scope):
+        walk = walked.get(location.directory)
+        if walk is not None:
+            paths.extend(Path(location.logical_path(folder)) for folder in walk.unreadable)
+    return paths
 
 
 def _discover_sources(
     root: Path,
     section: str | None,
     scope: FreshnessScope,
-    walked: dict[Path, list[Path]] | None = None,
+    walked: dict[Path, SourceWalk] | None = None,
 ) -> list[tuple[Path, SectionLocation]]:
     paths: list[tuple[Path, SectionLocation]] = []
     for location in _source_scan_bases(root, section, scope):
@@ -326,7 +325,7 @@ def _discover_excluded(
     root: Path,
     section: str | None,
     scope: FreshnessScope,
-    walked: dict[Path, list[Path]] | None = None,
+    walked: dict[Path, SourceWalk] | None = None,
 ) -> list[tuple[Path, SectionLocation]]:
     paths: dict[Path, SectionLocation] = {}
     for location in _excluded_scan_bases(root, section, scope):

@@ -181,16 +181,23 @@ def get_embedding_function() -> FastEmbedFunction:
 # a CLI command, each call opens its own.
 _client_provider: Callable[[], Any] | None = None
 _lexical_provider: Callable[[], LexicalIndex] | None = None
+_before_write_provider: Callable[[], None] | None = None
 
 
 def install_shared_resources(
     client_provider: Callable[[], Any] | None,
     lexical_provider: Callable[[], LexicalIndex] | None,
+    before_write_provider: Callable[[], None] | None = None,
 ) -> None:
-    """Route get_client() and the hybrid search reader through process-wide providers."""
-    global _client_provider, _lexical_provider
+    """Route get_client() and the hybrid search reader through process-wide providers.
+
+    ``before_write_provider`` runs once a sync holds the write lock and before its
+    first client access, so a shared client can catch up with other writers.
+    """
+    global _client_provider, _lexical_provider, _before_write_provider
     _client_provider = client_provider
     _lexical_provider = lexical_provider
+    _before_write_provider = before_write_provider
 
 
 def get_client() -> chromadb.PersistentClient:
@@ -286,6 +293,8 @@ def sync_report(
         )
     ensure_index_location(Path(LEGACY_CHROMA_PATH), Path(CHROMA_PATH))
     with chroma_write_lock():
+        if _before_write_provider is not None:
+            _before_write_provider()
         if should_sync_documents:
             try:
                 ingestion_settings = load_ingestion_settings()

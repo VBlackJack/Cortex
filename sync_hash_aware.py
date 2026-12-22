@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from chromadb.errors import ChromaError
+
 import chunker as chunker_module
 import chunker_pdf as chunker_pdf_module
 from chroma_client import iter_collection_pages
@@ -45,7 +47,8 @@ from index_contract import INGESTION_DOMAIN, classify_index_domain
 from ingestion.constants import DOCUMENTS_DIRECTORY_NAME
 from ingestion.storage import IngestionStorage, IngestionStorageError
 from lexical_index import LexicalIndex
-from section_roots import locate_section
+from section_roots import SectionLocation, locate_section
+from source_walk import walk_source_files
 from sync_contract import SYNC_ERROR_SAMPLE_LIMIT, SyncError, SyncErrorLog
 from write_lock import chroma_write_lock
 
@@ -58,7 +61,10 @@ _LOG = logging.getLogger("cortex.sync")
 _UPSERT_BATCH_SIZE = 100
 _DELETE_BATCH_SIZE = 500
 _GET_BATCH_SIZE = 500
+_ROOT_LOGICAL_PATH = "."
 _PAGE_SIZE = 5_000
+# What reading stored vectors can raise, from Chroma or from a malformed page.
+_VECTOR_READ_ERRORS = (ChromaError, OSError, RuntimeError, ValueError, KeyError, TypeError)
 
 Chunker = Callable[[Path], ChunkResult]
 _DEFAULT_CHUNKERS: dict[str, Chunker] = {
@@ -195,6 +201,37 @@ def _validate_chunks(chunks: list[dict[str, Any]]) -> tuple[str, str, set[str]]:
     return next(iter(paths)), next(iter(hashes)), expected_ids
 
 
+def _stored_vectors(
+    collection: Any, ids: list[str], path: str
+) -> dict[str, Any]:
+    """Map each text already stored under ``ids`` to its vector.
+
+    Reuse only saves embedding time: whatever goes wrong here, the file is
+    embedded in full instead of staying unpublished.
+    """
+    vectors: dict[str, Any] = {}
+    try:
+        for start in range(0, len(ids), _GET_BATCH_SIZE):
+            page = collection.get(
+                ids=ids[start : start + _GET_BATCH_SIZE],
+                include=["documents", "embeddings"],
+            )
+            # Chroma returns a numpy array, which has no truth value.
+            embeddings = page.get("embeddings")
+            if embeddings is None:
+                raise ValueError("the collection returned no embeddings")
+            vectors.update(zip(page["documents"], embeddings, strict=True))
+    except _VECTOR_READ_ERRORS:
+        # Reuse must never block a publication.
+        _LOG.warning(
+            "vector_reuse_unavailable path=%s; embedding every chunk",
+            path,
+            exc_info=True,
+        )
+        return {}
+    return vectors
+
+
 def sync_file(
     collection: Any,
     chunks: list[dict[str, Any]],
@@ -207,13 +244,22 @@ def sync_file(
     removes both superseded versions and any partial version left by a crash.
     """
     path, file_content_hash, expected_ids = _validate_chunks(chunks)
-    for start in range(0, len(chunks), _UPSERT_BATCH_SIZE):
-        batch = chunks[start : start + _UPSERT_BATCH_SIZE]
-        collection.upsert(
-            ids=[chunk["id"] for chunk in batch],
-            documents=[chunk["text"] for chunk in batch],
-            metadatas=[chunk["metadata"] for chunk in batch],
-        )
+    vectors = _stored_vectors(collection, existing_ids_for_path, path)
+    # Chroma takes vectors for all the rows of a call or for none of them.
+    known = [chunk for chunk in chunks if chunk["text"] in vectors]
+    unknown = [chunk for chunk in chunks if chunk["text"] not in vectors]
+    for group, reuse in ((known, True), (unknown, False)):
+        for start in range(0, len(group), _UPSERT_BATCH_SIZE):
+            batch = group[start : start + _UPSERT_BATCH_SIZE]
+            stored = (
+                {"embeddings": [vectors[chunk["text"]] for chunk in batch]} if reuse else {}
+            )
+            collection.upsert(
+                ids=[chunk["id"] for chunk in batch],
+                documents=[chunk["text"] for chunk in batch],
+                metadatas=[chunk["metadata"] for chunk in batch],
+                **stored,
+            )
 
     found_ids, found_metadata = _fetch_ids_and_metadata(collection, expected_ids)
     coherent_metadata = (
@@ -709,17 +755,18 @@ def _sync_section_locked(
         )
         return stats
 
-    files = sorted(
-        path
-        for path in section_root.rglob("*")
-        if path.is_file() and path.suffix.lower() in CHUNKERS
-    )
+    def _is_pruned(folder: Path) -> bool:
+        return is_excluded_path(Path(location.logical_path(folder)) / "_probe")
+
+    walk = walk_source_files(section_root, frozenset(CHUNKERS), prune=_is_pruned)
     return _sync_files_locked(
         collection,
         root=location.base,
         logical_prefix=location.prefix,
         section=section,
-        files=files,
+        files=sorted(walk.files),
+        unreadable_folders=sorted(walk.unreadable),
+        location=location,
         source_kind=None,
         checkpoint=checkpoint,
         verbose=verbose,
@@ -756,19 +803,93 @@ def _rebase_chunks(
         )
 
 
+def _is_under(rel_path: str, folders: list[str]) -> bool:
+    """True when a logical path is one of ``folders`` or lies inside one."""
+    return any(
+        folder == _ROOT_LOGICAL_PATH
+        or rel_path == folder
+        or rel_path.startswith(f"{folder}/")
+        for folder in folders
+    )
+
+
+def _logical_folder(location: SectionLocation, folder: Path) -> str:
+    """Return the logical path of a folder, ``.`` for the knowledge base itself."""
+    relative = PurePosixPath(folder.relative_to(location.base).as_posix())
+    if location.prefix is not None:
+        relative = PurePosixPath(location.prefix) / relative
+    return relative.as_posix()
+
+
+def _report_unreadable_folders(
+    location: SectionLocation | None,
+    folders: list[Path],
+    *,
+    section: str,
+    stats: dict[str, int],
+    errors: list[SyncError] | None,
+) -> list[str]:
+    """Record each folder the walk could not read and return their logical paths."""
+    if location is None:
+        return []
+    logical_paths: list[str] = []
+    for folder in folders:
+        logical_paths.append(_logical_folder(location, folder))
+        stats["errors"] += 1
+        _LOG.error(
+            "folder_unreadable section=%s path=%s; preserving indexed content",
+            section,
+            folder,
+        )
+        _record_sync_error(
+            errors,
+            code="folder_unreadable",
+            phase="enumerate",
+            path=str(folder),
+        )
+    return logical_paths
+
+
+def _report_empty_vault(
+    location: SectionLocation,
+    indexed_count: int,
+    *,
+    stats: dict[str, int],
+    errors: list[SyncError] | None,
+) -> None:
+    stats["errors"] += 1
+    _LOG.error(
+        "vault_empty path=%s indexed_paths=%d; preserving indexed content",
+        location.directory,
+        indexed_count,
+    )
+    _record_sync_error(
+        errors,
+        code="vault_empty",
+        phase="enumerate",
+        path=str(location.directory),
+    )
+
+
 def _reconcile_absent_paths(
     collection: Any,
     existing: dict[str, tuple[list[str], list[dict[str, Any]]]],
     eligible_paths: set[str],
     *,
+    unreadable_paths: list[str],
     source_kind: str | None,
     lexical_index: LexicalIndex | None,
     checkpoint: SyncCheckpoint | None,
     stats: dict[str, int],
     errors: list[SyncError] | None,
 ) -> None:
-    """Remove previously indexed paths no longer present or now excluded."""
+    """Remove previously indexed paths no longer present or now excluded.
+
+    A path under an unreadable folder is not known to be gone: it is kept.
+    """
     for rel_path in sorted(set(existing) - eligible_paths):
+        if _is_under(rel_path, unreadable_paths):
+            continue
         old_ids, old_metadata = existing[rel_path]
         try:
             stats["deleted_chunks"] += _delete_ids(collection, old_ids)
@@ -1035,6 +1156,8 @@ def _sync_files_locked(
     progress: ProgressCallback | None = None,
     logical_prefix: str | None = None,
     preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
+    unreadable_folders: list[Path] | None = None,
+    location: SectionLocation | None = None,
 ) -> dict[str, int]:
     """Reconcile an explicit immutable file set for one ownership domain.
 
@@ -1052,6 +1175,9 @@ def _sync_files_locked(
         )
     )
     eligible_paths: set[str] = set()
+    unreadable_paths = _report_unreadable_folders(
+        location, unreadable_folders or [], section=section, stats=stats, errors=errors
+    )
 
     if verbose:
         _LOG.info(
@@ -1093,10 +1219,23 @@ def _sync_files_locked(
         if progress is not None:
             progress(total_files, total_files)
 
+        # A drive that is not mounted often shows as an empty folder: a whole
+        # knowledge base that vanishes at once is not taken as a deletion.
+        if (
+            location is not None
+            and section == ROOT_SECTION
+            and not eligible_paths
+            and not unreadable_paths
+            and existing
+        ):
+            _report_empty_vault(location, len(existing), stats=stats, errors=errors)
+            return
+
         _reconcile_absent_paths(
             collection,
             existing,
             eligible_paths,
+            unreadable_paths=unreadable_paths,
             source_kind=source_kind,
             lexical_index=lexical_index,
             checkpoint=checkpoint,

@@ -246,8 +246,11 @@ present decides, index over configuration over source:
 |---|---|---|---|---|
 | index | `chroma_publication_failed`, `inconsistent_generation`, `lexical_preparation_failed`, `lexical_publication_failed`, any other code | `failed` when nothing was published or removed, otherwise `partial` | `degraded` or `failed` | `repair_lexical` when the lexical index is unhealthy, otherwise `retry_sync` |
 | configuration | `section_unavailable`, `vault_unavailable`, `invalid_section`, `invalid_configuration` | `partial` | `ok` | `fix_configuration`: correct the knowledge-base path, section root or setting named in the errors; a retry cannot succeed before that |
-| source | `extraction_failed` | `partial` | `ok` | `check_sources`: the listed files could not be read |
+| source | `extraction_failed`, `folder_unreadable`, `vault_empty` | `partial` | `ok` | `check_sources`: the listed files or folders could not be read, or the knowledge folder is empty; what was already indexed is kept |
 | no error | none | `succeeded` | `ok` | `none` |
+
+To empty an index on purpose, for example after removing every document from
+the knowledge folder, run `cortex purge --keep-config --keep-credentials`.
 
 Without `--json`, a run that ends with a recommendation other than `none`
 writes one `Cortex sync recommendation:` line on stderr saying what to do.

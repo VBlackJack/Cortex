@@ -93,6 +93,7 @@ py-modules = [
   "section_roots",
   "setup_config",
   "setup_wizard",
+  "source_walk",
   "stats_command",
   "stdio_encoding",
   "sync_command",

@@ -120,11 +120,25 @@ class SharedIndex:
                 and self._current_signature() != self._signature
                 and not self._external_writer_active()
             ):
-                self._close()
-                self._open()
-                self.reopen_count += 1
-                _LOG.info("daemon_index_reopened count=%s", self.reopen_count)
+                self._reopen()
             return self._client
+
+    def reopen_before_write(self) -> None:
+        """Reopen when the index files changed, before a write by this process.
+
+        The caller holds the write lock, so no other writer can be active and the
+        lock is not probed: the probe would see the caller's own lock. The caller
+        also keeps every read away from the client while it is replaced.
+        """
+        with self._guard:
+            if self._client is not None and self._current_signature() != self._signature:
+                self._reopen()
+
+    def _reopen(self) -> None:
+        self._close()
+        self._open()
+        self.reopen_count += 1
+        _LOG.info("daemon_index_reopened count=%s", self.reopen_count)
 
     def begin_write(self) -> None:
         """Mark a write by this process; no reopen happens until end_write()."""

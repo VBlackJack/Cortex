@@ -259,8 +259,12 @@ plus grave présente l'emporte, index avant configuration avant source :
 |---|---|---|---|---|
 | index | `chroma_publication_failed`, `inconsistent_generation`, `lexical_preparation_failed`, `lexical_publication_failed`, tout autre code | `failed` quand rien n'a été publié ni retiré, sinon `partial` | `degraded` ou `failed` | `repair_lexical` quand l'index lexical est en défaut, sinon `retry_sync` |
 | configuration | `section_unavailable`, `vault_unavailable`, `invalid_section`, `invalid_configuration` | `partial` | `ok` | `fix_configuration` : corriger le chemin de la base, la racine de section ou le réglage cité dans les erreurs ; une nouvelle tentative ne peut pas réussir avant |
-| source | `extraction_failed` | `partial` | `ok` | `check_sources` : les fichiers listés n'ont pas pu être lus |
+| source | `extraction_failed`, `folder_unreadable`, `vault_empty` | `partial` | `ok` | `check_sources` : les fichiers ou dossiers listés n'ont pas pu être lus, ou le dossier de la base est vide ; ce qui était déjà indexé est conservé |
 | aucune erreur | aucun | `succeeded` | `ok` | `none` |
+
+Pour vider volontairement un index, par exemple après avoir retiré tous les
+documents du dossier de la base, lancez
+`cortex purge --keep-config --keep-credentials`.
 
 Sans `--json`, un passage qui se termine sur une recommandation autre que `none`
 écrit sur stderr une ligne `Cortex sync recommendation:` qui dit quoi faire.
