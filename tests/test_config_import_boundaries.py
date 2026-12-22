@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+import doctor
 from confluence_writer.constants import EXIT_INVALID_INPUT, EXIT_OK
 
 SUBPROCESS_TIMEOUT_SECONDS = 120
@@ -249,7 +250,8 @@ def test_invalid_user_config_keeps_human_doctor_output_clean(tmp_path: Path) -> 
 
     assert completed.returncode == 1
     assert "Traceback" not in completed.stderr
-    assert "[FAIL] config.valid:" in completed.stdout
+    problem = doctor._PLAIN_MESSAGES["config.valid"].format(message="")
+    assert problem in completed.stdout
 
 
 def test_doctor_import_chain_never_loads_user_configuration() -> None:
