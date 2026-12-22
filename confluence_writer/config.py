@@ -390,6 +390,14 @@ def _installed_console_path() -> Path | None:
 
 def require_sync_settings(settings: ConfluenceSettings) -> None:
     """Fail closed before a sync when required source settings are absent."""
+    # An explicit empty v2+ allowlist is a confirmed removal of all sources: it is
+    # published without any request, so it needs no connection setting.
+    if (
+        not settings.spaces
+        and settings.schema_version >= 2
+        and "spaces" in settings.model_fields_set
+    ):
+        return
     missing: list[str] = []
     if settings.base_url is None:
         missing.append("base_url")
@@ -397,11 +405,8 @@ def require_sync_settings(settings: ConfluenceSettings) -> None:
         missing.append("auth_expires_at")
     if settings.console_path is None:
         missing.append("console_path")
-    # An explicit empty v2+ allowlist is a confirmed removal of all sources.
     # A missing allowlist remains an incomplete configuration, never a purge.
-    if not settings.spaces and (
-        settings.schema_version < 2 or "spaces" not in settings.model_fields_set
-    ):
+    if not settings.spaces:
         missing.append("spaces allowlist")
     if missing:
         raise ConfluenceConfigError("Confluence sync requires: " + ", ".join(missing))

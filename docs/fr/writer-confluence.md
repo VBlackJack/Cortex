@@ -43,9 +43,11 @@ dans la recherche après une collecte et une indexation réussies.
 Le retrait de la dernière source écrit explicitement `spaces = []` dans une
 configuration schema v2 ou v3. Cette liste volontairement vide autorise une
 publication vide avec les tombstones des anciens documents. Une clé `spaces`
-absente reste une configuration incomplète et la collecte est refusée.
-Les validations de connexion, de credentials et les protections de publication
-restent applicables. Cette capacité requiert Cortex et Companion 2026.0906.02 ou ultérieurs ;
+absente reste une configuration incomplète et la collecte est refusée. Avec la
+liste vide explicite, aucun jeton n'est lu et aucune requête n'est envoyée, et
+`base_url`, `auth_expires_at` et `console_path` ne sont pas exigés : la
+publication vide réussit même si le jeton a expiré ou a été supprimé. Les
+protections de publication restent applicables. Cette capacité requiert Cortex et Companion 2026.0906.02 ou ultérieurs ;
 elle n'est pas disponible dans la release installée 2026.0906.01.
 
 

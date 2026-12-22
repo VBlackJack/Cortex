@@ -161,6 +161,7 @@ def execute_scheduled_attempt(
 
     try:
         with source_sync_lock(storage, timeout_seconds=settings.lock_timeout_seconds):
+            storage.purge_pending_generations()
             credential_check = None
             if credential_reader is not None:
                 if credential_target is None or auth_expires_at is None:

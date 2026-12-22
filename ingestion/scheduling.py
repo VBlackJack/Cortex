@@ -87,6 +87,9 @@ def catch_up_due(
         return True
     if last_success_at.tzinfo is None or last_success_at.utcoffset() is None:
         raise ValueError("last_success_at must include a UTC offset")
+    # A success dated after now was stamped by a clock that was ahead.
+    if last_success_at > now:
+        return True
     return now - last_success_at >= timedelta(seconds=interval_seconds)
 
 

@@ -16,7 +16,11 @@
 from __future__ import annotations
 
 import logging
+import shutil
+import subprocess
+import sys
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -25,6 +29,7 @@ import pytest
 from cortex_logging import configure_logging
 from ingestion.cli import execute_scheduled_attempt
 from ingestion.config import IngestionConfigError, IngestionSettings, load_ingestion_settings
+from ingestion.constants import ERROR_LOCKED
 from ingestion.credentials import SecretValue, check_credential
 from ingestion.models import (
     CollectedDocument,
@@ -450,6 +455,119 @@ def test_transient_retry_logs_cause_without_urls() -> None:
 
 def test_describe_cause_without_cause_is_explicit() -> None:
     assert describe_cause(TransientIngestionError("no cause")) == ("none", "")
+
+
+@pytest.mark.parametrize(
+    ("elapsed", "due"),
+    [(timedelta(hours=23, minutes=59), True), (timedelta(hours=19), False)],
+)
+def test_default_interval_is_due_at_the_next_daily_check(
+    tmp_path: Path, elapsed: timedelta, due: bool
+) -> None:
+    interval = IngestionSettings.model_validate(
+        {"data_root": tmp_path}
+    ).schedule_interval_seconds
+
+    assert catch_up_due(last_success_at=_NOW - elapsed, now=_NOW, interval_seconds=interval) is due
+
+
+def test_a_success_dated_after_now_is_due() -> None:
+    assert catch_up_due(
+        last_success_at=_NOW + timedelta(seconds=1),
+        now=_NOW,
+        interval_seconds=60.0,
+    )
+
+
+def _leftover(storage: IngestionStorage, generation_id: str) -> Path:
+    pending = storage.create_pending_generation(generation_id)
+    (pending / "documents" / "partial.md").write_bytes(b"partial")
+    return pending
+
+
+def test_an_attempt_removes_leftover_pending_folders_only(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    storage = IngestionStorage(settings.data_root, "doc", 2)
+    first = execute_scheduled_attempt(
+        storage, settings, lambda _secret: _attempt(), now=_NOW, force=True
+    )
+    assert first is not None and first.generation_id is not None
+    published = storage.generation_path(first.generation_id)
+    leftover = _leftover(storage, "killed")
+    seen: list[tuple[bool, bool]] = []
+
+    def factory(_secret: SecretValue | None) -> GenerationAttempt:
+        seen.append((leftover.exists(), published.is_dir()))
+        return _attempt()
+
+    execute_scheduled_attempt(storage, settings, factory, now=_NOW, force=True)
+
+    assert seen == [(False, True)]
+
+
+def test_a_pending_folder_that_cannot_be_removed_does_not_stop_the_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _settings(tmp_path)
+    storage = IngestionStorage(settings.data_root, "doc", 2)
+    stuck = _leftover(storage, "stuck")
+    removable = _leftover(storage, "removable")
+    real_rmtree = shutil.rmtree
+
+    def rmtree(path: Path) -> None:
+        if path == stuck:
+            raise PermissionError("fixture: in use")
+        real_rmtree(path)
+
+    monkeypatch.setattr("ingestion.storage.shutil.rmtree", rmtree)
+
+    result = execute_scheduled_attempt(
+        storage, settings, lambda _secret: _attempt(), now=_NOW, force=True
+    )
+
+    assert result is not None and result.published
+    assert stuck.is_dir()
+    assert not removable.exists()
+
+
+_LOCK_HOLDER = """
+import sys, time
+from pathlib import Path
+from ingestion.locking import source_sync_lock
+from ingestion.storage import IngestionStorage
+
+storage = IngestionStorage(Path(sys.argv[1]), "doc", 2)
+with source_sync_lock(storage, timeout_seconds=0.0):
+    storage.create_pending_generation("running")
+    Path(sys.argv[2]).write_text("ready")
+    time.sleep(60)
+"""
+
+
+def test_the_pending_folder_of_a_running_process_is_kept(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    storage = IngestionStorage(settings.data_root, "doc", 2)
+    ready = tmp_path / "ready.txt"
+    process = subprocess.Popen(
+        [sys.executable, "-c", _LOCK_HOLDER, str(storage.root), str(ready)],
+        cwd=Path(__file__).parents[1],
+    )
+    try:
+        deadline = time.monotonic() + 30.0
+        while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert ready.exists()
+
+        result = execute_scheduled_attempt(
+            storage, settings, lambda _secret: _attempt(), now=_NOW, force=True
+        )
+
+        assert result is not None
+        assert result.health.error_code == ERROR_LOCKED
+        assert storage.pending_generation_path("running").is_dir()
+    finally:
+        process.kill()
+        process.wait(timeout=10.0)
 
 
 def test_startup_catch_up_detects_missed_window() -> None:

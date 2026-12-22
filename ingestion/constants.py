@@ -25,7 +25,9 @@ DEFAULT_BACKOFF_INITIAL_SECONDS = 1.0
 DEFAULT_BACKOFF_MAX_SECONDS = 60.0
 DEFAULT_BACKOFF_MULTIPLIER = 2.0
 DEFAULT_BACKOFF_JITTER_RATIO = 0.2
-DEFAULT_SCHEDULE_INTERVAL_SECONDS = 86_400.0
+# 20 hours, not 24: the last success is stamped when a download starts, a little
+# after the daily check, so a full day has never passed at the next one.
+DEFAULT_SCHEDULE_INTERVAL_SECONDS = 72_000.0
 # Longest exception message copied into a log line when a failure cause is logged.
 LOGGED_CAUSE_MAX_CHARS = 300
 

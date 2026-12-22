@@ -53,8 +53,13 @@ backoff_initial_seconds = 1
 backoff_max_seconds = 60
 backoff_multiplier = 2
 backoff_jitter_ratio = 0.2
-schedule_interval_seconds = 86400
+schedule_interval_seconds = 72000
 ```
+
+The default interval is 72000 seconds (20 hours), so that a daily task downloads
+every day: the last success is recorded when a download starts, so slightly less
+than 24 hours have passed at the next daily check. A file that still holds `86400`
+downloads every second day with a daily schedule.
 
 Every key above is optional; the file itself may be absent. The default
 `data_root` is `%LOCALAPPDATA%\Cortex\ingestion`. Use the top-level `--config`

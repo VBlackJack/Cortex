@@ -42,8 +42,11 @@ collection and indexing.
 Removing the final source explicitly writes `spaces = []` in a schema v2 or v3
 configuration. This intentional empty allowlist permits an empty publication
 with tombstones for prior documents. An absent `spaces` key remains incomplete
-configuration and collection is refused. Connection and credential validation
-and publication safeguards still apply. Both updated components are required;
+configuration and collection is refused. With the explicit empty list, no token
+is read and no request is sent, and `base_url`, `auth_expires_at` and
+`console_path` are not required: the empty publication succeeds even when the
+token has expired or was deleted. Publication safeguards still apply. Both
+updated components are required;
 this capability is absent from the installed 2026.0906.01 release.
 
 

@@ -282,6 +282,44 @@ class IngestionStorage:
                 )
         return targets
 
+    def purge_pending_generations(self) -> int:
+        """Remove the pending directories left by killed attempts and count them.
+
+        The caller must hold the source lock: without it a pending directory may
+        belong to a running attempt. A failure is logged and never raised.
+        """
+        if not self.generations_root.exists():
+            return 0
+        try:
+            leftovers = tuple(
+                path
+                for path in self.generations_root.iterdir()
+                if path.is_dir() and path.name.startswith(PENDING_PREFIX)
+            )
+        except OSError:
+            _LOG.exception("ingestion_pending_cleanup_failed source_kind=%s", self.source_kind)
+            return 0
+        removed = 0
+        for target in leftovers:
+            try:
+                if target.parent.resolve() != self.generations_root.resolve():
+                    raise IngestionStorageError("pending generation escaped the generations root")
+                shutil.rmtree(target)
+                removed += 1
+            except (OSError, IngestionStorageError):
+                _LOG.exception(
+                    "ingestion_pending_cleanup_failed source_kind=%s directory=%s",
+                    self.source_kind,
+                    target.name,
+                )
+        if removed:
+            _LOG.info(
+                "ingestion_pending_removed source_kind=%s count=%d",
+                self.source_kind,
+                removed,
+            )
+        return removed
+
     def discard_pending_generation(self, generation_id: str) -> None:
         """Remove only the exact temporary generation owned by a failed attempt."""
         path = self.pending_generation_path(generation_id)

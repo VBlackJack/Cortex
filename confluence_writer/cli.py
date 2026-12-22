@@ -19,7 +19,7 @@ import argparse
 import getpass
 import logging
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time
 from pathlib import Path
 
@@ -194,6 +194,16 @@ def _collect_with_progress(
     return attempt
 
 
+def _removal_attempt(selection_fingerprint: str) -> GenerationAttempt:
+    """Return the complete, empty enumeration of a selection with no source left."""
+    emit_progress("publication", 0, 1)
+    return GenerationAttempt(
+        enumeration_complete=True,
+        enumeration_succeeded=True,
+        selection_fingerprint=selection_fingerprint,
+    )
+
+
 def _write_json(model: BaseModel) -> None:
     payload = model.model_dump_json(indent=2)
     sys.stdout.write(payload + "\n")
@@ -353,16 +363,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "real publication is blocked.\n"
             )
             return EXIT_ERROR
-        writer = ConfluenceWriter(settings, storage)
+        fingerprint = settings.selection_fingerprint()
+        attempt_factory: Callable[[SecretValue | None], GenerationAttempt]
+        credential_reader: WindowsCredentialReader | None = None
+        if settings.spaces:
+            writer = ConfluenceWriter(settings, storage)
+            credential_reader = WindowsCredentialReader()
+
+            def attempt_factory(secret: SecretValue | None) -> GenerationAttempt:
+                return _collect_with_progress(writer, secret)
+
+        else:
+            # Only an explicit empty allowlist passes require_sync_settings. No
+            # request is made, so no credential is read.
+            def attempt_factory(secret: SecretValue | None) -> GenerationAttempt:
+                return _removal_attempt(fingerprint)
+
         result = execute_scheduled_attempt(
             storage,
             ingestion_settings,
-            lambda secret: _collect_with_progress(writer, secret),
+            attempt_factory,
             force=namespace.force,
-            credential_reader=WindowsCredentialReader(),
+            credential_reader=credential_reader,
             credential_target=settings.credential_target,
             auth_expires_at=settings.auth_expires_at,
-            selection_fingerprint=settings.selection_fingerprint(),
+            selection_fingerprint=fingerprint,
         )
     except CortexConfigError as exc:
         _LOG.error("confluence_invalid_user_configuration")

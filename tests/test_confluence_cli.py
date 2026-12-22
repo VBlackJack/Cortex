@@ -25,8 +25,13 @@ import pytest
 import cli
 import confluence_writer.cli as confluence_cli
 import confluence_writer.config as confluence_config
+import confluence_writer.writer as confluence_writer_module
 from confluence_writer.config import ConfluenceConfigError, load_confluence_settings
+from confluence_writer.constants import EXIT_NOT_DUE
 from ingestion.credentials import SecretValue
+from ingestion.engine import GenerationEngine
+from ingestion.models import CollectedDocument, GenerationAttempt
+from ingestion.storage import IngestionStorage
 
 _FAKE_SECRET = "fixture-only-fake-secret-confluence-cli-47bf"
 
@@ -540,3 +545,108 @@ def test_catalog_with_an_expired_token_says_so(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert "credential unavailable or expired" in captured.err
+
+
+def _removal_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str
+) -> tuple[list[str], IngestionStorage]:
+    """Publish one page, then forbid every credential and network boundary."""
+    data_root = tmp_path / "state"
+    storage = IngestionStorage(data_root, "doc", 2)
+    GenerationEngine(storage).run(
+        GenerationAttempt(
+            documents=(
+                CollectedDocument(source_uid="1001", path="doc/1001.md", content=b"page\n"),
+            ),
+            remote_seen_source_uids=frozenset({"1001"}),
+            enumeration_complete=True,
+            enumeration_succeeded=True,
+        )
+    )
+    config_path = tmp_path / "confluence.toml"
+    config_path.write_text(config, encoding="utf-8")
+    ingestion_config = tmp_path / "ingestion.toml"
+    ingestion_config.write_text(
+        f'schema_version = 1\ndata_root = "{data_root.as_posix()}"\n', encoding="utf-8"
+    )
+
+    class UnreadableCredentials:
+        def read(self, _target_name: str) -> SecretValue:
+            raise AssertionError("No credential may be read")
+
+    def unexpected(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("No request may be sent")
+
+    monkeypatch.setattr(confluence_cli, "_rechunk_v2_ready", lambda: True)
+    monkeypatch.setattr(confluence_cli, "WindowsCredentialReader", UnreadableCredentials)
+    monkeypatch.setattr(confluence_cli, "ConfluenceRestClient", unexpected)
+    monkeypatch.setattr(confluence_writer_module, "ConfluenceRestClient", unexpected)
+    arguments = [
+        "--config",
+        str(config_path),
+        "--ingestion-config",
+        str(ingestion_config),
+        "sync",
+    ]
+    return arguments, storage
+
+
+@pytest.mark.parametrize(
+    "connection",
+    [
+        "",
+        'base_url = "https://confluence.example.test"\n'
+        'auth_expires_at = "2020-01-01T00:00:00+00:00"\n',
+    ],
+    ids=["no-connection-settings", "expired-token"],
+)
+def test_explicit_empty_allowlist_removes_the_pages_without_a_token(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    connection: str,
+) -> None:
+    arguments, storage = _removal_setup(
+        tmp_path, monkeypatch, f"schema_version = 2\n{connection}spaces = []\n"
+    )
+    previous_id = storage.current_generation_id()
+
+    assert confluence_cli.main(arguments) == 0
+
+    assert storage.current_generation_id() != previous_id
+    manifest = storage.load_current_manifest()
+    assert manifest is not None
+    assert manifest.documents == ()
+    assert [item.source_uid for item in manifest.tombstones] == ["1001"]
+    health = storage.load_health()
+    assert health is not None
+    assert health.selection_fingerprint == load_confluence_settings(
+        path=Path(arguments[1]), environ={}
+    ).selection_fingerprint()
+    assert confluence_cli.main(arguments) == EXIT_NOT_DUE
+    assert confluence_cli.main([*arguments, "--force"]) == 0
+
+
+@pytest.mark.parametrize(
+    "allowlist",
+    ["schema_version = 2\n", "schema_version = 1\nspaces = []\n"],
+    ids=["missing", "schema-1-empty"],
+)
+def test_an_incomplete_allowlist_is_refused_and_removes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    allowlist: str,
+) -> None:
+    arguments, storage = _removal_setup(
+        tmp_path,
+        monkeypatch,
+        allowlist + 'base_url = "https://confluence.example.test"\n'
+        'auth_expires_at = "2099-01-01T00:00:00+00:00"\n'
+        'console_path = "fixture-console.exe"\n',
+    )
+    previous_id = storage.current_generation_id()
+
+    assert confluence_cli.main([*arguments, "--force"]) == 6
+
+    assert "spaces allowlist" in capsys.readouterr().err
+    assert storage.current_generation_id() == previous_id

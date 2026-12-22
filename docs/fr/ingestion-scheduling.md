@@ -57,8 +57,14 @@ backoff_initial_seconds = 1
 backoff_max_seconds = 60
 backoff_multiplier = 2
 backoff_jitter_ratio = 0.2
-schedule_interval_seconds = 86400
+schedule_interval_seconds = 72000
 ```
+
+L'intervalle par défaut est de 72000 secondes (20 heures), pour qu'une tâche
+quotidienne télécharge chaque jour : le dernier succès est enregistré au début
+d'un téléchargement, il s'est donc écoulé un peu moins de 24 heures au contrôle
+du lendemain. Un fichier qui contient encore `86400` télécharge un jour sur deux
+avec une planification quotidienne.
 
 Chaque clé ci-dessus est optionnelle ; le fichier lui-même peut être absent. La
 valeur par défaut de `data_root` est `%LOCALAPPDATA%\Cortex\ingestion`.
