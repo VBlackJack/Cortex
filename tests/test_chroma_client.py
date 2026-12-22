@@ -11,15 +11,83 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Central Chroma pagination helper tests."""
+"""Central Chroma client factory and pagination helper tests."""
 
 from __future__ import annotations
 
+import socket
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from chroma_client import iter_collection_pages
+from chroma_client import create_persistent_client, iter_collection_pages
+
+_HTTP_CLIENT_ENVIRONMENT = {
+    "CHROMA_API_IMPL": "chromadb.api.fastapi.FastAPI",
+    "CHROMA_SERVER_HOST": "127.0.0.1",
+    "CHROMA_SERVER_HTTP_PORT": "8000",
+}
+
+
+def _write_dotenv(folder: Path) -> None:
+    lines = [f"{name}={value}" for name, value in _HTTP_CLIENT_ENVIRONMENT.items()]
+    (folder / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _refuse_connection(*_args: object, **_kwargs: object) -> None:
+    raise AssertionError("the embedded Chroma client must not open a socket")
+
+
+def test_persistent_client_stays_embedded_despite_http_configuration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_dotenv(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    for name, value in _HTTP_CLIENT_ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(socket.socket, "connect", _refuse_connection)
+    monkeypatch.setattr(socket.socket, "connect_ex", _refuse_connection)
+    db_path = tmp_path / "db"
+
+    client = create_persistent_client(db_path)
+    try:
+        settings = client.get_settings()
+        assert settings.chroma_api_impl == "chromadb.api.rust.RustBindingsAPI"
+        collection = client.create_collection("probe", embedding_function=None)
+        collection.upsert(ids=["one"], embeddings=[[0.0, 1.0]], documents=["text"])
+    finally:
+        client.close()
+
+    assert (db_path / "chroma.sqlite3").is_file()
+    reopened = create_persistent_client(db_path)
+    try:
+        stored = reopened.get_collection("probe", embedding_function=None).query(
+            query_embeddings=[[0.0, 1.0]], n_results=1
+        )
+        assert stored["ids"] == [["one"]]
+        assert stored["documents"] == [["text"]]
+    finally:
+        reopened.close()
+
+
+def test_persistent_client_ignores_a_dotenv_file_in_the_current_folder(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _write_dotenv(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    for name in _HTTP_CLIENT_ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+
+    client = create_persistent_client(tmp_path / "db")
+    try:
+        settings = client.get_settings()
+        assert settings.chroma_server_host is None
+        assert settings.chroma_server_http_port is None
+    finally:
+        client.close()
 
 
 class FakeCollection:
