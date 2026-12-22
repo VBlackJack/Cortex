@@ -74,6 +74,7 @@ from user_config_mutation import (
     UserConfigMutationError,
     UserConfigSnapshot,
     _check_section_roots_compatibility,
+    profile_index_whole_folder,
     read_user_config_snapshot,
     write_profile_user_settings_cas,
 )
@@ -108,6 +109,10 @@ _MSG_CREDENTIAL_UNVERIFIABLE = (
 _MSG_BASE_URL_WITH_SPACES = (
     "Profile changes Confluence base_url while existing spaces remain; "
     "pass --replace-spaces to replace existing spaces."
+)
+_MSG_SWITCHES_TO_SECTIONS = (
+    "The profile lists included_sections without index_whole_folder: indexing changes "
+    "from the whole folder to those sections."
 )
 
 
@@ -197,6 +202,8 @@ class _PlannedUserUpdate:
     expected_hash: str | None
     reindex_required: bool
     restart_required: bool
+    # The profile lists sections and names no mode, on a whole-folder file.
+    switches_to_sections: bool = False
 
 
 @dataclass(frozen=True)
@@ -450,10 +457,10 @@ def _plan_user_update(profile: TeamProfile, snapshot: UserConfigSnapshot) -> _Pl
         )
     kb = profile.knowledge_base
     srv = profile.server
-    next_whole = (
-        base.index_whole_folder
-        if kb is None or kb.index_whole_folder is None
-        else kb.index_whole_folder
+    next_whole = profile_index_whole_folder(
+        base.index_whole_folder,
+        None if kb is None else kb.index_whole_folder,
+        None if kb is None else kb.included_sections,
     )
     next_sections = (
         base.included_sections
@@ -500,7 +507,19 @@ def _plan_user_update(profile: TeamProfile, snapshot: UserConfigSnapshot) -> _Pl
     restart_required = (
         next_mode != base.server_mode or next_idle != base.server_idle_timeout_seconds
     )
-    return _PlannedUserUpdate(changed, snapshot.content_hash, reindex_required, restart_required)
+    switches_to_sections = (
+        base.index_whole_folder
+        and not next_whole
+        and kb is not None
+        and kb.index_whole_folder is None
+    )
+    return _PlannedUserUpdate(
+        changed,
+        snapshot.content_hash,
+        reindex_required,
+        restart_required,
+        switches_to_sections,
+    )
 
 
 def _to_space_mapping(space: ProfileConfluenceSpace) -> SpaceMapping:
@@ -771,6 +790,8 @@ def _next_steps(
         steps.append(
             "Ensure Confluence PAT is stored via `cortex confluence auth` or Companion Settings."
         )
+    if user_plan.switches_to_sections:
+        steps.append(_MSG_SWITCHES_TO_SECTIONS)
     if user_plan.restart_required:
         steps.append("Restart connected MCP clients (and run `cortex daemon stop` if running).")
     if user_plan.reindex_required:

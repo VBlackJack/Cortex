@@ -300,6 +300,7 @@ def test_run_setup_leaves_the_environment_untouched_without_kb_path() -> None:
 
 
 def test_default_index_configures_logging_before_syncing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default index step returns the sync report, after logging is set up."""
     import cortex_logging
     import indexer
 
@@ -310,7 +311,7 @@ def test_default_index_configures_logging_before_syncing(monkeypatch: pytest.Mon
         return {"errors": 0}
 
     monkeypatch.setattr(cortex_logging, "configure_logging", lambda: calls.append("logging"))
-    monkeypatch.setattr(indexer, "sync", fake_sync)
+    monkeypatch.setattr(indexer, "sync_report", fake_sync)
 
     assert setup_wizard._default_index() == {"errors": 0}
     assert calls == ["logging", "sync"]

@@ -100,9 +100,15 @@ or set explicitly for a specific operational need.
 ## Whole folder or sections
 
 With `index_whole_folder = true`, Cortex recursively indexes all of `kb_path`
-while still honoring `excluded_dirs` and `exclude_files`. This is the Windows
-installer default for a new machine. `included_sections` remains in the file
-but is not used in this mode.
+while still honoring `excluded_dirs` and `exclude_files`. This is the default of
+every new configuration (`cortex setup`, the Windows installer and
+`cortex config set --expect-absent`), unless `CORTEX_INDEX_MODE` chooses
+otherwise. `included_sections` remains in the file but is not used in this mode.
+
+A new file also excludes `node_modules`, `venv`, `site-packages`, `__pycache__`,
+`$RECYCLE.BIN` and `System Volume Information`. A file that does not set
+`excluded_dirs` keeps the shorter historical list. A damaged file rebuilt by
+`cortex config set` keeps sections mode, so a repair never widens the index.
 
 An existing configuration without `index_whole_folder` keeps its historical
 behavior: the absent value means `false` and enables sections.
@@ -242,7 +248,9 @@ A `schema_version = 1` profile may include `[knowledge_base]`
 `[server]` (`mode`, `idle_timeout_seconds`), and `[confluence]` (`base_url`,
 `credential_target`, `[[confluence.spaces]]`). Machine paths (`kb_path`,
 `chroma_path`, `section_roots`, `console_path`) and credentials/expiry fields
-(`pat`, `token`, `auth_expires_at`) are rejected strictly. Applying a profile
+(`pat`, `token`, `auth_expires_at`) are rejected strictly. A profile that lists
+`included_sections` without `index_whole_folder` selects sections mode, and both
+the dry run and the apply say so. Applying a profile
 preserves local paths, `[section_roots]` mounts (failing closed on conflict),
 and personal Confluence expiry dates, merging spaces by `space_key` unless
 `--replace-spaces` is passed.

@@ -27,8 +27,8 @@ cortex setup
 ```
 
 Running `cortex setup` initializes `%APPDATA%\Cortex\config.toml` without
-overwriting an existing configuration, builds the index, and offers client
-registration. Restart the registered clients after setup.
+overwriting an existing configuration, registers the MCP clients, then builds
+the index. Restart the registered clients after setup.
 
 ## Install as a user tool
 
@@ -54,8 +54,8 @@ indexing failure is reported as deferred and does not undo client registration.
 # Config + index + registration of every detected client
 cortex setup
 
-# Non-interactive (no prompts; requires CORTEX_KB_PATH to create the config)
-cortex setup --yes
+# Non-interactive (no prompts; --kb-path or CORTEX_KB_PATH creates the config)
+cortex setup --yes --kb-path "D:\Documents"
 
 # Skip building the index (useful on a RAM-constrained machine)
 cortex setup --no-index
@@ -67,10 +67,29 @@ cortex setup --reset --yes
 cortex setup --clients claude-desktop,codex
 ```
 
-`--clients` accepts `all` (default), `none`, or a list. The index is built in a
-single process (higher RAM peak than section-by-section `sync.bat`); `--no-index`
-lets you run `sync.bat` separately afterwards. A client registration failure is
-reported as a warning without interrupting the rest.
+Setup asks for the folder first, then for the clients, then whether to build the
+index. The folder must exist. A whole drive or your whole user profile asks for a
+confirmation (`--yes` only warns). A new configuration indexes the whole folder,
+whatever its subfolders are called. When a configuration already exists,
+`--kb-path` is not applied: setup says which folder stays in use and how to
+change it. It also warns when `CORTEX_KB_PATH` differs from that folder, since
+the variable wins for every program that sees it.
+
+Before indexing, setup prints how many Markdown and PDF documents it found. An
+empty folder is a success: add documents, then run `cortex sync`. Files that
+cannot be read are counted and the first five named; an index that could not be
+built ends with `[FAIL]` and exit code 1. A model that is not available yet or a
+locked index only defers indexing.
+
+`--clients` accepts `all` (default), `none`, `registered` (only the clients that
+already have a Cortex entry), or a list of names. The index is built in a single
+process (higher RAM peak than section-by-section `sync.bat`); `--no-index` lets
+you run `sync.bat` separately afterwards.
+
+With `all`, `registered` or no list, a client file that cannot be parsed, or a
+different Claude Code entry, is reported as `SKIP` with the command to run after
+the repair, and the other clients are registered. With explicit names, one
+unreadable file aborts the operation before any write.
 
 ### Optional ingestion sources
 
@@ -97,9 +116,10 @@ in `config.toml`.
 ## Connect Claude, Codex and Gemini
 
 `setup_config.py` detects installed clients, prints a summary, then registers
-the `cortex` MCP server. Invalid JSON or TOML makes the operation fail before
-any write. Each modified file gets a timestamped backup and is replaced
-atomically; other settings and MCP servers are preserved.
+the `cortex` MCP server. Each modified file gets a timestamped backup and is
+replaced atomically; other settings and MCP servers are preserved, as are the
+keys you added to the Cortex entry (`env`, `timeout`, `disabled`...). The Codex
+entry gets `startup_timeout_sec = 60` when it has no value of its own.
 
 | Client | User configuration | Cortex entry |
 |---|---|---|
@@ -135,6 +155,9 @@ python setup_config.py --clients all
 
 # Explicit selection
 python setup_config.py --clients claude-desktop,codex,gemini
+
+# Only the clients that already have a Cortex entry
+cortex register --clients registered
 
 # Validation without writing: entry, server command and arguments
 python setup_config.py --check --clients all

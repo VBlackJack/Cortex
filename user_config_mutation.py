@@ -37,6 +37,7 @@ from user_config import (
     CortexConfigError,
     CortexUserConfig,
     load_user_config,
+    new_file_config,
     normalize_section_root,
     render_user_config,
 )
@@ -337,6 +338,21 @@ def _check_section_roots_compatibility(
         )
 
 
+def profile_index_whole_folder(
+    current: bool,
+    requested: bool | None,
+    included_sections: Sequence[str] | frozenset[str] | None,
+) -> bool:
+    """Return the index mode one profile asks for.
+
+    A profile that lists sections without naming a mode means sections mode:
+    the list would otherwise be ignored by a whole-folder configuration.
+    """
+    if requested is not None:
+        return requested
+    return current if included_sections is None else False
+
+
 def write_profile_user_settings_cas(
     path: Path,
     *,
@@ -364,8 +380,8 @@ def write_profile_user_settings_cas(
                 "User configuration records no kb_path; run `cortex setup` "
                 "before applying a profile."
             )
-        next_whole = (
-            base.index_whole_folder if index_whole_folder is None else index_whole_folder
+        next_whole = profile_index_whole_folder(
+            base.index_whole_folder, index_whole_folder, included_sections
         )
         next_sections = (
             base.included_sections
@@ -436,6 +452,10 @@ def _mutate_user_config_cas(
                     "User configuration is absent or invalid; fix it before this change."
                 )
             base = previous.config or _load_defaults(values)
+            if not previous.present:
+                # An invalid file being rebuilt is not new: repairing it must
+                # never widen the index silently.
+                base = new_file_config(base, values)
             requested = transform(base)
             rendered = render_user_config(requested).encode("utf-8")
             if previous.content == rendered:

@@ -27,8 +27,8 @@ cortex setup
 ```
 
 `cortex setup` initialise `%APPDATA%\Cortex\config.toml` sans écraser une
-configuration existante, construit l'index et propose l'enregistrement des
-clients MCP. Redémarrer les clients enregistrés après la configuration.
+configuration existante, enregistre les clients MCP puis construit l'index.
+Redémarrer les clients enregistrés après la configuration.
 
 ## Installation comme outil utilisateur
 
@@ -48,15 +48,16 @@ l'octet près), voir [Installation reproductible](install-reproductible.md).
 ### Setup en une commande
 
 Une fois le paquet installé, `cortex setup` enchaîne les trois étapes en un seul
-appel : initialisation de la config, construction de l'index, puis enregistrement
-des clients MCP.
+appel : initialisation de la config, enregistrement des clients MCP, puis
+construction de l'index. Un échec d'indexation différé n'annule pas
+l'enregistrement des clients.
 
 ```powershell
 # Config + index + enregistrement de tous les clients detectes
 cortex setup
 
-# Non-interactif (aucune question ; exige CORTEX_KB_PATH pour creer la config)
-cortex setup --yes
+# Non-interactif (aucune question ; --kb-path ou CORTEX_KB_PATH cree la config)
+cortex setup --yes --kb-path "D:\Documents"
 
 # Sauter la construction de l'index (utile sur poste a RAM contrainte)
 cortex setup --no-index
@@ -68,10 +69,31 @@ cortex setup --reset --yes
 cortex setup --clients claude-desktop,codex
 ```
 
-`--clients` accepte `all` (défaut), `none`, ou une liste. La construction de
+Le setup demande d'abord le dossier, puis les clients, puis s'il faut construire
+l'index. Le dossier doit exister. Un lecteur entier ou le profil utilisateur
+entier demandent une confirmation (`--yes` se contente d'avertir). Une nouvelle
+configuration indexe le dossier entier, quel que soit le nom des sous-dossiers.
+Quand une configuration existe déjà, `--kb-path` n'est pas appliqué : le setup
+indique le dossier réellement utilisé et comment le changer. Il avertit aussi
+quand `CORTEX_KB_PATH` diffère de ce dossier, car la variable l'emporte pour tout
+programme qui la voit.
+
+Avant d'indexer, le setup affiche le nombre de documents Markdown et PDF trouvés.
+Un dossier vide est un succès : ajouter des documents, puis lancer `cortex sync`.
+Les fichiers illisibles sont comptés et les cinq premiers nommés ; un index qui
+n'a pas pu être construit se termine par `[FAIL]` et le code de sortie 1. Un
+modèle pas encore disponible ou un index verrouillé ne font que différer
+l'indexation.
+
+`--clients` accepte `all` (défaut), `none`, `registered` (seulement les clients
+qui ont déjà une entrée Cortex), ou une liste de noms. La construction de
 l'index se fait en un seul process (pic RAM supérieur à `sync.bat` section par
-section) ; `--no-index` permet de lancer `sync.bat` séparément ensuite. Un échec
-d'enregistrement client est signalé en avertissement sans interrompre le reste.
+section) ; `--no-index` permet de lancer `sync.bat` séparément ensuite.
+
+Avec `all`, `registered` ou sans liste, un fichier client illisible, ou une
+entrée Claude Code différente, est signalé `SKIP` avec la commande à lancer après
+réparation, et les autres clients sont enregistrés. Avec des noms explicites, un
+seul fichier illisible annule l'opération avant toute écriture.
 
 ### Sources d'ingestion optionnelles
 
@@ -99,10 +121,11 @@ persisté dans `config.toml`.
 ## Connecter Claude, Codex et Gemini
 
 `setup_config.py` détecte les clients installés, affiche un récapitulatif puis
-enregistre le serveur MCP `cortex`. Une configuration JSON ou TOML invalide
-fait échouer l'opération avant toute écriture. Chaque fichier modifié reçoit
-une sauvegarde horodatée et est remplacé atomiquement ; les autres réglages et
-serveurs MCP sont conservés.
+enregistre le serveur MCP `cortex`. Chaque fichier modifié reçoit une
+sauvegarde horodatée et est remplacé atomiquement ; les autres réglages et
+serveurs MCP sont conservés, de même que les clés ajoutées à l'entrée Cortex
+(`env`, `timeout`, `disabled`...). L'entrée Codex reçoit
+`startup_timeout_sec = 60` quand elle n'a pas de valeur propre.
 
 | Client | Configuration utilisateur | Entrée Cortex |
 |---|---|---|
@@ -138,6 +161,9 @@ python setup_config.py --clients all
 
 # Selection explicite
 python setup_config.py --clients claude-desktop,codex,gemini
+
+# Seulement les clients qui ont deja une entree Cortex
+cortex register --clients registered
 
 # Validation sans ecriture : entree, commande serveur et arguments
 python setup_config.py --check --clients all

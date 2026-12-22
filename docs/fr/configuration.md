@@ -107,9 +107,17 @@ local, ou définis explicitement pour un besoin d'exploitation particulier.
 ## Dossier entier ou sections
 
 Avec `index_whole_folder = true`, Cortex indexe récursivement tout `kb_path`,
-en respectant toujours `excluded_dirs` et `exclude_files`. C'est le mode par
-défaut de l'installeur Windows pour un nouveau poste. `included_sections` reste
-dans le fichier mais n'est pas utilisé dans ce mode.
+en respectant toujours `excluded_dirs` et `exclude_files`. C'est le défaut de
+toute nouvelle configuration (`cortex setup`, l'installeur Windows et
+`cortex config set --expect-absent`), sauf si `CORTEX_INDEX_MODE` en décide
+autrement. `included_sections` reste dans le fichier mais n'est pas utilisé dans
+ce mode.
+
+Un nouveau fichier exclut aussi `node_modules`, `venv`, `site-packages`,
+`__pycache__`, `$RECYCLE.BIN` et `System Volume Information`. Un fichier qui ne
+définit pas `excluded_dirs` garde l'ancienne liste, plus courte. Un fichier abîmé
+reconstruit par `cortex config set` reste en mode sections : une réparation
+n'élargit jamais l'index.
 
 Une configuration existante sans `index_whole_folder` garde son comportement
 historique : la valeur absente équivaut à `false` et active les sections.
@@ -256,7 +264,9 @@ Un profil `schema_version = 1` peut définir `[knowledge_base]`
 `[server]` (`mode`, `idle_timeout_seconds`) et `[confluence]` (`base_url`,
 `credential_target`, `[[confluence.spaces]]`). Les chemins locaux (`kb_path`,
 `chroma_path`, `section_roots`, `console_path`) ainsi que tout champ secret ou
-d'expiration (`pat`, `token`, `auth_expires_at`) sont refusés strictement.
+d'expiration (`pat`, `token`, `auth_expires_at`) sont refusés strictement. Un
+profil qui liste `included_sections` sans `index_whole_folder` choisit le mode
+sections, et la simulation comme l'application le signalent.
 L'application préserve les chemins locaux, les montages `[section_roots]`
 (avec échec fermé en cas de conflit) et la date d'expiration personnelle, tout
 en fusionnant les espaces par `space_key` sauf si `--replace-spaces` est passé.

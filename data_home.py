@@ -72,7 +72,7 @@ def ensure_index_location(legacy_path: Path, target_path: Path) -> None:
     if state == "required":
         raise LegacyDataMigrationRequiredError(
             f"Legacy Cortex index found at '{legacy_path}', while the configured "
-            f"data home is '{target_path}'. Run `python setup_config.py "
+            f"data home is '{target_path}'. Run `cortex register "
             "--migrate-data` to move it before search or sync. Cortex will not "
             "create a second active index."
         )

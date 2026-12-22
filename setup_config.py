@@ -28,7 +28,7 @@ import sys
 import tempfile
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
@@ -47,6 +47,7 @@ from user_config import (
     CortexConfigError,
     load_user_config,
     local_data_home,
+    new_file_config,
     require_kb_path,
     user_config_path,
     write_user_config_atomic,
@@ -68,6 +69,18 @@ CLIENT_NAMES = (
     "windsurf",
     "vscode",
 )
+# Selection keywords of --clients, next to the client names.
+_SELECT_ALL = "all"
+_SELECT_NONE = "none"
+_SELECT_REGISTERED = "registered"
+_CLIENTS_HELP = "all, none, registered (only clients that already have a Cortex entry), "
+# Unregistration refuses `registered`, so its help does not offer it.
+_UNREGISTER_CLIENTS_HELP = "all, none, "
+_NOTHING_REGISTERED = "[OK] No client has a Cortex entry; nothing to {action}."
+# Codex abandons a server that takes longer than 10 s to start unless told otherwise.
+CODEX_STARTUP_TIMEOUT_SECONDS: Final = 60
+_NOT_INSTALLED: Final = "client not installed"
+_NOTHING_WRITTEN_NOTES = ("; Cortex did not write anything.", " Cortex did not write anything.")
 
 
 class _SetupPrompt(str, Enum):
@@ -121,7 +134,7 @@ _SETUP_PROMPT_EXPLANATIONS: Final[dict[_SetupPrompt, _SetupPromptExplanation]] =
         default="yes, which makes documents searchable immediately.",
         consequence=(
             "Choosing no keeps configuration and client registration, and you can build the "
-            "index later with cortex sync, sync.bat, or the cortex_sync MCP tool."
+            "index later with `cortex sync` or the cortex_sync MCP tool."
         ),
     ),
     _SetupPrompt.RESET: _SetupPromptExplanation(
@@ -171,6 +184,8 @@ class ClientTarget:
     entry: Mapping[str, Any]
     executable: str | None = None
     detect_path: Path | None = None
+    # TOML keys written when missing and never overwritten.
+    toml_defaults: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -282,6 +297,7 @@ def client_registry(
             config_format="toml-table:mcp_servers.cortex",
             entry=entry,
             executable=which("codex"),
+            toml_defaults={"startup_timeout_sec": CODEX_STARTUP_TIMEOUT_SECONDS},
         ),
         "gemini": ClientTarget(
             name="gemini",
@@ -462,9 +478,16 @@ def _json_with_entry(
     config: dict[str, Any], entry: Mapping[str, Any], key: str = "mcpServers"
 ) -> bytes | None:
     servers = config.setdefault(key, {})
-    if servers.get("cortex") == dict(entry):
+    existing = servers.get("cortex")
+    updated = dict(existing) if isinstance(existing, dict) else {}
+    for name, value in entry.items():
+        # The command line and the transport type are ours; anything else the
+        # user tuned (timeout, env, disabled...) is kept.
+        if name in ("command", "args", "type") or name not in updated:
+            updated[name] = value
+    if existing == updated:
         return None
-    servers["cortex"] = dict(entry)
+    servers["cortex"] = updated
     return (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
@@ -488,18 +511,27 @@ def _toml_with_entry(
     entry: Mapping[str, Any],
     *,
     path: Path,
+    defaults: Mapping[str, Any] | None = None,
 ) -> bytes | None:
     servers = parsed.get("mcp_servers", {})
     existing = servers.get("cortex") if isinstance(servers, dict) else None
-    if isinstance(existing, dict) and all(
+    current = existing if isinstance(existing, dict) else {}
+    missing = {
+        key: value for key, value in (defaults or {}).items() if key not in current
+    }
+    entry_is_current = isinstance(existing, dict) and all(
         existing.get(key) == value for key, value in entry.items()
-    ):
+    )
+    if entry_is_current and not missing:
         return None
 
     lines = text.splitlines(keepends=True)
     header_index, end_index = _cortex_table_bounds(lines)
 
     if header_index is None:
+        if entry_is_current:
+            # Correct entry in a form that cannot be extended in place.
+            return None
         if existing is not None:
             raise ClientConfigError(
                 f"The Cortex entry in '{path}' uses an unsupported inline or dotted "
@@ -514,14 +546,19 @@ def _toml_with_entry(
             "[mcp_servers.cortex]" + newline
             + f"command = {_toml_value(entry['command'])}" + newline
             + f"args = {_toml_value(entry['args'])}" + newline
+            + "".join(
+                f"{key} = {_toml_value(value)}{newline}" for key, value in missing.items()
+            )
         )
         return _verified_toml_rewrite(
-            parsed, text + separator + block, dict(entry), path=path
+            parsed, text + separator + block, {**entry, **missing}, path=path
         )
 
     newline = "\r\n" if any(line.endswith("\r\n") for line in lines) else "\n"
     found: set[str] = set()
-    for index in range(header_index + 1, end_index):
+    # A correct command line is not rewritten, only completed.
+    rewritable = range(0) if entry_is_current else range(header_index + 1, end_index)
+    for index in rewritable:
         raw = lines[index].rstrip("\r\n")
         match = _TOML_ASSIGNMENT_RE.match(raw)
         if not match:
@@ -543,14 +580,22 @@ def _toml_with_entry(
     insertions = [
         f"{key} = {_toml_value(entry[key])}{newline}"
         for key in ("command", "args")
-        if key not in found
+        if key not in found and not entry_is_current
     ]
     if insertions and end_index > header_index + 1 and not lines[end_index - 1].endswith(
         ("\n", "\r")
     ):
         lines[end_index - 1] += newline
     lines[end_index:end_index] = insertions
-    expected = {**(existing if isinstance(existing, dict) else {}), **entry}
+    if missing:
+        # Right after the header: the one position that cannot fall inside a
+        # multi-line value.
+        if not lines[header_index].endswith(("\n", "\r")):
+            lines[header_index] += newline
+        lines[header_index + 1 : header_index + 1] = [
+            f"{key} = {_toml_value(value)}{newline}" for key, value in missing.items()
+        ]
+    expected = {**current, **entry, **missing}
     return _verified_toml_rewrite(parsed, "".join(lines), expected, path=path)
 
 
@@ -657,7 +702,13 @@ def _prepare_file_target(target: ClientTarget) -> bytes | None:
         )
     if target.config_format.startswith("toml-table:"):
         text, parsed = _read_toml_config(config_path)
-        return _toml_with_entry(text, parsed, target.entry, path=config_path)
+        return _toml_with_entry(
+            text,
+            parsed,
+            target.entry,
+            path=config_path,
+            defaults=target.toml_defaults,
+        )
     raise ClientConfigError(f"Unsupported client format: {target.config_format}")
 
 
@@ -713,13 +764,23 @@ def _run_claude(
     )
 
 
-def _register_claude_code(target: ClientTarget, runner: Runner) -> ClientResult:
+def _register_claude_code(
+    target: ClientTarget, runner: Runner, *, explicit: bool = True
+) -> ClientResult:
     expected = [str(target.entry["command"]), *map(str, target.entry["args"])]
     current = _run_claude(target, ["mcp", "get", "cortex"], runner=runner)
     combined = current.stdout + current.stderr
     if current.returncode == 0:
         if all(value in combined for value in expected):
             return ClientResult(target.name, "OK", "already registered at user scope")
+        if not explicit:
+            return ClientResult(
+                target.name,
+                "SKIP",
+                "a different user-scope Cortex entry was left unchanged; inspect it "
+                "with `claude mcp get cortex`, remove it with `claude mcp remove "
+                "--scope user cortex`, then run `cortex register --clients claude-code`",
+            )
         return ClientResult(
             target.name,
             "FAIL",
@@ -767,9 +828,15 @@ def _unregister_claude_code(target: ClientTarget, runner: Runner) -> ClientResul
     )
 
 
+def client_result_label(result: ClientResult) -> str:
+    """Return the human label of one client outcome."""
+    if result.status == "SKIP" and result.message == _NOT_INSTALLED:
+        return "SKIP not installed"
+    return result.status
+
+
 def _format_result(result: ClientResult) -> str:
-    label = result.status if result.status != "SKIP" else "SKIP not installed"
-    return f"[{label}] {result.client}: {result.message}"
+    return f"[{client_result_label(result)}] {result.client}: {result.message}"
 
 
 def parse_client_selection(value: str | None, registry: Mapping[str, ClientTarget]) -> list[str]:
@@ -777,9 +844,9 @@ def parse_client_selection(value: str | None, registry: Mapping[str, ClientTarge
     if value is None:
         return [name for name, target in registry.items() if _client_is_detected(target)]
     requested = [item.strip().lower() for item in value.split(",") if item.strip()]
-    if requested == ["none"]:
+    if requested == [_SELECT_NONE]:
         return []
-    if requested == ["all"]:
+    if requested == [_SELECT_ALL]:
         return list(registry)
     unknown = sorted(set(requested) - set(registry))
     if unknown:
@@ -788,6 +855,45 @@ def parse_client_selection(value: str | None, registry: Mapping[str, ClientTarge
             f"{', '.join(CLIENT_NAMES)}, all, or none."
         )
     return list(dict.fromkeys(requested))
+
+
+def _has_cortex_entry(target: ClientTarget, runner: Runner) -> bool:
+    if target.name == "claude-code":
+        current = _run_claude(target, ["mcp", "get", "cortex"], runner=runner)
+        return current.returncode == 0
+    return _entry_from_file(target) is not None
+
+
+def _registered_clients(
+    registry: Mapping[str, ClientTarget], runner: Runner
+) -> tuple[list[str], dict[str, ClientResult]]:
+    """Return the clients holding a Cortex entry, and those that could not say."""
+    selected: list[str] = []
+    unknown: dict[str, ClientResult] = {}
+    for name, target in registry.items():
+        if not _client_is_detected(target):
+            continue
+        try:
+            if _has_cortex_entry(target, runner):
+                selected.append(name)
+        except (ClientConfigError, OSError, subprocess.SubprocessError) as exc:
+            selected.append(name)
+            unknown[name] = _skipped_client(target, exc)
+    return selected, unknown
+
+
+def _skipped_client(target: ClientTarget, error: Exception) -> ClientResult:
+    """Describe one client left untouched while the others are processed."""
+    reason = str(error)
+    for note in _NOTHING_WRITTEN_NOTES:
+        reason = reason.replace(note, ".")
+    location = target.config_path or "the Claude CLI user scope"
+    return ClientResult(
+        target.name,
+        "SKIP",
+        f"{location} was left unchanged: {reason} After the repair, run "
+        f"`cortex register --clients {target.name}`.",
+    )
 
 
 def register_clients(
@@ -800,16 +906,31 @@ def register_clients(
     runner: Runner = subprocess.run,
     quiet: bool = False,
 ) -> list[ClientResult]:
-    """Register Cortex after fail-closed preflight of all selected files."""
+    """Register Cortex after a preflight of all selected files.
+
+    Clients named explicitly are all or nothing: one unreadable file aborts
+    before any write. Otherwise (default, ``all``, ``registered``) the client
+    that cannot be changed is skipped and the others are registered.
+    """
     registry = client_registry(
         python_exe, environ=environ, home=home, which=which
     )
-    selected = parse_client_selection(clients, registry)
+    keyword = None if clients is None else clients.strip().lower()
+    explicit = keyword not in (None, _SELECT_ALL, _SELECT_REGISTERED)
+    skipped: dict[str, ClientResult] = {}
+    if keyword == _SELECT_REGISTERED:
+        selected, skipped = _registered_clients(registry, runner)
+    else:
+        selected = parse_client_selection(clients, registry)
     if not quiet:
         print("\n=== Cortex client registration ===")
     if not selected:
         if not quiet:
-            print("[SKIP not installed] No supported clients detected.")
+            print(
+                _NOTHING_REGISTERED.format(action="update")
+                if keyword == _SELECT_REGISTERED
+                else "[SKIP not installed] No supported clients detected."
+            )
         return []
     if not quiet:
         for name in selected:
@@ -819,19 +940,27 @@ def register_clients(
 
     prepared: dict[str, bytes | None] = {}
     results: list[ClientResult] = []
-    try:
-        for name in selected:
-            target = registry[name]
-            if not _client_is_detected(target):
-                results.append(ClientResult(name, "SKIP", "client not installed"))
-            elif target.config_path is not None:
+    for name in selected:
+        target = registry[name]
+        if name in skipped:
+            results.append(skipped[name])
+        elif not _client_is_detected(target):
+            results.append(ClientResult(name, "SKIP", _NOT_INSTALLED))
+        elif target.config_path is not None:
+            try:
                 prepared[name] = _prepare_file_target(target)
-    except ClientConfigError as exc:
-        failure = ClientResult(name, "FAIL", str(exc))
-        if not quiet:
-            print(_format_result(failure))
-            print("[FAIL] Registration aborted before any client configuration was written.")
-        return [failure]
+            except ClientConfigError as exc:
+                if not explicit:
+                    results.append(_skipped_client(target, exc))
+                    continue
+                failure = ClientResult(name, "FAIL", str(exc))
+                if not quiet:
+                    print(_format_result(failure))
+                    print(
+                        "[FAIL] Registration aborted before any client "
+                        "configuration was written."
+                    )
+                return [failure]
 
     for name in selected:
         if any(result.client == name for result in results):
@@ -839,7 +968,7 @@ def register_clients(
         target = registry[name]
         try:
             result = (
-                _register_claude_code(target, runner)
+                _register_claude_code(target, runner, explicit=explicit)
                 if target.name == "claude-code"
                 else _register_file_target(target, prepared[name])
             )
@@ -1028,7 +1157,9 @@ def init_user_config(
             "CORTEX_KB_PATH or provide a path interactively."
         )
     values["CORTEX_KB_PATH"] = kb_path
-    config = load_user_config(path=path, environ=values, script_dir=SCRIPT_DIR)
+    config = new_file_config(
+        load_user_config(path=path, environ=values, script_dir=SCRIPT_DIR), values
+    )
     sections_mode = values.get("CORTEX_INDEX_MODE", "").strip().lower() == "sections"
     if sections_mode:
         kb_root = Path(require_kb_path(config.kb_path))
@@ -1107,7 +1238,8 @@ def _prompt_client_selection(
         default_clients="detected clients only (press Enter)",
     )
     answer = input_fn(
-        "MCP clients [detected/all/none/name,...] (default: detected): "
+        f"MCP clients [detected/all/none/registered/{','.join(CLIENT_NAMES)}] "
+        "(default: detected): "
     ).strip()
     return None if not answer or answer.casefold() == "detected" else answer
 
@@ -1222,7 +1354,15 @@ def check_clients(
 ) -> list[ClientResult]:
     """Validate registration and stored executable paths for selected clients."""
     registry = client_registry(python_exe, environ=environ, home=home, which=which)
-    selected = parse_client_selection(clients, registry)
+    registered_only = (
+        clients is not None and clients.strip().lower() == _SELECT_REGISTERED
+    )
+    selected = (
+        # A client that cannot say is checked too, so that its fault is reported.
+        _registered_clients(registry, runner)[0]
+        if registered_only
+        else parse_client_selection(clients, registry)
+    )
     results: list[ClientResult] = []
     for name in selected:
         target = registry[name]
@@ -1257,7 +1397,11 @@ def check_clients(
         print(_format_result(result))
         results.append(result)
     if not selected:
-        print("[SKIP not installed] No supported clients detected.")
+        print(
+            _NOTHING_REGISTERED.format(action="check")
+            if registered_only
+            else "[SKIP not installed] No supported clients detected."
+        )
     return results
 
 
@@ -1292,7 +1436,10 @@ def build_parser(prog: str = "cortex register") -> argparse.ArgumentParser:
     parser.add_argument(
         "--clients",
         default=None,
-        help="all, none, or a comma-separated list (default: detected clients)",
+        help=(
+            (_UNREGISTER_CLIENTS_HELP if prog.endswith("unregister") else _CLIENTS_HELP)
+            + "or a comma-separated list (default: detected clients)"
+        ),
     )
     parser.add_argument(
         "--check", action="store_true", help="Validate without modifying anything"

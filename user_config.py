@@ -21,7 +21,7 @@ import os
 import tempfile
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -48,6 +48,20 @@ DEFAULT_EXCLUDED_DIRS = frozenset(
         "_journal",
     }
 )
+# Written into new files only: folders that hold tooling or system data, never
+# documents. A file without the key keeps DEFAULT_EXCLUDED_DIRS.
+NEW_CONFIG_EXCLUDED_DIRS = DEFAULT_EXCLUDED_DIRS | frozenset(
+    {
+        "node_modules",
+        "venv",
+        "site-packages",
+        "__pycache__",
+        "$RECYCLE.BIN",
+        "System Volume Information",
+    }
+)
+# Onboarding variables that express an explicit choice of what to index.
+_INDEX_CHOICE_VARIABLES = ("CORTEX_INDEX_MODE", "CORTEX_INDEX_SECTIONS")
 DEFAULT_EXCLUDE_FILES = frozenset({"00_INDEX.md"})
 DEFAULT_MAX_MARKDOWN_FILE_SIZE_BYTES = 1_000_000
 DEFAULT_MAX_PDF_SIZE_BYTES = 50_000_000
@@ -519,6 +533,24 @@ def load_user_config(
         write_lock_timeout_seconds=write_lock_timeout,
         section_roots=section_roots,
         **server_settings,
+    )
+
+
+def new_file_config(
+    config: CortexUserConfig, environ: Mapping[str, str]
+) -> CortexUserConfig:
+    """Return ``config`` with the defaults of a configuration file created now.
+
+    A new file indexes the whole folder unless the environment chooses what to
+    index. The loader defaults are separate: they describe files already written.
+    """
+    created = replace(config, excluded_dirs=NEW_CONFIG_EXCLUDED_DIRS)
+    if any(environ.get(name, "").strip() for name in _INDEX_CHOICE_VARIABLES):
+        return created
+    return replace(
+        created,
+        index_whole_folder=True,
+        included_sections=GENERIC_INCLUDED_SECTIONS,
     )
 
 
