@@ -229,19 +229,7 @@ Filename: "{app}\Companion\CortexCompanion.exe"; Description: "{cm:LaunchProgram
 #include "upgrade-guard.iss"
 #include "setup-environment.iss"
 #include "section-list.iss"
-
-const
-  { The lines of cortex setup that Setup reads: keep them in step with
-    setup_wizard.py. }
-  SetupFailPrefix = '[FAIL]';
-  SetupWarnPrefix = '[WARN]';
-  SetupSkipPrefix = '[SKIP';
-  SetupNotInstalledPrefix = '[SKIP not installed]';
-  SetupNoIndexLine = '[SKIP] index skipped (--no-index)';
-  SetupResetDoneLine = '[OK] previous config and generated index reset';
-  { What a page or a message box can show and stay readable. }
-  SetupShownLines = 3;
-  SetupShownLineLength = 300;
+#include "setup-output.iss"
 
 var
   { The remarks of a setup that succeeded, for the last page. }
@@ -769,101 +757,6 @@ begin
   );
 end;
 
-function StartsWith(const Prefix, Line: String): Boolean;
-begin
-  Result := Pos(Prefix, Line) = 1;
-end;
-
-function IsSetupRemark(const Line: String): Boolean;
-begin
-  Result := StartsWith(SetupWarnPrefix, Line) or
-    (StartsWith(SetupSkipPrefix, Line) and
-     not StartsWith(SetupNotInstalledPrefix, Line) and
-     (Line <> SetupNoIndexLine));
-end;
-
-{ The first failure lines, or remark lines, each once: cortex setup prints a
-  client line when it happens and again in its summary. }
-function SetupLines(const Lines: TArrayOfString; Failures: Boolean): String;
-var
-  Index: Integer;
-  Count: Integer;
-  Line: String;
-  Wanted: Boolean;
-begin
-  Result := '';
-  Count := 0;
-  for Index := 0 to GetArrayLength(Lines) - 1 do
-  begin
-    Line := Lines[Index];
-    if Failures then
-      Wanted := StartsWith(SetupFailPrefix, Line)
-    else
-      Wanted := IsSetupRemark(Line);
-    if Length(Line) > SetupShownLineLength then
-      Line := Copy(Line, 1, SetupShownLineLength) + '...';
-    if Wanted and (Pos(#13#10 + Line + #13#10, #13#10 + Result) = 0) and
-       (Count < SetupShownLines) then
-    begin
-      Result := Result + Line + #13#10;
-      Count := Count + 1;
-    end;
-  end;
-  Result := Trim(Result);
-end;
-
-function ResetWasDone(const Lines: TArrayOfString): Boolean;
-var
-  Index: Integer;
-begin
-  Result := False;
-  for Index := 0 to GetArrayLength(Lines) - 1 do
-    if StartsWith(SetupResetDoneLine, Lines[Index]) then
-      Result := True;
-end;
-
-procedure LogSetupLines(const Lines: TArrayOfString);
-var
-  Index: Integer;
-begin
-  for Index := 0 to GetArrayLength(Lines) - 1 do
-    Log('cortex setup: ' + Lines[Index]);
-end;
-
-{ Captured is False when only the exit code is known. }
-function ExecCortexSetup(
-  const Parameters: String;
-  var ResultCode: Integer;
-  var Output: TExecOutput;
-  var Captured: Boolean
-): Boolean;
-begin
-  Captured := False;
-  try
-    Result := ExecAndCaptureOutput(
-      ExpandConstant('{app}\cortex.exe'),
-      Parameters,
-      ExpandConstant('{app}'),
-      SW_HIDE,
-      ewWaitUntilTerminated,
-      ResultCode,
-      Output
-    );
-    Captured := Result and not Output.Error;
-  except
-    { Raised when the redirection cannot be set up, before anything runs. }
-    Log('cortex setup output capture failed: ' + GetExceptionMessage);
-    Result := Exec(
-      ExpandConstant('{app}\cortex.exe'),
-      Parameters,
-      ExpandConstant('{app}'),
-      SW_HIDE,
-      ewWaitUntilTerminated,
-      ResultCode
-    );
-  end;
-end;
-
 procedure ReportSetupFailure(
   ResetConfiguration, Captured: Boolean;
   ResultCode: Integer;
@@ -949,7 +842,9 @@ begin
     Parameters := 'setup --yes --clients all --no-index';
   if ResetConfiguration then
     Parameters := Parameters + ' --reset';
-  if not ExecCortexSetup(Parameters, ResultCode, Output, Captured) then
+  if not ExecCortexSetup(
+    ExpandConstant('{app}\cortex.exe'), Parameters, ResultCode, Output, Captured
+  ) then
   begin
     MarkSetupFailure('Could not start cortex.exe.');
     Exit;

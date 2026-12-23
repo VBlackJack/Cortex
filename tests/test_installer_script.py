@@ -30,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "packaging" / "windows" / "cortex-installer.iss"
 UPGRADE_GUARD = ROOT / "packaging" / "windows" / "upgrade-guard.iss"
 SETUP_ENVIRONMENT = ROOT / "packaging" / "windows" / "setup-environment.iss"
+SETUP_OUTPUT = ROOT / "packaging" / "windows" / "setup-output.iss"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 CONVERTER_SOURCE_ARCHIVE = (
     ROOT
@@ -639,7 +640,7 @@ def _setup_prefix(script: str, name: str) -> str:
 def test_installer_reads_the_lines_cortex_setup_prints(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    script = INSTALLER.read_text(encoding="utf-8")
+    script = SETUP_OUTPUT.read_text(encoding="utf-8")
     result = setup_wizard.SetupResult(
         config_created=False,
         indexed=False,
@@ -677,14 +678,18 @@ def test_installer_reads_the_lines_cortex_setup_prints(
 
 def test_installer_shows_why_setup_failed_and_what_it_left_out() -> None:
     script = INSTALLER.read_text(encoding="utf-8")
-    run = _between(script, "function ExecCortexSetup", "procedure RunProfileApply")
+    output = SETUP_OUTPUT.read_text(encoding="utf-8")
+    capture = output[output.index("function ExecCortexSetup") :]
+    run = _between(script, "procedure RunCortexSetup", "procedure RunProfileApply")
     failure = _between(script, "procedure ReportSetupFailure", "procedure RunCortexSetup")
-    remark = _between(script, "function IsSetupRemark", "function SetupLines")
+    remark = _between(output, "function IsSetupRemark", "function SetupLines")
     finished = _between(script, "procedure CurPageChanged", "procedure DeinitializeSetup")
 
-    assert "ExecAndCaptureOutput(" in run
+    assert '#include "setup-output.iss"' in script
+    assert "ExecCortexSetup(" in run
+    assert "ExecAndCaptureOutput(" in capture
     # Without a capture the exit code alone still decides.
-    assert "except" in run and "Result := Exec(" in run
+    assert "except" in capture and "Result := Exec(" in capture
     assert "LogSetupLines(Output.StdOut);" in run
     assert "SetupRemarks := SetupLines(Output.StdOut, False);" in run
     assert "if ResetConfiguration and not Reset then" in failure
@@ -728,7 +733,7 @@ def test_installer_says_closed_sessions_without_a_number() -> None:
 
 
 def test_installer_shows_the_whole_refusal_of_a_long_path(tmp_path: Path) -> None:
-    script = INSTALLER.read_text(encoding="utf-8")
+    script = SETUP_OUTPUT.read_text(encoding="utf-8")
     found = re.search(r"^\s*SetupShownLineLength = (\d+);", script, re.MULTILINE)
     assert found is not None
     environ = {"LOCALAPPDATA": str(tmp_path)}

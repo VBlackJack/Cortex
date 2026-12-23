@@ -91,6 +91,7 @@ Filename: "{app}\{#GuardCortexExe}"; Parameters: "--environment ""{code:DataDir}
 #include "upgrade-guard.iss"
 #include "setup-environment.iss"
 #include "section-list.iss"
+#include "setup-output.iss"
 
 const
   HoldPollMs = 100;
@@ -161,6 +162,36 @@ begin
   Result := PrepareUpgrade;
 end;
 
+{ Reads a stand-in for cortex setup the way the product installer does. }
+procedure ReadSetupStandIn;
+var
+  Output: TExecOutput;
+  Captured: Boolean;
+  ResultCode: Integer;
+begin
+  if ExpandConstant('{param:SETUPSTUB|}') = '' then
+    Exit;
+  if not ExecCortexSetup(
+    ExpandConstant('{param:SETUPSTUB|}'),
+    ExpandConstant('{param:STUBEXIT|0}') + ' "' +
+      AddBackslash(DataDir('')) + 'grandchild.pid"',
+    ResultCode, Output, Captured
+  ) then
+  begin
+    Log('Stand-in not started');
+    Exit;
+  end;
+  Log('Stand-in exit code: ' + IntToStr(ResultCode));
+  if not Captured then
+    Exit;
+  LogSetupLines(Output.StdOut);
+  LogSetupLines(Output.StdErr);
+  if ResetWasDone(Output.StdOut) then
+    Log('Reset done: yes');
+  Log('Failures shown: <' + SetupLines(Output.StdOut, True) + '>');
+  Log('Remarks shown: <' + SetupLines(Output.StdOut, False) + '>');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   Blocked: String;
@@ -189,6 +220,7 @@ begin
     SetSetupVariable('CORTEX_INDEX_SECTIONS', 'notes');
     SetSetupVariable('CORTEX_SERVER_MODE', 'shared');
     RestoreSetupVariables;
+    ReadSetupStandIn;
   end;
 end;
 

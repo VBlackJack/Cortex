@@ -39,6 +39,9 @@ ROOT: Final[Path] = Path(__file__).resolve().parents[1]
 WINDOWS_PACKAGING: Final[Path] = ROOT / "packaging" / "windows"
 REHEARSAL_SCRIPT: Final[Path] = WINDOWS_PACKAGING / "upgrade-rehearsal.iss"
 PROGRAM_SOURCE: Final[Path] = ROOT / "tests" / "fixtures" / "installer_rehearsal" / "program.cs"
+SETUP_STAND_IN_SOURCE: Final[Path] = PROGRAM_SOURCE.with_name("setup_output.cs")
+# Far below the lifetime of the child that holds the output open.
+SETUP_WITH_HELD_OUTPUT_SECONDS: Final[int] = 30
 REQUIRE_VARIABLE: Final[str] = "CORTEX_REQUIRE_INSTALLER_REHEARSAL"
 
 CORTEX_EXE: Final[str] = "rh-cortex.exe"
@@ -691,6 +694,7 @@ def test_product_installer_compiles(tmp_path: Path) -> None:
         "upgrade-guard.iss",
         "setup-environment.iss",
         "section-list.iss",
+        "setup-output.iss",
     ):
         shutil.copy2(WINDOWS_PACKAGING / name, packaging)
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
@@ -726,3 +730,64 @@ def test_product_installer_compiles(tmp_path: Path) -> None:
     )
 
     assert (tmp_path / "output" / "Cortex-Setup.exe").is_file()
+
+
+@pytest.fixture(scope="module")
+def setup_stand_in(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    program = tmp_path_factory.mktemp("setup-stand-in") / "rh-setup-output.exe"
+    _run_checked(
+        [str(CSC), "/nologo", "/target:exe", f"/out:{program}", str(SETUP_STAND_IN_SOURCE)]
+    )
+    return program
+
+
+def _is_running(process_id: int) -> bool:
+    completed = subprocess.run(  # noqa: S603
+        ["tasklist", "/NH", "/FI", f"PID eq {process_id}"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=True,
+        timeout=SETUP_TIMEOUT_SECONDS,
+    )
+    return str(process_id) in completed.stdout.split()
+
+
+@pytest.mark.parametrize("exit_code", [1, 0], ids=["failed", "succeeded"])
+def test_setup_reads_the_output_without_waiting_for_the_children(
+    installers: Installers, sandbox: Sandbox, setup_stand_in: Path, exit_code: int
+) -> None:
+    pid_file = sandbox.data / "grandchild.pid"
+    started = time.monotonic()
+    try:
+        code, log = sandbox.run(
+            installers.new, f"/SETUPSTUB={setup_stand_in}", f"/STUBEXIT={exit_code}"
+        )
+        elapsed = time.monotonic() - started
+        # The point of the test: the child still holds the output at this time.
+        assert _is_running(int(pid_file.read_text(encoding="ascii")))
+    finally:
+        if pid_file.is_file():
+            subprocess.run(  # noqa: S603
+                ["taskkill", "/F", "/PID", pid_file.read_text(encoding="ascii")],  # noqa: S607
+                capture_output=True,
+                check=False,
+                timeout=SETUP_TIMEOUT_SECONDS,
+            )
+
+    assert code == 0, log
+    assert elapsed < SETUP_WITH_HELD_OUTPUT_SECONDS, log
+    failure = "[FAIL] vscode: acc\u00e8s refus\u00e9 \u00e0 C:\\Users\\Zo\u00e9"
+    warning = "[WARN] " + "x" * 400 + " fin \u00e9t\u00e9"
+    assert f"Stand-in exit code: {exit_code}" in log
+    for line in (
+        failure,
+        warning,
+        "[SKIP not installed] cursor: client not installed",
+        "journal: d\u00e9j\u00e0 vu",
+        "child: holds the output",
+    ):
+        assert f"cortex setup: {line}" in log
+    assert "Reset done: yes" in log
+    assert f"Failures shown: <{failure}>" in log
+    assert f"Remarks shown: <{warning[:300]}...>" in log
