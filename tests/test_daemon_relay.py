@@ -1046,6 +1046,37 @@ async def test_the_exit_of_an_earlier_start_does_not_stop_the_next_attempt(
     assert await relay.connect() is connection
 
 
+async def test_a_former_service_still_alive_does_not_block_the_next_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A draining service releases its lock long before its process ends."""
+    _simulated_time(monkeypatch)
+    relay = _relay(tmp_path)
+    connection = _Connection()
+    started: list[_Process] = []
+    state = {"up": False}
+
+    def spawn(_environ: Any) -> _Process:
+        started.append(_Process(None))
+        state["up"] = True
+        return started[-1]
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        if not state["up"]:
+            raise EndpointUnavailableError("not listening")
+        return connection, _reply(configuration=configuration_fingerprint(relay._environ))
+
+    monkeypatch.setattr(daemon_relay, "spawn_detached_daemon", spawn)
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+    assert await relay.connect() is connection
+    assert len(started) == 1
+
+    state["up"] = False  # the service is lost, its lock is free, its process lives on
+
+    assert await relay.connect() is connection
+    assert len(started) == 2
+
+
 async def test_a_foreign_endpoint_after_a_loss_gives_the_private_server_at_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
