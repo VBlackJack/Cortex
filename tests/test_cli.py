@@ -386,3 +386,39 @@ def test_root_help_and_version_still_exit_zero(option: str) -> None:
     with pytest.raises(SystemExit) as raised:
         cli.main([option])
     assert raised.value.code == 0
+
+
+@pytest.mark.parametrize("setting", ['mode = "private"', "idle_timeout_seconds = -1"])
+def test_serve_with_invalid_settings_says_so_in_one_line(tmp_path: Path, setting: str) -> None:
+    roaming = tmp_path / "roaming"
+    (roaming / "Cortex").mkdir(parents=True)
+    (roaming / "Cortex" / "config.toml").write_text(
+        f"schema_version = 1\n[server]\n{setting}\n", encoding="utf-8"
+    )
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("CORTEX_")
+    }
+    environment.update(
+        APPDATA=str(roaming),
+        LOCALAPPDATA=str(tmp_path / "local"),
+        USERPROFILE=str(tmp_path / "home"),
+        HOME=str(tmp_path / "home"),
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "cli", "serve"],
+        cwd=Path(cli.__file__).parent,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert completed.returncode == EXIT_INVALID_INPUT
+    assert completed.stdout == ""
+    lines = completed.stderr.splitlines()
+    assert len(lines) == 1, completed.stderr
+    assert lines[0].startswith("Cortex server error: ")
+    assert setting.split()[0] in lines[0]

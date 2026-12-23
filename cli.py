@@ -175,6 +175,21 @@ def _serve_mode() -> str:
         return SERVER_MODE_PER_CLIENT
 
 
+def _run_server() -> int:
+    """Serve one stdio session in this process."""
+    from user_config import CortexConfigError
+
+    try:
+        from server import run_stdio
+    except CortexConfigError as exc:
+        # Standard output belongs to the protocol.
+        sys.stderr.write(f"Cortex server error: {exc}\n")
+        return EXIT_INVALID_INPUT
+
+    run_stdio()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the root parser: the version flag and one bare entry per subcommand.
 
@@ -292,10 +307,7 @@ def _dispatch(namespace: argparse.Namespace, arguments: list[str]) -> int:
     activate_if_embedded()
 
     if namespace.command == "serve":
-        from server import run_stdio
-
-        run_stdio()
-        return 0
+        return _run_server()
     if namespace.command == "sync":
         from user_config import CortexConfigError
 
