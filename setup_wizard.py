@@ -35,7 +35,12 @@ from pathlib import Path
 import filelock
 
 import setup_config
-from folder_guard import documents_inside, reset_refusal, same_folder
+from folder_guard import (
+    documents_inside,
+    reset_leftovers,
+    reset_refusal,
+    same_folder,
+)
 from index_contract import ROOT_SECTION
 from section_roots import locate_section
 from setup_config import (
@@ -535,6 +540,8 @@ def _stop_service_and_reset() -> ResetResult:
     if not data_home.is_dir() or setup_config._is_linked_directory(data_home):
         return reset_user_state()
     paths = DaemonPaths.from_environ(environ)
+    # Read while the settings are there: the reset deletes them.
+    foreign, below = reset_leftovers(environ, user_config_path(environ))
     lock = filelock.FileLock(paths.lock, timeout=0)
     try:
         paths.directory.mkdir(parents=True, exist_ok=True)
@@ -544,7 +551,8 @@ def _stop_service_and_reset() -> ResetResult:
     try:
         if _probe_active_locks([data_home / _WRITE_LOCK_NAME]):
             raise CortexConfigError(_RESET_BLOCKED)
-        result = reset_user_state(keep=(DAEMON_DIRECTORY_NAME,))
+        kept = (DAEMON_DIRECTORY_NAME, *(path.name for path in foreign))
+        result = reset_user_state(keep=kept, also=below)
     finally:
         lock.release()
     shutil.rmtree(paths.directory, ignore_errors=True)
@@ -553,6 +561,9 @@ def _stop_service_and_reset() -> ResetResult:
         # Fails, as wanted, while the model payload is there.
         data_home.rmdir()
         removed = True
+    if foreign:
+        # The mark makes Setup show the line on its last page.
+        print(f"[WARN] Kept (not created by Cortex): {', '.join(map(str, foreign))}")
     return replace(result, data_home_removed=removed)
 
 

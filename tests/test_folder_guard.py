@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+import config_command
 import index_record
 import offline_models
 import purge_command
@@ -323,3 +324,49 @@ def test_the_names_of_the_data_home_match_their_writers(home: _Home) -> None:
     }
 
     assert written <= CORTEX_DATA_ENTRIES
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["direct", "nested"])
+def test_a_reset_keeps_and_names_what_cortex_did_not_create(
+    home: _Home, nested: bool, capsys: pytest.CaptureFixture[str]
+) -> None:
+    note = home.note(home.data_home / "my-notes")
+    chroma = home.data_home / ("indexes/vectors" if nested else "vectors")
+    chroma.mkdir(parents=True)
+    (chroma / "chroma.sqlite3").write_text("index", encoding="utf-8")
+    home.write(home.settings(home.outside, f"chroma_path = {json.dumps(str(chroma))}\n"))
+
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+
+    out = capsys.readouterr().out
+    assert note.read_text(encoding="utf-8") == _NOTE
+    assert not home.index.exists() and not chroma.exists()
+    [line] = [line for line in out.splitlines() if "Kept (not created by Cortex)" in line]
+    assert line.startswith("[WARN] ")
+    assert str(note.parent) in line
+    assert (str(home.data_home / "indexes") in line) is nested
+    assert str(home.data_home / "vectors") not in line
+
+
+def test_a_folder_that_does_not_answer_does_not_stop_a_reset(
+    home: _Home, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old = str(home.root / "share" / "docs")
+    home.write(home.settings(old))
+    realpath = os.path.realpath
+
+    def refused(path: str, *, strict: bool = False) -> str:
+        if "share" in str(path):
+            raise OSError(22, "The user name or password is incorrect", str(path), 1326)
+        return realpath(path, strict=strict)
+
+    monkeypatch.setattr(os.path, "realpath", refused)
+    monkeypatch.setenv("CORTEX_KB_PATH", old)
+
+    assert config_command.main(["set", "--kb-path", str(home.outside)]) == 0
+    assert "CORTEX_KB_PATH is set to" in capsys.readouterr().out
+
+    monkeypatch.delenv("CORTEX_KB_PATH")
+    home.write(home.settings(old))
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+    assert not home.index.exists()

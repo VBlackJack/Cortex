@@ -174,8 +174,11 @@ _CORTEX_TABLE_NAME: Final = "mcp_servers.cortex"
 _CORTEX_SUBTABLE_RE = re.compile(r"^\s*\[\[?\s*mcp_servers\s*\.\s*cortex\s*\.")
 _TOML_ASSIGNMENT_RE = re.compile(r"^(\s*)(command|args)(\s*=).*$")
 _TOML_BOM: Final = codecs.BOM_UTF8.decode("utf-8")
-_JSON_STRING_RE = re.compile(r'"(?:\\.|[^"\\\n])*"')
-_JSON_COMMENT_RE = re.compile(r"//|/\*")
+# A string, which is kept, or what VS Code also accepts around it: a comment, then
+# a comma before a closing bracket.
+_JSON_STRING = r'("(?:\\.|[^"\\\n])*")'
+_JSON_COMMENT_RE = re.compile(_JSON_STRING + r"|//[^\n]*|/\*.*?\*/", re.DOTALL)
+_JSON_TRAILING_COMMA_RE = re.compile(_JSON_STRING + r"|,(?=\s*[}\]])")
 # The `claude mcp` commands that change its settings.
 _CLAUDE_WRITING_ACTIONS: Final = frozenset({"add", "remove"})
 # What `claude mcp remove` answers when there is nothing to remove. Any other
@@ -188,6 +191,10 @@ _CLAUDE_NOT_FOUND_RE = re.compile(
 
 class ClientConfigError(RuntimeError):
     """Raised when a client configuration cannot be changed safely."""
+
+
+class _CommentedFileError(ClientConfigError):
+    """A client file with comments needs a change that Cortex does not make."""
 
 
 @dataclass(frozen=True)
@@ -441,6 +448,11 @@ def _read_json_config(path: Path, key: str = "mcpServers") -> dict[str, Any]:
             f"Invalid or unreadable JSON at '{path}': {exc}. Fix or restore the "
             "client configuration, then retry; Cortex did not write anything."
         ) from exc
+    return _checked_json_config(data, path, key)
+
+
+def _checked_json_config(data: object, path: Path, key: str) -> dict[str, Any]:
+    """Return `data` when it has the shape of a client configuration."""
     if not isinstance(data, dict):
         raise ClientConfigError(
             f"Invalid JSON root at '{path}': expected an object. Cortex did not "
@@ -453,6 +465,32 @@ def _read_json_config(path: Path, key: str = "mcpServers") -> dict[str, Any]:
             "did not write anything."
         )
     return data
+
+
+def _read_commented_config(path: Path, key: str) -> dict[str, Any] | None:
+    """Read a file with comments, or return None when it is not one.
+
+    What is read this way is never written back: the comments would be lost.
+    """
+    text = _readable_text(path)
+    if text is None or not any(m.group(1) is None for m in _JSON_COMMENT_RE.finditer(text)):
+        return None
+    bare = _JSON_COMMENT_RE.sub(lambda m: m.group(1) or " ", text)
+    bare = _JSON_TRAILING_COMMA_RE.sub(lambda m: m.group(1) or "", bare)
+    try:
+        return _checked_json_config(json.loads(bare), path, key)
+    except (json.JSONDecodeError, ClientConfigError):
+        return None
+
+
+def _is_registered_entry(current: object, entry: Mapping[str, Any]) -> bool:
+    """True when `current` starts the same server as `entry`."""
+    return (
+        isinstance(current, Mapping)
+        and isinstance(current.get("args"), list)
+        and current.get("command") == entry.get("command")
+        and current["args"] == list(entry.get("args", []))
+    )
 
 
 def _read_toml_config(path: Path) -> tuple[str, dict[str, Any]]:
@@ -814,10 +852,14 @@ def _prepare_file_target(target: ClientTarget) -> bytes | None:
         try:
             config = _read_json_config(config_path, key)
         except ClientConfigError as exc:
-            if not _holds_comments(config_path):
+            commented = _read_commented_config(config_path, key)
+            if commented is None:
                 raise
+            servers = commented.get(key) or {}
+            if _is_registered_entry(servers.get("cortex"), target.entry):
+                return None
             entry = json.dumps({"cortex": dict(target.entry)}, ensure_ascii=False)
-            raise ClientConfigError(
+            raise _CommentedFileError(
                 f"Cortex does not edit a file with comments: '{config_path}'. Add "
                 f"this entry by hand under \"{key}\": {entry}. "
                 "Cortex did not write anything."
@@ -845,13 +887,27 @@ def _prepare_file_unregistration(target: ClientTarget) -> bytes | None:
     try:
         if target.config_format in ("json", "json-servers"):
             key = _json_servers_key(target.config_format)
-            return _json_without_entry(_read_json_config(config_path, key), key)
+            try:
+                config = _read_json_config(config_path, key)
+            except ClientConfigError as exc:
+                commented = _read_commented_config(config_path, key)
+                if commented is None:
+                    raise
+                if "cortex" not in (commented.get(key) or {}):
+                    return None
+                raise _CommentedFileError(
+                    f"Cortex does not edit a file with comments: '{config_path}'. "
+                    "Remove the Cortex entry by hand. Cortex did not write anything."
+                ) from exc
+            return _json_without_entry(config, key)
         if target.config_format.startswith("toml-table:"):
             text, parsed = _read_toml_config(config_path)
             body = text.removeprefix(_TOML_BOM)
             return _with_mark_of(
                 text, _toml_without_entry(body, parsed, path=config_path)
             )
+    except _CommentedFileError:
+        raise
     except ClientConfigError:
         if _cannot_hold_cortex(config_path):
             return None
@@ -879,14 +935,6 @@ def _readable_text(path: Path) -> str | None:
 def _cannot_hold_cortex(path: Path) -> bool:
     text = _readable_text(path)
     return text is not None and "cortex" not in text.casefold()
-
-
-def _holds_comments(path: Path) -> bool:
-    """Tell whether a file that is not JSON has comments outside its strings."""
-    text = _readable_text(path)
-    return text is not None and bool(
-        _JSON_COMMENT_RE.search(_JSON_STRING_RE.sub('""', text))
-    )
 
 
 def _register_file_target(target: ClientTarget, content: bytes | None) -> ClientResult:
@@ -1053,6 +1101,14 @@ def _registered_clients(
 
 def _skipped_client(target: ClientTarget, error: Exception) -> ClientResult:
     """Describe one client left untouched while the others are processed."""
+    if isinstance(error, _CommentedFileError):
+        # Setup cuts a long line: one instruction, and no entry to read halfway.
+        return ClientResult(
+            target.name,
+            "SKIP",
+            "the file has comments, so Cortex does not edit it. Run "
+            f"`cortex register --clients {target.name}` to see the entry to add by hand.",
+        )
     reason = str(error)
     for note in _NOTHING_WRITTEN_NOTES:
         reason = reason.replace(note, ".")
@@ -1259,20 +1315,27 @@ def _is_linked_directory(path: Path) -> bool:
     return path.is_symlink() or is_junction()
 
 
-def _reset_data_home(data_target: Path, keep: Sequence[str] = ()) -> bool:
+def _reset_data_home(
+    data_target: Path, keep: Sequence[str] = (), also: Sequence[Path] = ()
+) -> bool:
     """Remove generated state but keep the installer-owned model payload.
 
     Returns whether anything was removed. The data home itself is removed only
     when nothing remains in it.
     """
     removed = False
-    for child in data_target.iterdir():
-        if child.name == MODEL_CACHE_DIRNAME or child.name in keep:
-            continue
+    targets = [
+        child
+        for child in data_target.iterdir()
+        if child.name != MODEL_CACHE_DIRNAME and child.name not in keep
+    ]
+    for child in (*targets, *also):
         if child.is_dir() and not _is_linked_directory(child):
             shutil.rmtree(child)
-        else:
+        elif child.exists() or child.is_symlink():
             child.unlink()
+        else:
+            continue
         removed = True
     if not any(data_target.iterdir()):
         data_target.rmdir()
@@ -1286,10 +1349,12 @@ def reset_user_state(
     data_home: Path | None = None,
     environ: Mapping[str, str] | None = None,
     keep: Sequence[str] = (),
+    also: Sequence[Path] = (),
 ) -> ResetResult:
     """Delete only Cortex's generated state, never the knowledge-base folder.
 
-    ``keep`` names further entries of the data home to leave in place.
+    ``keep`` names further entries of the data home to leave in place, and
+    ``also`` lists files of Cortex that lie inside one of them.
     """
     values = dict(os.environ if environ is None else environ)
     config_target, data_target = _guard_reset_paths(
@@ -1317,7 +1382,7 @@ def reset_user_state(
     config_removed = False
     try:
         if data_target.exists():
-            data_home_removed = _reset_data_home(data_target, keep)
+            data_home_removed = _reset_data_home(data_target, keep, also)
         if config_target.exists() or config_target.is_symlink():
             config_target.unlink()
             config_removed = True
@@ -1563,7 +1628,13 @@ def _entry_from_file(target: ClientTarget) -> Mapping[str, Any] | None:
     config_path = _file_config_path(target)
     if target.config_format in ("json", "json-servers"):
         key = _json_servers_key(target.config_format)
-        config = _read_json_config(config_path, key)
+        try:
+            config = _read_json_config(config_path, key)
+        except ClientConfigError:
+            commented = _read_commented_config(config_path, key)
+            if commented is None:
+                raise
+            config = commented
         servers = config.get(key, {})
     else:
         _, config = _read_toml_config(config_path)

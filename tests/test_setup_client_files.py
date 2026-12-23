@@ -290,7 +290,8 @@ def test_a_refused_write_leaves_no_backup(
     "content,status",
     [
         ('{ // my servers\n "servers": {} }', "OK"),
-        ('{ // servers of CORTEX\n "servers": {} }', "FAIL"),
+        # A file with comments is read: a comment is not an entry.
+        ('{ // servers of CORTEX\n "servers": {} }', "OK"),
     ],
 )
 def test_removal_from_an_unreadable_file_without_cortex_is_done_already(
@@ -401,3 +402,101 @@ def test_a_claude_command_that_cannot_be_started_left_everything(tmp_path: Path)
     claude = _register(tmp_path, "all", which=_claude, runner=runner)["claude-code"]
 
     assert claude.message.startswith("the Claude CLI user scope was left unchanged: ")
+
+
+def _commented(command: str, script: str, *, key: str = "mcpServers") -> str:
+    entry = json.dumps({"command": command, "args": [script]})
+    return (
+        "{\n  // my own servers, see https://example.test/doc\n"
+        f'  "{key}": {{\n'
+        '    "other": {"url": "https://example.test//x, }"}, /* kept */\n'
+        f'    "cortex": {entry},\n'
+        "  },\n}\n"
+    )
+
+
+def _right_entry(root: Path) -> str:
+    registry = setup_config.client_registry(
+        sys.executable,
+        environ={"APPDATA": str(root / "roaming")},
+        home=root / "home",
+        which=lambda _name: None,
+    )
+    entry = registry["cursor"].entry
+    return _commented(str(entry["command"]), str(entry["args"][0]))
+
+
+@pytest.mark.parametrize("clients", ["cursor", "all", "registered"])
+def test_a_right_entry_in_a_file_with_comments_is_already_registered(
+    tmp_path: Path, clients: str
+) -> None:
+    content = _right_entry(tmp_path).encode("utf-8")
+    cursor = _cursor(tmp_path, content)
+
+    result = _register(tmp_path, clients)["cursor"]
+    checked = _run(setup_config.check_clients, tmp_path, clients)["cursor"]
+
+    assert (result.status, result.message) == ("OK", "already registered")
+    assert checked.status == "OK", checked.message
+    assert cursor.read_bytes() == content
+    assert [path.name for path in cursor.parent.iterdir()] == ["mcp.json"]
+
+
+@pytest.mark.parametrize("clients", ["all", "registered"])
+def test_a_wrong_entry_in_a_file_with_comments_gets_one_short_instruction(
+    tmp_path: Path, clients: str
+) -> None:
+    content = _commented("gone.exe", "gone.py").encode("utf-8")
+    cursor = _cursor(tmp_path, content)
+
+    result = _register(tmp_path, clients)["cursor"]
+    checked = _run(setup_config.check_clients, tmp_path, clients)["cursor"]
+
+    line = f"[SKIP] cursor: {result.message}"
+    assert result.status == "SKIP"
+    assert len(line) <= 300
+    assert "`cortex register --clients cursor`" in line
+    assert str(cursor) not in line and "{" not in line
+    assert (checked.status, checked.message) == (
+        "FAIL",
+        "Server command does not exist: 'gone.exe'",
+    )
+    assert cursor.read_bytes() == content
+
+
+def test_the_explicit_command_shows_the_entry_to_add(tmp_path: Path) -> None:
+    content = _commented("gone.exe", "gone.py").encode("utf-8")
+    cursor = _cursor(tmp_path, content)
+
+    result = _register(tmp_path, "cursor")["cursor"]
+
+    assert result.status == "FAIL"
+    assert '"cortex": {"command": ' in result.message
+    assert cursor.read_bytes() == content
+
+
+def test_an_entry_in_a_file_with_comments_is_removed_by_hand(tmp_path: Path) -> None:
+    content = _commented("gone.exe", "gone.py").encode("utf-8")
+    cursor = _cursor(tmp_path, content)
+
+    result = _unregister(tmp_path, "cursor")["cursor"]
+
+    assert result.status == "FAIL"
+    assert "Remove the Cortex entry by hand" in result.message
+    assert cursor.read_bytes() == content
+
+
+@pytest.mark.parametrize(
+    "content",
+    ['{ // mine\n "mcpServers": [] }', '{ // mine\n "mcpServers": {', "{ /* open"],
+)
+def test_a_file_that_is_not_json_even_without_its_comments_stays_invalid(
+    tmp_path: Path, content: str
+) -> None:
+    cursor = _cursor(tmp_path, content)
+
+    checked = _run(setup_config.check_clients, tmp_path, "cursor")["cursor"]
+
+    assert checked.status == "FAIL"
+    assert checked.message.startswith("Invalid or unreadable JSON")
+    assert cursor.read_text(encoding="utf-8") == content
