@@ -238,8 +238,8 @@ historical scripts:
 
 ```powershell
 cortex setup [--clients all] [--no-index] [--reset] [--yes]
-cortex sync [section] [--json]
-cortex search QUERY [--section SECTION] [--top-k N]
+cortex sync [section] [--json] [--verbose]
+cortex search QUERY [--section SECTION] [--top-k N] [--verbose]
 cortex status [--json]
 cortex sections [add NAME [--folder PATH] | remove NAME]
 cortex config [get|set|roots|set-root|clear-root|server|set-server-mode]
@@ -257,10 +257,21 @@ cortex check [--clients all]
 operational logs remain on stderr. Its process exit code is `0` for a successful
 sync, `1` for a partial or failed sync, `2` when a writer lock is unavailable,
 and `6` for invalid input or configuration. Search is not available in JSON
-mode. Without `--json`, the human-facing sync keeps its log output but returns
-the same exit codes: a partial or failed sync no longer exits `0`. Ctrl+C
-exits `130` without a traceback. `cortex sync --search` remains accepted as an
-alias of `cortex search`.
+mode. Without `--json`, the sync words its result for a person and returns the
+same exit codes: a partial or failed sync no longer exits `0`. While it runs, a
+running count is written on stderr; the result goes to stdout, and a failure or
+a lock to stderr. The log lines go to the log file only, and `--verbose` also
+shows them. Ctrl+C exits `130` without a traceback. `cortex sync --search`
+remains accepted as an alias of `cortex search`.
+
+```text
+Updated 35 files, removed 2, nothing to do for 1410, in 12 s.
+2 problems:
+  procedures              its folder is missing. Older content from it is still searchable. (D:\Notes\procedures)
+  operations/guide.pdf    could not be read. Its older version, if there is one, is still searchable.
+Next: restore the folder, or run: cortex sections remove procedures
+Details: C:\Users\me\AppData\Local\Cortex\logs\cortex.log
+```
 
 The report's `status`, `indexes` and `recommendation` follow from the kind of
 each error code. The kind is not a field of the report; the most serious kind
@@ -277,15 +288,17 @@ To empty an index on purpose, for example after removing every document from
 the knowledge folder, run `cortex purge --keep-config --keep-credentials`.
 
 Without `--json`, a run that ends with a recommendation other than `none`
-writes one `Cortex sync recommendation:` line on stderr saying what to do.
+writes one `Next:` line saying what to do, after the list of problems.
 
 `cortex setup` chains init, index and client registration in a single call (see
 [Setup](setup.md#one-command-setup)).
 
 ## Bounded local logs
 
-Each Cortex process keeps the stderr output expected by MCP clients and also
-writes to `%LOCALAPPDATA%\Cortex\logs\cortex.log`. Rotation is bounded to 5 MB
+Each Cortex process writes to `%LOCALAPPDATA%\Cortex\logs\cortex.log` and keeps
+the stderr output expected by MCP clients. The text form of `cortex sync` and
+`cortex search` is the exception: its log lines go to the file only, unless
+`--verbose` is given. Rotation is bounded to 5 MB
 per file and 5 backups. The logs never contain document or chunk text: only
 paths, statuses, errors and operational counters.
 

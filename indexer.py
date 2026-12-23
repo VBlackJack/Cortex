@@ -86,6 +86,12 @@ from confluence_writer.constants import (  # noqa: E402
     EXIT_OK,
 )
 from confluence_writer.progress import emit_progress  # noqa: E402
+from console_report import (  # noqa: E402
+    PROGRESS_STEPS,
+    ProgressLine,
+    UpdateContext,
+    render_update,
+)
 from data_home import CortexDataHomeError, ensure_index_location  # noqa: E402
 from embedding_fingerprint import (  # noqa: E402
     EmbeddingFingerprintMismatchError,
@@ -119,7 +125,6 @@ from lexical_index import LexicalIndex, prepare_lexical_index  # noqa: E402
 from reranker import rerank_fused_hits, warmup_reranker  # noqa: E402
 from section_roots import section_root  # noqa: E402
 from sync_contract import (  # noqa: E402
-    SYNC_RECOMMENDATION_ADVICE,
     SyncError,
     SyncErrorLog,
     SyncIndexes,
@@ -1079,16 +1084,11 @@ def _emit_indexation_progress(current: int, total: int) -> None:
     emit_progress("indexation", current, total)
 
 
-# Human runs log the counter about ten times per domain instead of once per
-# file, which keeps a large knowledge base readable in a console.
-_PROGRESS_LOG_STEPS = 10
-
-
 def _log_indexation_progress(current: int, total: int) -> None:
-    """Log local indexing counters at coarse steps for a human console."""
+    """Log local indexing counters at coarse steps, not once per file."""
     if total == 0:
         return
-    step = max(1, total // _PROGRESS_LOG_STEPS)
+    step = max(1, total // PROGRESS_STEPS)
     if current == total or current % step == 0:
         log.info("indexing_progress files=%d/%d", current, total)
 
@@ -1207,9 +1207,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "cortex sync") -> int
     # Configure logging only once the arguments are known to be actionable:
     # --help and a usage error exit inside parse_args, and neither should
     # install a process-wide handler on the way out.
-    from cortex_logging import configure_logging
-
-    configure_logging()
+    _configure_cli_logging(console=args.json or args.verbose)
 
     if args.json:
         if args.search is not None:
@@ -1231,14 +1229,59 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "cortex sync") -> int
         _render_search_hits(hits, _lossless_console(sys.stdout))
         return EXIT_OK
 
-    # The human run shares the machine exit contract: a partial or failed
-    # sync must not exit 0, or batch drivers and shortcuts never see it.
-    report, exit_code, failure = run_sync_funnel(args.section, _log_indexation_progress)
-    if failure is not None:
-        sys.stderr.write(f"Cortex sync error: {failure}\n")
-    if report.recommendation != "none":
-        advice = SYNC_RECOMMENDATION_ADVICE[report.recommendation]
-        sys.stderr.write(f"Cortex sync recommendation: {advice}\n")
+    return _run_human_sync(args.section, verbose=args.verbose)
+
+
+def _configure_cli_logging(*, console: bool) -> None:
+    """Start the log of one command; a person reads the result, not the log lines."""
+    from cortex_logging import configure_logging
+
+    if console:
+        configure_logging()
+    else:
+        configure_logging(console=False)
+
+
+def _update_context() -> UpdateContext:
+    """Collect what the words of an update need and its report does not hold."""
+    from cortex_logging import log_file_path
+    from ingestion.config import ingestion_config_path
+
+    documents_root, section_folders = documents_layout()
+    return UpdateContext(
+        documents_root=documents_root,
+        section_folders=section_folders,
+        configured_sections=INCLUDED_SECTIONS,
+        log_path=log_file_path(),
+        ingestion_config_path=ingestion_config_path(),
+    )
+
+
+def _run_human_sync(section: str | None, *, verbose: bool) -> int:
+    """Run sync for a person: a running count, then the result in words."""
+    from time import perf_counter
+
+    # The log lines of --verbose would break a line rewritten in place.
+    line = None if verbose else ProgressLine(sys.stderr)
+
+    def progress(current: int, total: int) -> None:
+        _log_indexation_progress(current, total)
+        if line is not None:
+            line.update(current, total)
+
+    started = perf_counter()
+    try:
+        # The human run shares the machine exit contract: a partial or failed
+        # sync must not exit 0, or batch drivers and shortcuts never see it.
+        report, exit_code, failure = run_sync_funnel(section, progress)
+    finally:
+        if line is not None:
+            line.erase()
+    result = render_update(
+        report, _update_context(), seconds=perf_counter() - started, failure=failure
+    )
+    stream = sys.stderr if result.on_error else _lossless_console(sys.stdout)
+    stream.write(result.text + "\n")
     return exit_code
 
 
@@ -1280,7 +1323,6 @@ def search_main(
     prog: str = "cortex search",
 ) -> int:
     """Run one console search: the debugging twin of the cortex_search tool."""
-    from cortex_logging import configure_logging
     from search_command import QUERY_LIMIT, build_parser, emit_search
 
     parser = build_parser(prog)
@@ -1288,7 +1330,7 @@ def search_main(
 
     if not args.query.strip() or len(args.query) > QUERY_LIMIT:
         parser.error(f"query must contain between 1 and {QUERY_LIMIT} characters")
-    configure_logging()
+    _configure_cli_logging(console=args.json or args.verbose)
     if args.json:
         return emit_search(args.query, args.section, args.top_k, args.source_kind,
                            retrieval_mode=args.retrieval_mode)

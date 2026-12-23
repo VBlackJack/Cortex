@@ -71,6 +71,9 @@ def build_parser(prog: str = "cortex search") -> argparse.ArgumentParser:
         "--retrieval-mode", choices=RETRIEVAL_MODES, default=DEFAULT_RETRIEVAL_MODE,
         help="Search strategy: hybrid (default), vector, or rerank",
     )
+    parser.add_argument(
+        "--verbose", action="store_true", help="Also show the technical log lines"
+    )
     return parser
 
 

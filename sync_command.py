@@ -49,6 +49,9 @@ def build_parser(prog: str = "cortex sync") -> argparse.ArgumentParser:
         action="store_true",
         help="Emit the machine-readable sync report on stdout (Companion contract)",
     )
+    parser.add_argument(
+        "--verbose", action="store_true", help="Also show the technical log lines"
+    )
     return parser
 
 

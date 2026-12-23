@@ -253,8 +253,8 @@ d'entrée que les scripts historiques :
 
 ```powershell
 cortex setup [--clients all] [--no-index] [--reset] [--yes]
-cortex sync [section] [--json]
-cortex search QUERY [--section SECTION] [--top-k N]
+cortex sync [section] [--json] [--verbose]
+cortex search QUERY [--section SECTION] [--top-k N] [--verbose]
 cortex status [--json]
 cortex sections [add NAME [--folder PATH] | remove NAME]
 cortex config [get|set|roots|set-root|clear-root|server|set-server-mode]
@@ -273,10 +273,22 @@ tandis que les journaux opérationnels restent sur stderr. Son code de sortie
 vaut `0` pour un sync réussi, `1` pour un sync partiel ou en échec, `2` lorsqu'un
 verrou d'écriture est indisponible et `6` pour une entrée ou une configuration
 invalide. La recherche n'est pas disponible en mode JSON. Sans `--json`, le
-sync humain garde sa sortie de journal mais rend les mêmes codes de sortie :
-un sync partiel ou en échec ne se termine plus par `0`. Une interruption par
-Ctrl+C rend `130`, sans trace d'appel. `cortex sync --search` reste accepté
-comme alias de `cortex search`.
+sync formule son résultat pour une personne et rend les mêmes codes de sortie :
+un sync partiel ou en échec ne se termine plus par `0`. Pendant qu'il travaille,
+un compteur s'écrit sur stderr ; le résultat part sur stdout, un échec ou un
+verrou sur stderr. Les lignes de journal ne vont que dans le fichier de log, et
+`--verbose` les affiche aussi. Une interruption par Ctrl+C rend `130`, sans
+trace d'appel. `cortex sync --search` reste accepté comme alias de
+`cortex search`.
+
+```text
+Updated 35 files, removed 2, nothing to do for 1410, in 12 s.
+2 problems:
+  procedures              its folder is missing. Older content from it is still searchable. (D:\Notes\procedures)
+  operations/guide.pdf    could not be read. Its older version, if there is one, is still searchable.
+Next: restore the folder, or run: cortex sections remove procedures
+Details: C:\Users\me\AppData\Local\Cortex\logs\cortex.log
+```
 
 Le `status`, les `indexes` et la `recommendation` du rapport découlent de la
 nature de chaque code d'erreur. Cette nature n'est pas un champ du rapport ; la
@@ -294,15 +306,17 @@ documents du dossier de la base, lancez
 `cortex purge --keep-config --keep-credentials`.
 
 Sans `--json`, un passage qui se termine sur une recommandation autre que `none`
-écrit sur stderr une ligne `Cortex sync recommendation:` qui dit quoi faire.
+écrit, après la liste des problèmes, une ligne `Next:` qui dit quoi faire.
 
 `cortex setup` enchaîne init, index et enregistrement des clients en un appel
 (voir [Installation](setup.md#setup-en-une-commande)).
 
 ## Logs locaux bornés
 
-Chaque processus Cortex conserve la sortie stderr attendue par les clients MCP
-et écrit en plus dans `%LOCALAPPDATA%\Cortex\logs\cortex.log`. La rotation est
+Chaque processus Cortex écrit dans `%LOCALAPPDATA%\Cortex\logs\cortex.log` et
+conserve la sortie stderr attendue par les clients MCP. La forme texte de
+`cortex sync` et de `cortex search` fait exception : ses lignes de journal ne
+vont que dans le fichier, sauf avec `--verbose`. La rotation est
 bornée à 5 Mo par fichier et 5 sauvegardes. Les logs ne contiennent jamais le
 texte des documents ou des chunks : uniquement chemins, statuts, erreurs et
 compteurs opérationnels.

@@ -242,7 +242,7 @@ def test_a_failed_index_is_reported_and_exits_one(
     output = capsys.readouterr().out
     assert code == 1
     assert "[FAIL] index not built: chroma_publication_failed" in output
-    assert "Run the sync again" in output
+    assert "Run cortex sync again" in output
     assert "[OK] index built" not in output
 
 
@@ -610,7 +610,7 @@ def test_a_missing_knowledge_folder_is_not_an_index_with_gaps(
     assert code == 1
     assert "[FAIL] index not built" in output
     assert "X:/gone" in output
-    assert "Fix the configured knowledge-base path" in output
+    assert "Correct the documents folder" in output
     assert "index built" not in output
 
 

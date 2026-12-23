@@ -37,16 +37,20 @@ SOURCE_ERROR_CODES = frozenset({"extraction_failed", "folder_unreadable", "vault
 CONFIGURATION_ERROR_CODES = frozenset(
     {"invalid_configuration", "invalid_section", "section_unavailable", "vault_unavailable"}
 )
-# One sentence per recommendation for the human-mode console.
+# One sentence per recommendation for the human-mode console and the setup.
 SYNC_RECOMMENDATION_ADVICE: Mapping[SyncRecommendation, str] = {
-    "retry_sync": "Run the sync again once the reported index error is resolved.",
-    "repair_lexical": "Repair the lexical index by running the sync again.",
+    "retry_sync": "Run cortex sync again. If it fails again, run: cortex doctor",
+    "repair_lexical": (
+        "Run cortex sync again: it repairs the keyword search. "
+        "If it fails again, run: cortex doctor"
+    ),
     "check_sources": (
-        "Check the listed source files and folders: Cortex could not read them or found them "
-        "empty, and what was already indexed from them is kept."
+        "Check the files and folders named above: they could not be read or are empty. "
+        "What was already indexed from them is still searchable. Then run: cortex sync"
     ),
     "fix_configuration": (
-        "Fix the configured knowledge-base path, section root or setting listed in the errors."
+        "Correct the documents folder (cortex config) or its sections (cortex sections), "
+        "then run: cortex sync"
     ),
     "none": "No action is needed.",
 }

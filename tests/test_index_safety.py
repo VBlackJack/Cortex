@@ -107,7 +107,7 @@ class _Vault:
         monkeypatch.setattr(sync_hash_aware, "SECTION_ROOTS", {})
         monkeypatch.setattr(indexer, "get_client", object)
         monkeypatch.setattr(indexer, "get_collection", lambda _client=None: self.collection)
-        monkeypatch.setattr("cortex_logging.configure_logging", lambda: None)
+        monkeypatch.setattr("cortex_logging.configure_logging", lambda **_kwargs: None)
 
     def lexical_paths(self) -> set[str]:
         return {chunk_id.split("::", 1)[0] for chunk_id in LexicalIndex(self.lexical_path).ids()}

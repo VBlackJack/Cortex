@@ -67,6 +67,7 @@ py-modules = [
   "config",
   "config_command",
   "config_contract",
+  "console_report",
   "cortex_logging",
   "daemon_client",
   "daemon_command",
