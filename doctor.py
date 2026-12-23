@@ -1520,7 +1520,13 @@ def _section(section_id: str, title: str, checks: Sequence[DiagnosticCheck]) -> 
 
 def _status_checks(context: DoctorContext) -> list[DiagnosticCheck]:
     """Say whether the index is up to date, as ``cortex status`` does."""
-    from index_status import build_status, headline, notice_sentence
+    from index_status import (
+        build_status,
+        folder_emptied,
+        headline,
+        notice_sentence,
+        walk_was_cut,
+    )
 
     try:
         report = build_status(
@@ -1532,8 +1538,16 @@ def _status_checks(context: DoctorContext) -> list[DiagnosticCheck]:
         return [_check("index.up_to_date", "UNKNOWN", f"Status could not be read: {exc}")]
     state = report["state"]
     statuses = {"current": "OK", "configuration_invalid": "SKIP"}
+    # What changes the advice for an unknown state, named only when it applies.
+    causes = {"walk_cut": walk_was_cut(report), "folder_emptied": folder_emptied(report)}
     checks = [
-        _check("index.up_to_date", statuses.get(state, "WARN"), headline(report), state=state)
+        _check(
+            "index.up_to_date",
+            statuses.get(state, "WARN"),
+            headline(report),
+            state=state,
+            **{name: True for name, applies in causes.items() if applies},
+        )
     ]
     checks.extend(
         _check(f"index.{notice['code']}", "WARN", notice_sentence(notice), path=notice["detail"])
@@ -1738,6 +1752,9 @@ _FIX_SETUP = "cortex setup"
 _FIX_INSTALL = "install Cortex again (from source: python -m pip install -e .)"
 _FIX_FOLDER = "restore the folder, or change kb_path in the configuration file"
 _FIX_WHEN_LESS_BUSY = "run cortex doctor again when the computer is less busy"
+_FIX_EMPTIED_FOLDER = (
+    "check that the folder holds your documents, or change kb_path in the configuration file"
+)
 
 FixRule = str | Callable[[Mapping[str, Any]], str | None]
 
@@ -1756,9 +1773,14 @@ def _fix_data_home(check: Mapping[str, Any]) -> str:
 
 
 def _fix_up_to_date(check: Mapping[str, Any]) -> str:
-    return {"no_folder": _FIX_SETUP, "folder_missing": _FIX_FOLDER}.get(
-        check["details"].get("state", ""), _FIX_SYNC
-    )
+    details = check["details"]
+    state = details.get("state", "")
+    # An update settles neither a folder too slow to check nor an emptied one.
+    if state == "unknown" and details.get("walk_cut"):
+        return _FIX_WHEN_LESS_BUSY
+    if state == "unknown" and details.get("folder_emptied"):
+        return _FIX_EMPTIED_FOLDER
+    return {"no_folder": _FIX_SETUP, "folder_missing": _FIX_FOLDER}.get(state, _FIX_SYNC)
 
 
 def _fix_write_lock(check: Mapping[str, Any]) -> str:
@@ -1950,7 +1972,7 @@ def _attention(checks: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         ]
     # The status line names what is to update; other warnings that the same
     # command clears would only say it again.
-    if any(c["id"] == "index.up_to_date" for c in found):
+    if any(c["id"] == "index.up_to_date" and _fix_of(c) == _FIX_SYNC for c in found):
         found = [
             c
             for c in found

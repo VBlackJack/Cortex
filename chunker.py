@@ -27,9 +27,9 @@ from chunker_utils import (
     ChunkResult,
     build_contract_metadata,
     compute_hash,
+    file_modified_time,
     get_relative_path,
     get_section,
-    normalize_rfc3339,
     sha256_bytes,
     split_fixed_size,
     storage_metadata,
@@ -264,13 +264,7 @@ def chunk_markdown_file(file_path: Path) -> ChunkResult:
         else content_hash
     )
     captured_at = datetime.now(UTC)
-    try:
-        file_modified_at = normalize_rfc3339(
-            datetime.fromtimestamp(source_stat.st_mtime, UTC)
-        )
-    except (OSError, OverflowError, ValueError):
-        # A date Python refuses (1601, for one) leaves the file without a date.
-        file_modified_at = None
+    file_modified_at = file_modified_time(source_stat.st_mtime)
     contract = build_contract_metadata(
         frontmatter,
         default_source_kind="note",

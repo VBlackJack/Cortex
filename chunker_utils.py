@@ -24,6 +24,7 @@ strict and still refuse offset-less timestamps.
 from __future__ import annotations
 
 import hashlib
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
@@ -112,12 +113,20 @@ def discover_out_of_policy_dirs(
     (a genuinely new section) is never silent.
 
     The policy defaults to the config-derived module constants; callers pass
-    it explicitly to run against a different configuration."""
-    if not kb_root.is_dir():
+    it explicitly to run against a different configuration.
+
+    A folder that cannot be listed, a dropped share for one, gives no name, and an
+    entry that cannot be typed is left out."""
+    # os.path.isdir answers False where Path.is_dir raises.
+    if not os.path.isdir(kb_root):
+        return []
+    try:
+        entries = sorted(kb_root.iterdir())
+    except OSError:
         return []
     result = []
-    for folder in sorted(kb_root.iterdir()):
-        if not folder.is_dir() or folder.name in included_sections:
+    for folder in entries:
+        if not os.path.isdir(folder) or folder.name in included_sections:
             continue
         if is_excluded_path(
             Path(folder.name) / "_probe",
@@ -170,6 +179,14 @@ def normalize_rfc3339(value: Any) -> str | None:
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         return None
     return parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def file_modified_time(timestamp: float) -> str | None:
+    """Return a file date in RFC 3339, None when Python refuses it (1601, for one)."""
+    try:
+        return normalize_rfc3339(datetime.fromtimestamp(timestamp, UTC))
+    except (OSError, OverflowError, ValueError):
+        return None
 
 
 def timestamp_epoch_ms(value: str | None) -> int | None:

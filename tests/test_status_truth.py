@@ -29,7 +29,9 @@ from typing import Any
 
 import pytest
 
-import chunker
+import chunker_pdf
+import chunker_utils
+import doctor
 import index_record
 import index_status
 import indexer
@@ -40,6 +42,7 @@ from chroma_client import create_persistent_client
 from index_contract import CHUNKING_CONTRACT_VERSION, COLLECTION_NAME
 from sync_contract import SyncError
 from sync_hash_aware import empty_sync_stats
+from tests.test_doctor import _checks, _context
 from tests.test_index_safety import _CountingEmbedding
 from tests.test_index_status import (
     _counts,
@@ -211,19 +214,128 @@ def test_a_file_dated_in_the_future_is_current_after_one_update(
     assert installation.status()["state"] == "current"
 
 
+class _AnyDatetime(type):
+    def __instancecheck__(cls, value: object) -> bool:
+        return isinstance(value, datetime)
+
+
+class _RefusingDatetime(datetime, metaclass=_AnyDatetime):
+    """A datetime type that refuses every file date, as Python does for 1601."""
+
+    @classmethod
+    def fromtimestamp(cls, *_args: Any, **_kwargs: Any) -> Any:
+        raise OSError(22, "Invalid argument")
+
+
 def test_a_date_python_refuses_does_not_stop_the_update(
     installation: _Installation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    class Refusing(datetime):
-        @classmethod
-        def fromtimestamp(cls, *_args: Any, **_kwargs: Any) -> Any:
-            raise OSError(22, "Invalid argument")
-
-    monkeypatch.setattr(chunker, "datetime", Refusing)
+    monkeypatch.setattr(chunker_utils, "datetime", _RefusingDatetime)
 
     run = installation.sync()
 
     assert (run.status, run.counters.published_files) == ("succeeded", 3)
+
+
+def test_a_pdf_with_a_refused_date_is_indexed_without_one(
+    installation: _Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    page = SimpleNamespace(extract_text=lambda: "words about the printed report " * 30)
+    document = SimpleNamespace(pages=[page])
+    monkeypatch.setattr(
+        chunker_pdf.pdfplumber, "open", lambda _stream: contextlib.nullcontext(document)
+    )
+    monkeypatch.setattr(chunker_pdf, "KB_PATH", str(installation.kb))
+    path = installation.kb / "knowledge" / "report.pdf"
+    path.write_bytes(b"%PDF")
+    monkeypatch.setattr(chunker_utils, "datetime", _RefusingDatetime)
+
+    result = chunker_pdf.chunk_pdf_file(path)
+
+    assert result.status == "ok"
+    assert "file_modified_at" not in result.chunks[0]["metadata"]
+
+
+# -- Folders outside the sections -----------------------------------------------------
+
+
+def _outside(kb: Path) -> list[str]:
+    return chunker_utils.discover_out_of_policy_dirs(
+        kb, included_sections=frozenset(), excluded_dirs=frozenset(), exclude_files=frozenset()
+    )
+
+
+def test_a_dropped_share_gives_no_folder_outside_the_sections(
+    installation: _Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drop(monkeypatch, installation.kb, lambda: True)
+
+    assert _outside(installation.kb) == []
+
+
+def test_an_entry_that_cannot_be_typed_is_left_out(
+    installation: _Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _drop(monkeypatch, installation.kb / "knowledge", lambda: True)
+
+    assert _outside(installation.kb) == ["projects"]
+
+
+def test_a_folder_that_cannot_be_listed_gives_no_folder(
+    installation: _Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(_self: Path) -> Any:
+        raise OSError(22, "The network name is no longer available", str(installation.kb), 64)
+
+    monkeypatch.setattr(Path, "iterdir", refuse)
+
+    assert _outside(installation.kb) == []
+
+
+# -- The advice of the doctor ----------------------------------------------------------
+
+
+def _doctor_checks(installation: _Installation) -> list[dict[str, Any]]:
+    context = _context(installation.root / "doctor")
+    context.environ = installation.environ
+    context.config_path = installation.config_file
+    return list(_checks(doctor.run_doctor(context)).values())
+
+
+def _up_to_date(checks: list[dict[str, Any]]) -> dict[str, Any]:
+    return next(check for check in checks if check["id"] == "index.up_to_date")
+
+
+def test_the_doctor_does_not_send_a_slow_folder_to_a_sync(
+    installation: _Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation.sync()
+    real = index_status._walk_sources
+    monkeypatch.setattr(index_status, "_walk_sources", lambda config, _budget: real(config, 0))
+
+    check = _up_to_date(_doctor_checks(installation))
+    other = {"id": "freshness.summary", "status": "WARN", "message": "", "details": {}}
+
+    assert doctor._fix_of(check) == "run cortex doctor again when the computer is less busy"
+    # A warning that only a sync clears is not hidden behind other advice.
+    assert doctor._attention([check, other]) == [check, other]
+
+
+def test_the_doctor_asks_to_look_into_an_emptied_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "installation"
+    home.mkdir()
+    installation = _whole_folder(home, monkeypatch, "a.md")
+    installation.sync()
+    (installation.kb / "a.md").unlink()
+
+    check = _up_to_date(_doctor_checks(installation))
+
+    assert doctor._fix_of(check) == (
+        "check that the folder holds your documents, "
+        "or change kb_path in the configuration file"
+    )
 
 
 # -- Files that cannot be read --------------------------------------------------------
