@@ -32,7 +32,7 @@ Paired Companion 2026.1223.00:
 
 Click "Update my documents" in Companion after installing with the combined installer: the index is kept, but the installer does not index. Until that first update ends, Cortex cannot confirm that the index is up to date. Restart your AI tools. If Companion updates every hour, each run now reads your whole documents folder: with a large folder, prefer once a day (page Schedule). A script that reads the answers of the MCP tools must be changed: they are now text only, and the update answers in sentences.
 
-Known limit: an AI tool that stays open can stop getting answers from Cortex when the shared service is lost several times within five minutes (for example after several settings changes in a row) or when another version of Cortex takes it over. Your documents and your index are not affected: close the AI tool completely and open it again. Version 2026.1205.00 has the same limit.
+Known limit: an AI tool that stays open can stop getting answers from Cortex when the shared service is lost several times within five minutes (for example after several settings changes in a row), when it cannot start again in time, or when another version of Cortex takes it over. Your documents and your index are not affected: close the AI tool completely and open it again. Version 2026.1205.00 has the same limit.
 
 <!-- release:2026-1205-00 -->
 ## 2026.1205.00 - 2026-12-05
