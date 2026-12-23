@@ -7,6 +7,8 @@ available in [French](docs/fr/notes-de-version.md) and
 
 ## [Unreleased]
 
+## [2026.1223.00] - 2026-12-23
+
 **Upgrade notes.**
 
 - Update your documents after the install (`cortex sync`, or "Update my documents" in Companion): the installer indexes nothing.
