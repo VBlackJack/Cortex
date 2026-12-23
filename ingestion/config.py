@@ -112,11 +112,11 @@ def ingestion_config_path(environ: Mapping[str, str] | None = None) -> Path:
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
     try:
         # utf-8-sig: several Windows editors write a byte order mark.
         raw = tomllib.loads(path.read_bytes().decode("utf-8-sig"))
+    except FileNotFoundError:
+        return {}
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise IngestionConfigError(
             f"Could not read valid ingestion TOML at '{path}': {exc}"

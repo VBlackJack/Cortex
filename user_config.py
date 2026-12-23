@@ -300,11 +300,12 @@ def _environment_sections(
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
     try:
         # An editor may save the file with a byte order mark, which is accepted.
         data = tomllib.loads(path.read_bytes().decode("utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    # Every other failure, a location that refuses included, is not an absent file.
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise _error(f"Could not read valid TOML: {exc}", path) from exc
     unknown = sorted(set(data) - _ALLOWED_KEYS)
