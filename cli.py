@@ -175,6 +175,19 @@ def _serve_mode() -> str:
         return SERVER_MODE_PER_CLIENT
 
 
+def _run_ingestion(arguments: list[str]) -> int:
+    """Run `cortex ingestion`, which reads the settings once it opens its log."""
+    from user_config import CortexConfigError
+
+    try:
+        from ingestion.cli import main as ingestion_main
+
+        return ingestion_main(arguments)
+    except CortexConfigError as exc:
+        sys.stderr.write(f"Cortex ingestion error: {exc}\n")
+        return EXIT_INVALID_INPUT
+
+
 def _run_server() -> int:
     """Serve one stdio session in this process."""
     from user_config import CortexConfigError
@@ -328,9 +341,7 @@ def _dispatch(namespace: argparse.Namespace, arguments: list[str]) -> int:
 
         return search_main(arguments, prog="cortex search")
     if namespace.command == "ingestion":
-        from ingestion.cli import main as ingestion_main
-
-        return ingestion_main(arguments)
+        return _run_ingestion(arguments)
     if namespace.command == "confluence":
         from confluence_writer.cli import main as confluence_main
 

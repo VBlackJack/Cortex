@@ -17,6 +17,9 @@ from __future__ import annotations
 
 import errno
 import json
+import os
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -191,3 +194,52 @@ def test_sections_refuses_an_unreadable_file(
 
     assert "cannot be read" in capsys.readouterr().err
     assert _unchanged(monkeypatch, path, content)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["profile", "export"],
+        ["profile", "export", "--json"],
+        ["profile", "apply", "{profile}"],
+        ["profile", "apply", "{profile}", "--json"],
+        ["ingestion", "status", "doc"],
+        ["ingestion", "due", "doc"],
+    ],
+)
+def test_command_answers_an_unreadable_settings_file_in_one_line(
+    tmp_path: Path, arguments: list[str]
+) -> None:
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("CORTEX_")
+    }
+    environment.update(
+        APPDATA=str(tmp_path / "roaming"),
+        LOCALAPPDATA=str(tmp_path / "local"),
+        USERPROFILE=str(tmp_path / "home"),
+        HOME=str(tmp_path / "home"),
+    )
+    # A folder where the file should be: every read of it is refused.
+    (tmp_path / "roaming" / "Cortex" / "config.toml").mkdir(parents=True)
+    profile = tmp_path / "team.toml"
+    profile.write_text(
+        'schema_version = 1\nname = "team"\n[knowledge_base]\n'
+        'included_sections = ["knowledge"]\n',
+        encoding="utf-8",
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-m", "cli", *(value.format(profile=profile) for value in arguments)],
+        cwd=Path(config_command.__file__).parent,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    assert completed.returncode == EXIT_INVALID_INPUT, completed.stderr
+    assert completed.stdout == ""
+    assert len(completed.stderr.splitlines()) == 1, completed.stderr
+    assert completed.stderr.startswith(f"Cortex {arguments[0]} error: ")

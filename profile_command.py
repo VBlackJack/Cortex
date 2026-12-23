@@ -66,7 +66,7 @@ from profile_contract import (
     load_profile,
     render_profile_toml,
 )
-from user_config import CortexUserConfig, render_user_config, user_config_path
+from user_config import CortexConfigError, CortexUserConfig, render_user_config, user_config_path
 from user_config_mutation import (
     UserConfigConflictError,
     UserConfigInvalidBaseError,
@@ -922,6 +922,8 @@ def main(
         sys.stderr.write(f"Cortex profile conflict: {exc}\n")
         return EXIT_CONFLICT
     except (
+        # A settings file that cannot be read is bad input, as an invalid one is.
+        CortexConfigError,
         ProfileError,
         UserConfigInvalidBaseError,
         UserConfigMutationError,
@@ -929,7 +931,9 @@ def main(
         ConfluenceConfigError,
     ) as exc:
         sys.stderr.write(f"Cortex profile error: {exc}\n")
-        is_input = isinstance(exc, (ProfileError, UserConfigInvalidBaseError))
+        is_input = isinstance(
+            exc, (CortexConfigError, ProfileError, UserConfigInvalidBaseError)
+        )
         return EXIT_INVALID_INPUT if is_input else EXIT_ERROR
 
     if namespace.json:
