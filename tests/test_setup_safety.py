@@ -23,8 +23,10 @@ import dataclasses
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from collections.abc import Iterator
 from contextlib import suppress
@@ -440,8 +442,11 @@ def running_service(profile: _Profile) -> Iterator[subprocess.Popen[bytes]]:
         ).encode()
     )
     profile.write_index()
+    runtime = None
     if sys.platform != "win32":
-        profile.environ["XDG_RUNTIME_DIR"] = str(profile.root / "run")
+        # Short: the socket path below it is too long under the folder of pytest.
+        runtime = tempfile.mkdtemp(prefix="cx", dir="/tmp")
+        profile.environ["XDG_RUNTIME_DIR"] = runtime
     home = SharedHome(root=profile.root, environ=profile.environ, kb=profile.documents)
     try:
         yield home.start_daemon()
@@ -451,6 +456,8 @@ def running_service(profile: _Profile) -> Iterator[subprocess.Popen[bytes]]:
                 daemon.kill()
             with suppress(subprocess.TimeoutExpired):
                 daemon.wait(30)
+        if runtime is not None:
+            shutil.rmtree(runtime, ignore_errors=True)
 
 
 def test_reset_stops_the_running_service_first(

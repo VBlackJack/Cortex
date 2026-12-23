@@ -551,11 +551,16 @@ def test_human_mutation_of_an_absent_file_says_to_run_setup(
     assert not _config_path(environment).exists()
 
 
+# A full path on every platform: "C:/other" is none on Linux and is refused before
+# the file is read.
+_FULL_PATH = str(Path(Path.cwd().anchor) / "elsewhere")
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
-        ["set", "--kb-path", "C:/other"],
-        ["set-root", "knowledge", "C:/elsewhere"],
+        ["set", "--kb-path", _FULL_PATH],
+        ["set-root", "knowledge", _FULL_PATH],
         ["set-server-mode", "shared"],
     ],
 )

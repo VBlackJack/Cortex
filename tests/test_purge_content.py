@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -476,6 +477,7 @@ def test_following_delete_only_these_ends_with_nothing_left(
     assert _purge(profile, capsys)[0] == EXIT_OK
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows long path prefix")
 def test_a_long_prefix_typed_with_slashes_is_read(tmp_path: Path) -> None:
     assert plain_path(f"//?/{tmp_path.as_posix()}") == str(tmp_path)
 

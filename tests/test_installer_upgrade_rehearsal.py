@@ -24,6 +24,7 @@ import contextlib
 import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -786,6 +787,15 @@ def test_a_folder_named_like_retired_models_is_left_alone(
     assert list(sandbox.data.glob("models.retired*")) == [retired]
 
 
+def _is_junction(path: Path) -> bool:
+    """Tell a junction from a folder, also on Python 3.11 that has no isjunction."""
+    try:
+        status = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return getattr(status, "st_reparse_tag", 0) == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
 def test_a_models_junction_stays_a_junction_and_receives_the_new_files(
     installers: Installers, sandbox: Sandbox
 ) -> None:
@@ -801,7 +811,7 @@ def test_a_models_junction_stays_a_junction_and_receives_the_new_files(
 
         sandbox.install(installers.new)
 
-        assert os.path.isjunction(models)
+        assert _is_junction(models)
         assert _tree(target) == {
             **_tree(installers.payloads[NEW_VERSION] / "models"),
             **documents,
@@ -809,7 +819,7 @@ def test_a_models_junction_stays_a_junction_and_receives_the_new_files(
         assert list(sandbox.data.glob("models.retired*")) == []
     finally:
         # Only the link: the clean-up of the test folder must not walk through it.
-        if os.path.isjunction(models):
+        if _is_junction(models):
             os.rmdir(models)
 
 

@@ -36,6 +36,7 @@ from index_record import IndexRecord
 from search_command import TOP_K_LIMIT, build_parser
 from search_state import Notice, SourceLayout
 from sync_command import build_parser as build_sync_parser
+from tests.console_noise import without_native_warnings
 from write_lock import CortexWriteLockedError
 
 SUBPROCESS_TIMEOUT_SECONDS = 120
@@ -519,4 +520,4 @@ def test_a_first_search_from_the_console_says_that_nothing_is_indexed(tmp_path: 
 
     assert completed.returncode == EXIT_OK, completed.stderr
     assert completed.stdout == "Nothing has been indexed yet. Run: cortex sync\n"
-    assert completed.stderr == ""
+    assert without_native_warnings(completed.stderr) == ""

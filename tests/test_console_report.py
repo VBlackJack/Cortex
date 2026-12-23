@@ -40,6 +40,7 @@ from sync_contract import (
     build_sync_report,
     problem_name,
 )
+from tests.console_noise import without_native_warnings
 from write_lock import CortexWriteLockedError
 
 SUBPROCESS_TIMEOUT_SECONDS = 120
@@ -563,13 +564,39 @@ def test_person_reads_the_result_and_the_log_file_keeps_the_lines(tmp_path: Path
 
     assert completed.returncode == EXIT_OK, completed.stderr
     assert completed.stdout.startswith("Already up to date: 2 files checked")
-    assert completed.stderr.splitlines() == [
+    written = without_native_warnings(completed.stderr)
+    assert written.splitlines() == [
         "Reading documents: 0 of 2",
         "Reading documents: 2 of 2",
     ]
-    assert not _TIMESTAMPED_LINE.search(completed.stdout + completed.stderr)
+    assert not _TIMESTAMPED_LINE.search(completed.stdout + written)
     assert "technical_log_line" in log
     assert "indexing_progress files=2/2" in log
+
+
+_NATIVE_WARNING = (
+    "\x1b[0;93m2026-12-23 11:07:23.549351088 [W:onnxruntime:Default, "
+    "device_discovery.cc:95 GetPciBusId] Skipping pci_bus_id for PCI path\x1b[m\n"
+)
+
+
+def test_only_the_native_warning_is_set_aside() -> None:
+    assert without_native_warnings(f"one\n{_NATIVE_WARNING}two\n{_NATIVE_WARNING}") == "one\ntwo\n"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Reading documents: 0 of 2\n",
+        "2026-12-23 11:07:23,549 WARNING cortex.indexer [W:onnxruntime:x] said\n",
+        _NATIVE_WARNING.replace("W:onnxruntime", "E:onnxruntime"),
+        _NATIVE_WARNING.replace("W:onnxruntime", "W:chromadb"),
+        "said before " + _NATIVE_WARNING,
+        _NATIVE_WARNING.replace("\x1b[m\n", "\x1b[m and after\n"),
+    ],
+)
+def test_any_other_line_of_stderr_still_counts(line: str) -> None:
+    assert without_native_warnings(line) == line
 
 
 def test_verbose_shows_the_log_lines_and_no_progress_line(tmp_path: Path) -> None:

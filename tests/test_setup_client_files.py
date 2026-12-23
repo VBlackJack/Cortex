@@ -578,11 +578,23 @@ def test_removal_reads_comments_for_every_tool(
     assert said in result.message
 
 
+_COMMENTED_TRAILING_COMMA = '{ // mine\n "mcpServers": {},\n}'
+
+
+def _refused_at(content: str) -> str:
+    """Say where json refuses a file: Python 3.13 moved the place of a trailing comma."""
+    try:
+        json.loads(content.replace("// mine", " " * len("// mine")))
+    except json.JSONDecodeError as error:
+        return f"line {error.lineno} column {error.colno}"
+    raise AssertionError("json accepted the content")
+
+
 @pytest.mark.parametrize(
     "content,status,said",
     [
         ('{ // mine\n "mcpServers": {} }', "FAIL", "does not edit a file with comments"),
-        ('{ // mine\n "mcpServers": {},\n}', "FAIL", "line 3 column 1"),
+        (_COMMENTED_TRAILING_COMMA, "FAIL", _refused_at(_COMMENTED_TRAILING_COMMA)),
     ],
 )
 def test_gemini_reads_comments_and_no_trailing_comma(

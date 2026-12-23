@@ -369,6 +369,9 @@ def test_purge_unregister_json_emits_valid_json_without_stdout_pollution(
     environ, _paths = _seed_environment(tmp_path)
     for key, value in environ.items():
         monkeypatch.setenv(key, value)
+    # The lock of this profile, as a person has it. The one the suite shares stays on
+    # disk on Linux, where an earlier test leaves it to be deleted first.
+    monkeypatch.delenv("CORTEX_WRITE_LOCK_PATH", raising=False)
     monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
     monkeypatch.setattr(
         purge_command.WindowsCredentialDeleter,
@@ -737,6 +740,8 @@ def test_purge_holds_the_service_lock_while_it_deletes(
         "confluence.toml": True,
         "config.toml": True,
         "token": False,
+        # A released lock file stays outside Windows, so purge deletes it itself.
+        **({} if sys.platform == "win32" else {"daemon.lock": False}),
     }
     assert not paths["data_home"].exists()
     assert str(paths["data_home"]) in report.removed_paths
