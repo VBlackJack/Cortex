@@ -777,7 +777,7 @@ def test_setup_reads_the_output_without_waiting_for_the_children(
 
     assert code == 0, log
     assert elapsed < SETUP_WITH_HELD_OUTPUT_SECONDS, log
-    failure = "[FAIL] vscode: acc\u00e8s refus\u00e9 \u00e0 C:\\Users\\Zo\u00e9"
+    failure = "[FAIL] vscode: acc\u00e8s refus\u00e9 \u00e0 Dossiers\\Zo\u00e9"
     warning = "[WARN] " + "x" * 400 + " fin \u00e9t\u00e9"
     assert f"Stand-in exit code: {exit_code}" in log
     for line in (

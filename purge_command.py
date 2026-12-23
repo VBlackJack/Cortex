@@ -873,6 +873,79 @@ def _render_text_report(report: PurgeReport) -> None:
     sys.stdout.write("\n".join(lines) + "\n")
 
 
+def _plan_or_refuse(
+    namespace: argparse.Namespace, environ: Mapping[str, str]
+) -> _PurgePlan | None:
+    """Return the plan, or None after saying which settings file cannot be read."""
+    try:
+        return _build_purge_plan(
+            environ,
+            keep_config=namespace.keep_config,
+            include_models=namespace.include_models,
+        )
+    except _UnreadableSettingsError as exc:
+        sys.stderr.write(_UNREADABLE_SETTINGS.format(path=exc.path, reason=exc.reason))
+        if exc.path == user_config_path(environ):
+            sys.stderr.write(_REBUILD_SETTINGS_HINT)
+        return None
+
+
+def _delete_targets(
+    targets: Sequence[Path],
+    plan: _PurgePlan,
+    removed: list[str],
+    skipped: list[str],
+    failed: list[str],
+) -> None:
+    """Delete each target in order and record what happened to it."""
+    for target in targets:
+        status, _reason = _safe_delete_path(target, plan.system_guards, plan.kb_guards)
+        if status == "removed":
+            removed.append(str(target))
+        elif status == "skipped":
+            skipped.append(str(target))
+        elif status == "failed":
+            failed.append(str(target))
+
+
+def _preview_or_confirm(
+    namespace: argparse.Namespace,
+    plan: _PurgePlan,
+    deleter: CredentialDeleter,
+    owner_reader: CredentialOwnerReader,
+) -> tuple[int, PurgeReport | None] | None:
+    """Answer a dry run or a refused confirmation; None when purge must go on."""
+    if not (namespace.dry_run or _is_interactive_run(namespace)):
+        return None
+    preview = _dry_run_report(
+        plan,
+        include_models=namespace.include_models,
+        keep_credentials=namespace.keep_credentials,
+        deleter=deleter,
+        owner_reader=owner_reader,
+    )
+    if namespace.dry_run:
+        return EXIT_OK, preview
+    _render_plan(preview, plan, unregister=namespace.unregister)
+    if not _confirm_execution():
+        return EXIT_INVALID_INPUT, None
+    return None
+
+
+def _take_service_lock(service: DaemonPaths, lock: filelock.BaseFileLock) -> bool:
+    """Hold the lock of the service; False, and say so, when it cannot be had."""
+    try:
+        service.directory.mkdir(parents=True, exist_ok=True)
+        lock.acquire(timeout=_SERVICE_LOCK_WAIT_SECONDS)
+    except (OSError, filelock.Timeout):
+        sys.stderr.write(
+            f"Cortex purge blocked by active lock(s): {service.lock}\n"
+            "Close your AI tools, then try again.\n"
+        )
+        return False
+    return True
+
+
 def run_purge(
     argv: Sequence[str] | None = None,
     *,
@@ -892,30 +965,12 @@ def run_purge(
     if not _can_ask(namespace):
         return EXIT_INVALID_INPUT, None
 
-    try:
-        plan = _build_purge_plan(
-            values,
-            keep_config=namespace.keep_config,
-            include_models=namespace.include_models,
-        )
-    except _UnreadableSettingsError as exc:
-        sys.stderr.write(_UNREADABLE_SETTINGS.format(path=exc.path, reason=exc.reason))
-        if exc.path == user_config_path(values):
-            sys.stderr.write(_REBUILD_SETTINGS_HINT)
+    plan = _plan_or_refuse(namespace, values)
+    if plan is None:
         return EXIT_INVALID_INPUT, None
-    if namespace.dry_run or _is_interactive_run(namespace):
-        preview = _dry_run_report(
-            plan,
-            include_models=namespace.include_models,
-            keep_credentials=namespace.keep_credentials,
-            deleter=deleter,
-            owner_reader=owner_reader,
-        )
-        if namespace.dry_run:
-            return EXIT_OK, preview
-        _render_plan(preview, plan, unregister=namespace.unregister)
-        if not _confirm_execution():
-            return EXIT_INVALID_INPUT, None
+    answered = _preview_or_confirm(namespace, plan, deleter, owner_reader)
+    if answered is not None:
+        return answered
 
     daemon_status = stop_daemon_fn(values)
     if daemon_status == "stopped":
@@ -928,16 +983,8 @@ def run_purge(
     holds_lock = _can_hold_service_lock(plan)
     folder_existed = service.directory.is_dir()
     service_lock = filelock.FileLock(str(service.lock), timeout=0)
-    if holds_lock:
-        try:
-            service.directory.mkdir(parents=True, exist_ok=True)
-            service_lock.acquire(timeout=_SERVICE_LOCK_WAIT_SECONDS)
-        except (OSError, filelock.Timeout):
-            sys.stderr.write(
-                f"Cortex purge blocked by active lock(s): {service.lock}\n"
-                "Close your AI tools, then try again.\n"
-            )
-            return EXIT_LOCKED, None
+    if holds_lock and not _take_service_lock(service, service_lock):
+        return EXIT_LOCKED, None
 
     removed: list[str] = []
     skipped: list[str] = []
@@ -961,14 +1008,7 @@ def run_purge(
             skipped=skipped,
             failed=failed,
         )
-        for target in plan.extra_data_paths:
-            status, _reason = _safe_delete_path(target, plan.system_guards, plan.kb_guards)
-            if status == "removed":
-                removed.append(str(target))
-            elif status == "skipped":
-                skipped.append(str(target))
-            elif status == "failed":
-                failed.append(str(target))
+        _delete_targets(plan.extra_data_paths, plan, removed, skipped, failed)
 
         creds, cred_failed = _delete_credentials(
             plan.credential_targets,
@@ -987,24 +1027,10 @@ def run_purge(
 
         # Delete config directory last so failed data purges preserve config for retry.
         if not failed and not cred_failed:
-            for target in plan.extra_config_paths:
-                status, _reason = _safe_delete_path(target, plan.system_guards, plan.kb_guards)
-                if status == "removed":
-                    removed.append(str(target))
-                elif status == "skipped":
-                    skipped.append(str(target))
-                elif status == "failed":
-                    failed.append(str(target))
-            if plan.config_dir is not None:
-                status, _reason = _safe_delete_path(
-                    plan.config_dir, plan.system_guards, plan.kb_guards
-                )
-                if status == "removed":
-                    removed.append(str(plan.config_dir))
-                elif status == "skipped":
-                    skipped.append(str(plan.config_dir))
-                elif status == "failed":
-                    failed.append(str(plan.config_dir))
+            config_dirs = () if plan.config_dir is None else (plan.config_dir,)
+            _delete_targets(
+                (*plan.extra_config_paths, *config_dirs), plan, removed, skipped, failed
+            )
     finally:
         if holds_lock:
             service_lock.release()

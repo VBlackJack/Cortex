@@ -39,7 +39,7 @@ internal static class SetupOutput
 
         Write(Console.OpenStandardOutput(),
             "[OK] previous config and generated index reset (model payload kept)",
-            "[FAIL] vscode: acc\u00e8s refus\u00e9 \u00e0 C:\\Users\\Zo\u00e9",
+            "[FAIL] vscode: acc\u00e8s refus\u00e9 \u00e0 Dossiers\\Zo\u00e9",
             "[SKIP not installed] cursor: client not installed",
             "[WARN] " + new string('x', 400) + " fin \u00e9t\u00e9");
         Write(Console.OpenStandardError(), "journal: d\u00e9j\u00e0 vu");
