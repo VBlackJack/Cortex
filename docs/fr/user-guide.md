@@ -132,8 +132,8 @@ documents et les pages Confluence téléchargées restent.
    `79280c2f-4bc7-46cc-86ad-1ab3869dd1b9` qui ne contiennent que des fichiers
    `.bin` et `.pickle`. Laissez tout le reste en place.
 6. Remontez au dossier qui contient le dossier de l'index.
-7. Supprimez `lexical.db`, ainsi que `lexical.db-wal` et `lexical.db-shm` s'ils
-   sont là.
+7. Supprimez `lexical.db`, ainsi que `lexical.db-journal`, `lexical.db-wal` et
+   `lexical.db-shm` s'ils sont là.
 8. Lancez `cortex sync`, ou ouvrez Companion et cliquez sur
    `Mettre à jour mes documents`.
 9. Rouvrez vos outils d'IA.

@@ -126,8 +126,8 @@ and the downloaded Confluence pages stay.
 5. In it, delete the folders named like `79280c2f-4bc7-46cc-86ad-1ab3869dd1b9`
    that hold only `.bin` and `.pickle` files. Leave everything else there.
 6. Go up to the folder that contains the index folder.
-7. Delete `lexical.db`, and `lexical.db-wal` and `lexical.db-shm` if they are
-   there.
+7. Delete `lexical.db`, and `lexical.db-journal`, `lexical.db-wal` and
+   `lexical.db-shm` if they are there.
 8. Run `cortex sync`, or open Companion and click `Update my documents`.
 9. Open your AI tools again.
 

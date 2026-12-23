@@ -71,8 +71,10 @@ class EmbeddingFingerprintMismatchError(RuntimeError):
             "MCP clients (and the shared service: 'cortex daemon stop --wait'), delete "
             f"from the folder '{CHROMA_PATH}' only 'chroma.sqlite3' (with its "
             "'-journal', '-wal', '-shm' files) and the folders of index files named "
-            "like '79280c2f-4bc7-46cc-86ad-1ab3869dd1b9', delete the file "
-            f"'{DEFAULT_LEXICAL_PATH}' (with '-wal' and '-shm'), then run 'cortex sync' "
+            "like '79280c2f-4bc7-46cc-86ad-1ab3869dd1b9' that hold only '.bin' and "
+            "'.pickle' files, delete the file "
+            f"'{DEFAULT_LEXICAL_PATH}' (with '-journal', '-wal' and '-shm'), then run "
+            "'cortex sync' "
             "(or synchronize in Cortex Companion)."
         )
 

@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
@@ -273,6 +274,8 @@ def test_mismatch_asks_to_delete_the_index_entries_and_never_their_folder(
         (index / name).touch()
     (index / "my-notes.md").touch()
     monkeypatch.setattr(embedding_fingerprint, "CHROMA_PATH", str(index))
+    lexical = tmp_path / "lexical.db"
+    monkeypatch.setattr(embedding_fingerprint, "DEFAULT_LEXICAL_PATH", lexical)
     metadata: dict[str, Any] = current_embedding_fingerprint()
     metadata["pooling"] = "cls"
 
@@ -293,3 +296,50 @@ def test_mismatch_asks_to_delete_the_index_entries_and_never_their_folder(
             assert f"'{main_file}'" in message
             suffix = entry.name.removeprefix(main_file)
             assert entry.name.startswith(main_file) and f"'{suffix or main_file}'" in message
+
+    # Exactly those names, each part of the message read on its own. A segment that
+    # also holds a document is not asked for whole: only its index files are.
+    mixed = index / "11111111-2222-3333-4444-555555555555"
+    mixed.mkdir()
+    for name in (*folder_guard._CHROMA_SEGMENT_FILES, "contract.pdf"):
+        (mixed / name).touch()
+    for name in ("lexical.db", "lexical.db-journal", "lexical.db-wal", "lexical.db-shm"):
+        (tmp_path / name).touch()
+    copies = {"lexical.db.pre-restore-20260101T000000Z", "documents.pre-restore-20260101T000000Z"}
+    for name in copies:
+        (tmp_path / name).touch()
+    (tmp_path / "my-notes.md").touch()
+
+    accepted = [Path(entry) for entry in folder_guard.cortex_entries(place)]
+    assert mixed not in accepted
+    inside = {entry.suffix for entry in accepted if entry.parent == mixed}
+    assert "that hold only '.bin' and '.pickle' files" in message
+    asked_in_index = inside | {
+        entry.name.removeprefix(main_file) or main_file
+        for entry in accepted
+        if entry.parent == index
+    }
+    beside = folder_guard.Place(str(tmp_path), "beside", "chroma_path", index.name)
+    names = {Path(entry).name for entry in folder_guard.cortex_entries(beside)}
+    # Restore copies are backups: the message deliberately does not ask for them.
+    assert {name for name in names if ".pre-restore-" in name} == copies
+    asked_beside = {name.removeprefix(lexical.name) for name in names - copies} - {""}
+    asked_beside.add(str(lexical))
+
+    start = message.index(" only ", message.index("delete from the folder"))
+    cut = message.index(", delete the file ")
+    end = message.index(", then run ")
+    assert set(re.findall(r"'([^']*)'", message[start:cut])) == asked_in_index
+    assert set(re.findall(r"'([^']*)'", message[cut:end])) == asked_beside
+    # What else is quoted: the two fingerprint values, the section of the guide,
+    # the folder that is only located and two commands.
+    assert sorted(re.findall(r"'([^']*)'", message[:start] + message[end:])) == sorted(
+        [
+            "cls",
+            current_embedding_fingerprint()["pooling"],
+            REBUILD_GUIDE_SECTION,
+            "cortex daemon stop --wait",
+            str(index),
+            "cortex sync",
+        ]
+    )
