@@ -11,22 +11,35 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""What a person reads on the console about an update.
+"""What a person reads on the console about an update or a search.
 
 Nothing here loads the index or the model: the caller hands over the finished
-report and the few facts about this computer that the report does not hold.
+report or the results, and the few facts about this computer that they do not hold.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from collections.abc import Collection, Mapping
+import shutil
+import textwrap
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import dropwhile
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
-from index_record import LEXICAL_FILE_NAME
+from document_view import (
+    heading_line,
+    modified_date,
+    page_url,
+    part_numbers,
+    pdf_page,
+    stored_title,
+)
+from mcp_answers import notice_line
+from search_command import TOP_K_LIMIT
+from search_state import Notice
 from sync_contract import (
     SYNC_ERROR_TEXTS,
     SYNC_RECOMMENDATION_ADVICE,
@@ -34,8 +47,9 @@ from sync_contract import (
     SyncError,
     SyncReport,
     classify_sync_error,
+    problem_name,
 )
-from untrusted_content import sanitize_inline_metadata
+from untrusted_content import strip_stealth_controls
 
 # A running count is written about this many times per section when it cannot be
 # rewritten in place.
@@ -155,32 +169,6 @@ def _duration(seconds: float) -> str:
     return f"in {minutes} min {rest} s"
 
 
-def problem_name(error: SyncError, context: UpdateContext) -> str:
-    """Name what an error is about, as the answer of ``cortex_sync`` does."""
-    fixed = SYNC_ERROR_TEXTS.get(error.code, UNKNOWN_SYNC_ERROR_TEXT).what
-    if fixed is not None:
-        return fixed
-    if error.path is None:
-        return "update"
-    if error.code == "section_unavailable":
-        section = context.section_folders.get(os.path.normcase(error.path))
-        if section is not None:
-            return sanitize_inline_metadata(section)
-    path = Path(error.path)
-    root = context.documents_root
-    if error.code == "lexical_publication_failed" and path.name == LEXICAL_FILE_NAME:
-        return "index"
-    if not path.is_absolute():
-        shown = path.as_posix()
-    elif root is not None and path.is_relative_to(root):
-        shown = path.relative_to(root).as_posix()
-    else:
-        shown = path.name
-    if shown in {"", "."}:
-        return "documents folder"
-    return sanitize_inline_metadata(shown)
-
-
 def _problem_sentence(error: SyncError) -> str:
     text = SYNC_ERROR_TEXTS.get(error.code, UNKNOWN_SYNC_ERROR_TEXT)
     sentence = f"{text.problem}. {text.consequence}" if text.consequence else text.problem
@@ -197,7 +185,10 @@ def _problem_lines(report: SyncReport, context: UpdateContext) -> list[str]:
     errors = sorted(
         report.errors, key=lambda error: classify_sync_error(error.code) != "configuration"
     )[:_PROBLEM_LIMIT]
-    names = [problem_name(error, context) for error in errors]
+    names = [
+        problem_name(error, context.documents_root, context.section_folders)
+        for error in errors
+    ]
     width = min(max((len(name) for name in names), default=0), _NAME_COLUMN_LIMIT)
     lines = [_counted(total, "problem:", "problems:")]
     for name, error in zip(names, errors, strict=True):
@@ -343,3 +334,199 @@ def render_update(
     if problems:
         lines.append(f"Details: {context.log_path}")
     return ConsoleText("\n".join(lines), on_error=failed)
+
+
+# -- Search --------------------------------------------------------------------
+
+SEARCH_INCOMPATIBLE_INDEX = (
+    "The index was built with another version of the search model and cannot be searched. "
+    "Run: cortex sync, which explains how to rebuild it."
+)
+SEARCH_INDEX_LOCKED = "The index is being updated. Try again in a moment."
+SEARCH_FAILED = (
+    "The index could not be searched. Try again. If it fails again, run: cortex doctor"
+)
+SEARCH_ERROR_PREFIX = "Cortex search error: "
+_SEARCH_EXCERPT_CHARS = 300
+_CUT_MARK = "..."
+_RESULT_INDENT = "   "
+_FACT_SEPARATOR = " - "
+_FALLBACK_SIZE = (80, 24)
+_MINIMUM_WIDTH = 20
+_MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
+_NOTHING_INDEXED = "Nothing has been indexed yet. Run: cortex sync"
+_NEWER_MAY_BE_MISSING = "Newer documents may be missing. Run: cortex sync"
+_KEYWORDS_NOT_AVAILABLE = (
+    "Keyword search is not available: these results are only the nearest in meaning. "
+    "Run: cortex sync"
+)
+_FINER_RANKING_NOT_AVAILABLE = (
+    "The finer ranking is not available: these results keep the usual order."
+)
+_WHOLE_FOLDER_SEARCH = (
+    "The whole documents folder is searched: it has no sections. "
+    "Search again without --section."
+)
+
+
+@dataclass(frozen=True)
+class SearchAsked:
+    """What the person typed, the section being written as it is configured."""
+
+    query: str
+    section: str | None
+    source_kind: str | None
+    top_k: int
+
+
+@dataclass(frozen=True)
+class SearchFacts:
+    """What the state of the index adds to the results of one search."""
+
+    notices: Sequence[Notice] = ()
+    updated_on: str = ""
+    index_empty: bool = False
+    finer_ranking_failed: bool = False
+
+
+def console_width() -> int:
+    """Columns of the console, 80 when they are not known."""
+    return shutil.get_terminal_size(fallback=_FALLBACK_SIZE).columns
+
+
+def _one_line(value: str) -> str:
+    return strip_stealth_controls(value, preserve_newlines=False)
+
+
+def _excerpt(text: str, *, drop_heading: bool) -> str:
+    """Fold the start of a passage into one text, cut at the end of a word."""
+    lines = strip_stealth_controls(text, preserve_newlines=True).strip().split("\n")
+    # The headings a passage starts with are on the heading line already.
+    body = list(
+        dropwhile(lambda line: not line.strip() or _MARKDOWN_HEADING.match(line), lines)
+    )
+    if drop_heading and body:
+        lines = body
+    folded = " ".join(" ".join(lines).split())
+    if len(folded) <= _SEARCH_EXCERPT_CHARS:
+        return folded
+    end = folded.rfind(" ", 0, _SEARCH_EXCERPT_CHARS + 1)
+    return folded[: end if end > 0 else _SEARCH_EXCERPT_CHARS] + _CUT_MARK
+
+
+def _facts_line(metadata: Mapping[str, Any]) -> str:
+    facts = [_one_line(str(metadata.get("path") or ""))]
+    page = pdf_page(metadata)
+    if page is not None:
+        facts.append(f"page {page}")
+    part, total = part_numbers(metadata)
+    if part is not None:
+        facts.append(f"part {part} of {total}" if total else f"part {part}")
+    date = modified_date(metadata)
+    if date:
+        facts.append(f"modified {_one_line(date)}")
+    return _FACT_SEPARATOR.join(fact for fact in facts if fact)
+
+
+def _result_lines(rank: int, hit: Mapping[str, Any], width: int) -> list[str]:
+    metadata = hit.get("metadata") or {}
+    title = _one_line(str(hit.get("display_title") or stored_title(metadata))).strip()
+    details = [
+        _facts_line(metadata),
+        _one_line(page_url(metadata)).strip(),
+        _one_line(heading_line(metadata)).strip(),
+    ]
+    lines = [f"{rank}. {title or 'Untitled'}"]
+    lines.extend(f"{_RESULT_INDENT}{detail}" for detail in details if detail)
+    excerpt = _excerpt(str(hit.get("text", "")), drop_heading=pdf_page(metadata) is None)
+    lines.extend(
+        textwrap.wrap(
+            excerpt,
+            width=max(width, _MINIMUM_WIDTH),
+            initial_indent=_RESULT_INDENT,
+            subsequent_indent=_RESULT_INDENT,
+            break_long_words=False,
+            break_on_hyphens=False,
+        )
+    )
+    return lines
+
+
+def _search_notice(notice: Notice, asked: SearchAsked, updated_on: str) -> str | None:
+    """Word one notice for a person; None for one the console does not show."""
+    if notice.code == "index_old":
+        return (
+            f"The index was last updated on {updated_on}: newer documents may be missing. "
+            "Run: cortex sync"
+        )
+    if notice.code == "index_date_unknown":
+        return _NEWER_MAY_BE_MISSING
+    if notice.code == "sections_missing":
+        names = ", ".join(_one_line(name) for name in notice.sections)
+        one = len(notice.sections) == 1
+        folders = "folder of the section" if one else "folders of the sections"
+        return (
+            f"The {folders} {names} {'is' if one else 'are'} missing: what was indexed from "
+            f"{'it' if one else 'them'} may be old. Run: cortex sections"
+        )
+    if notice.code == "keyword_search_unavailable":
+        return _KEYWORDS_NOT_AVAILABLE
+    if notice.code == "no_keyword_match":
+        return notice_line(
+            notice, {"--section": asked.section, "--source-kind": asked.source_kind}
+        )
+    return None
+
+
+def _nothing_found_for(asked: SearchAsked) -> str:
+    found = f'Nothing found for "{_one_line(asked.query)}"'
+    section = _one_line(asked.section or "")
+    if section and asked.source_kind:
+        return f"{found} with these filters. Search again without --section and --source-kind."
+    if section:
+        return f"{found} in the section {section}. Search again without --section."
+    if asked.source_kind:
+        return f"{found} with --source-kind {asked.source_kind}. Search again without it."
+    return f"{found}. Try other words: it may not be in your documents."
+
+
+def render_search(
+    asked: SearchAsked,
+    hits: Sequence[Mapping[str, Any]],
+    facts: SearchFacts,
+    *,
+    width: int,
+) -> ConsoleText:
+    """Word the answer of one search for the person who ran it."""
+    if not hits and facts.index_empty:
+        return ConsoleText(_NOTHING_INDEXED)
+    said = [_search_notice(notice, asked, facts.updated_on) for notice in facts.notices]
+    if hits and facts.finer_ranking_failed:
+        said.append(_FINER_RANKING_NOT_AVAILABLE)
+    lines = list(dict.fromkeys(line for line in said if line is not None))
+    if lines:
+        lines.append("")
+    if not hits:
+        lines.append(_nothing_found_for(asked))
+        return ConsoleText("\n".join(lines))
+    lines.append(
+        f'{_counted(len(hits), "result", "results")} for "{_one_line(asked.query)}"'
+    )
+    for rank, hit in enumerate(hits, 1):
+        lines.append("")
+        lines.extend(_result_lines(rank, hit, width))
+    if asked.top_k > TOP_K_LIMIT and len(hits) == TOP_K_LIMIT:
+        lines.extend(["", f"Showing {TOP_K_LIMIT} results, the maximum."])
+    return ConsoleText("\n".join(lines))
+
+
+def unknown_search_section(
+    name: str, configured: Collection[str], *, whole_folder: bool
+) -> ConsoleText:
+    """Refuse a section that no search can filter on."""
+    if whole_folder:
+        return ConsoleText(_WHOLE_FOLDER_SEARCH, on_error=True)
+    sections = ", ".join(_one_line(section) for section in sorted(configured))
+    return ConsoleText(
+        f'There is no section "{_one_line(name)}". Sections: {sections}.', on_error=True
+    )

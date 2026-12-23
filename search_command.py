@@ -37,6 +37,8 @@ from section_roots import resolve_logical_path
 CONTRACT_VERSION = 1
 EXCERPT_LIMIT = 1200
 QUERY_LIMIT = 2000
+# config.SEARCH_TOP_K_MAX, repeated here: the parser must not load the settings.
+TOP_K_LIMIT = 10
 DEFAULT_TOP_K = 5
 DOCUMENT_EXTENSIONS = frozenset({".md", ".pdf", ".txt"})
 
@@ -61,7 +63,7 @@ def build_parser(prog: str = "cortex search") -> argparse.ArgumentParser:
         "--top-k",
         type=int,
         default=DEFAULT_TOP_K,
-        help=f"Number of results (default: {DEFAULT_TOP_K})",
+        help=f"Number of results (default: {DEFAULT_TOP_K}, at most {TOP_K_LIMIT})",
     )
     parser.add_argument(
         "--json", action="store_true", help="Return the desktop search JSON contract"

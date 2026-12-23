@@ -31,12 +31,13 @@ import threading
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Literal, TextIO
 
 from document_view import first_passage_id, heading_title, needs_heading_title
 from index_metadata import CHROMA_SQLITE_NAME
-from search_state import SourceLayout
+from search_state import Notice, SourceLayout, last_update_time, search_notices
 from section_policy import ServingPolicy
 
 log = logging.getLogger("cortex.indexer")
@@ -95,9 +96,19 @@ from confluence_writer.constants import (  # noqa: E402
 from confluence_writer.progress import emit_progress  # noqa: E402
 from console_report import (  # noqa: E402
     PROGRESS_STEPS,
+    SEARCH_ERROR_PREFIX,
+    SEARCH_FAILED,
+    SEARCH_INCOMPATIBLE_INDEX,
+    SEARCH_INDEX_LOCKED,
+    ConsoleText,
     ProgressLine,
+    SearchAsked,
+    SearchFacts,
     UpdateContext,
+    console_width,
+    render_search,
     render_update,
+    unknown_search_section,
 )
 from data_home import CortexDataHomeError, ensure_index_location  # noqa: E402
 from embedding_fingerprint import (  # noqa: E402
@@ -130,7 +141,11 @@ from ingestion.config import (  # noqa: E402
 )
 from ingestion.locking import IngestionLockedError, source_sync_lock  # noqa: E402
 from ingestion.storage import IngestionStorage, IngestionStorageError  # noqa: E402
-from lexical_index import LexicalIndex, prepare_lexical_index  # noqa: E402
+from lexical_index import (  # noqa: E402
+    DEFAULT_LEXICAL_PATH,
+    LexicalIndex,
+    prepare_lexical_index,
+)
 from reranker import rerank_fused_hits, warmup_reranker  # noqa: E402
 from section_roots import section_root  # noqa: E402
 from sync_contract import (  # noqa: E402
@@ -1429,10 +1444,16 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "cortex sync") -> int
         sys.stdout.write(report.model_dump_json(indent=2) + "\n")
         return exit_code
 
-    if args.search:
-        hits = _run_cli_search(args.search, section=args.section, top_k=args.top_k)
-        _render_search_hits(hits, _lossless_console(sys.stdout))
-        return EXIT_OK
+    if args.search is not None:
+        from search_command import QUERY_LIMIT
+
+        if not args.search.strip() or len(args.search) > QUERY_LIMIT:
+            sys.stderr.write(
+                f"{SEARCH_ERROR_PREFIX}query must contain between 1 and "
+                f"{QUERY_LIMIT} characters\n"
+            )
+            return EXIT_INVALID_INPUT
+        return _run_text_search(args.search, section=args.section, top_k=args.top_k)
 
     return _run_human_sync(args.section, verbose=args.verbose)
 
@@ -1539,18 +1560,115 @@ def search_main(
     if args.json:
         return emit_search(args.query, args.section, args.top_k, args.source_kind,
                            retrieval_mode=args.retrieval_mode)
-    hits = _run_cli_search(
+    return _run_text_search(
         args.query,
         section=args.section,
         top_k=args.top_k,
         source_kind=args.source_kind,
         retrieval_mode=args.retrieval_mode,
     )
-    _render_search_hits(hits, _lossless_console(sys.stdout))
+
+
+def _resolve_cli_section(section: str | None) -> tuple[str | None, bool]:
+    """Return the section to filter on, written as configured, and whether it exists.
+
+    The documents folder is not looked at: a search works without it.
+    """
+    wanted = (section or "").strip()
+    if not wanted:
+        return None, True
+    known = [ROOT_SECTION] if INDEX_WHOLE_FOLDER else sorted(INCLUDED_SECTIONS)
+    known.append(INGESTION_DOCUMENT_SECTION)
+    matching = [name for name in known if name.casefold() == wanted.casefold()]
+    if not matching:
+        return wanted, False
+    return (wanted if wanted in matching else matching[0]), True
+
+
+def _cli_index_empty(hits: Sequence[dict[str, Any]]) -> bool:
+    """True when the search met an index without any passage."""
+    return bool(getattr(hits, "index_empty", False))
+
+
+def _cli_search_notices(
+    hits: Sequence[dict[str, Any]], section: str | None
+) -> tuple[list[Notice], str]:
+    """What the record of the index has to add, and the day of its last update."""
+    notices = search_notices(
+        record_path=DEFAULT_LEXICAL_PATH,
+        layout=source_layout(),
+        collected_section=INGESTION_DOCUMENT_SECTION,
+        section=section,
+        mode=getattr(hits, "mode", "vector-only"),
+        fallback_reason=getattr(hits, "fallback_reason", None),
+        keyword_match=getattr(hits, "keyword_match", None),
+        has_hits=bool(hits),
+        now=datetime.now(UTC),
+    )
+    updated = last_update_time(load_record(DEFAULT_LEXICAL_PATH), section)
+    return notices, updated.date().isoformat() if updated else ""
+
+
+def _search_and_render(asked: SearchAsked, retrieval_mode: RetrievalMode) -> ConsoleText:
+    hits = _run_cli_search(
+        asked.query,
+        section=asked.section,
+        top_k=asked.top_k,
+        source_kind=asked.source_kind,
+        retrieval_mode=retrieval_mode,
+    )
+    index_empty = _cli_index_empty(hits)
+    notices: list[Notice] = []
+    updated_on = ""
+    if hits or not index_empty:
+        notices, updated_on = _cli_search_notices(hits, asked.section)
+    facts = SearchFacts(
+        notices=notices,
+        updated_on=updated_on,
+        index_empty=index_empty,
+        finer_ranking_failed=(
+            retrieval_mode == "rerank" and getattr(hits, "mode", None) == "hybrid"
+        ),
+    )
+    return render_search(asked, hits, facts, width=console_width())
+
+
+def _search_failure(text: str, exit_code: int) -> int:
+    sys.stderr.write(text + "\n")
+    return exit_code
+
+
+def _run_text_search(
+    query: str,
+    *,
+    section: str | None,
+    top_k: int,
+    source_kind: str | None = None,
+    retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE,
+) -> int:
+    """Search for a person: the answer in words, or one sentence that says why not."""
+    chosen, known = _resolve_cli_section(section)
+    if not known:
+        refusal = unknown_search_section(
+            str(chosen), INCLUDED_SECTIONS, whole_folder=INDEX_WHOLE_FOLDER
+        )
+        return _search_failure(refusal.text, EXIT_INVALID_INPUT)
+    asked = SearchAsked(query, chosen, source_kind, top_k)
+    try:
+        result = _search_and_render(asked, retrieval_mode)
+    except EmbeddingFingerprintMismatchError:
+        return _search_failure(SEARCH_INCOMPATIBLE_INDEX, EXIT_ERROR)
+    except CortexWriteLockedError:
+        return _search_failure(SEARCH_INDEX_LOCKED, EXIT_LOCKED)
+    except CortexDataHomeError as exc:
+        return _search_failure(str(exc), EXIT_ERROR)
+    except CortexConfigError as exc:
+        return _search_failure(f"{SEARCH_ERROR_PREFIX}{exc}", EXIT_INVALID_INPUT)
+    except Exception:  # noqa: BLE001 -- a person gets a sentence; Chroma errors have no narrow base.
+        log.exception("search_unexpected_error")
+        return _search_failure(SEARCH_FAILED, EXIT_ERROR)
+    _lossless_console(sys.stdout).write(result.text + "\n")
     return EXIT_OK
-
-
-_SEARCH_EXCERPT_CHARS = 300
 
 
 def _lossless_console(stream: TextIO) -> TextIO:
@@ -1563,18 +1681,6 @@ def _lossless_console(stream: TextIO) -> TextIO:
     if reconfigure is not None:
         reconfigure(errors="backslashreplace")
     return stream
-
-
-def _render_search_hits(hits: Sequence[dict[str, Any]], stream: TextIO) -> None:
-    """Write the human-readable search hits to ``stream``."""
-    for rank, hit in enumerate(hits, 1):
-        meta = hit["metadata"]
-        distance = hit.get("distance")
-        distance_label = f"{distance:.3f}" if distance is not None else "lexical-only"
-        title = meta.get("title", meta.get("path", "?"))
-        stream.write(f"\n[{rank}] {title} (dist={distance_label})\n")
-        stream.write(f"    Section: {meta.get('section')} | {meta.get('header', '')}\n")
-        stream.write(f"    {hit['text'][:_SEARCH_EXCERPT_CHARS]}...\n")
 
 
 # -- CLI entry point -----------------------------------------------------------

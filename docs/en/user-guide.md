@@ -107,6 +107,32 @@ cortex search "OSCARE" --top-k 10
 cortex search "OSCARE" --retrieval-mode rerank
 ```
 
+The console prints each result with its title, then its path, the page of a PDF, the
+part and the date of the last change, the address of a Confluence page when it is safe
+to show, the heading, and the start of the text:
+
+```text
+2 results for "write lock"
+
+1. Configuration
+   docs/en/configuration.md - part 4 of 38 - modified 2026-12-01
+   Locking
+   The lock is released when the process that holds it ends. A second writer waits...
+
+2. VPN manual
+   manuals/vpn.pdf - page 4 - part 7 of 21 - modified 2026-03-02
+   The client keeps a lock on its profile while it is connected.
+```
+
+`--top-k` returns 10 results at most. Section names are accepted whatever their case.
+A search that finds nothing says so, names the filter to remove when there is one, and
+exits `0`; an index that was never filled is told apart. What a person needs to know
+about the index is printed above the results: it is old, the folder of a section is
+missing, keyword search or the finer ranking was not available. An unknown section
+exits `6`, a locked index `2`, any other failure `1`, each with one sentence on stderr.
+`cortex sync --search` prints the same and returns the same codes. None of this applies
+to `--json`.
+
 Searches can filter on `section`, `source_kinds`, `authors`, `occurred_at_from`,
 `occurred_at_to`, `updated_at_from`, and `updated_at_to`. Dates are written
 `2026-12-22` or RFC 3339 with an offset. The answer to an MCP client is a short text:

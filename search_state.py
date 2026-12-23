@@ -84,14 +84,20 @@ def missing_sections(layout: SourceLayout) -> tuple[str, ...]:
     )
 
 
-def _age_notice(record: IndexRecord, section: str | None, now: datetime) -> Notice | None:
+def last_update_time(record: IndexRecord, section: str | None) -> datetime | None:
+    """When the searched part of the index was last updated, if that was recorded."""
     recorded: Iterable[object] = (
         record.sections.values() if section is None else [record.sections.get(section)]
     )
     times = [time for time in map(parse_time, recorded) if time is not None]
-    if not times:
+    return max(times) if times else None
+
+
+def _age_notice(record: IndexRecord, section: str | None, now: datetime) -> Notice | None:
+    updated = last_update_time(record, section)
+    if updated is None:
         return Notice("index_date_unknown")
-    age = now - max(times)
+    age = now - updated
     if age > timedelta(days=INDEX_AGE_NOTICE_DAYS):
         return Notice("index_old", days=age.days)
     return None
@@ -141,6 +147,7 @@ __all__ = [
     "NoticeCode",
     "SourceLayout",
     "folder_unreachable",
+    "last_update_time",
     "missing_sections",
     "search_notices",
 ]

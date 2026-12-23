@@ -26,7 +26,6 @@ from pathlib import Path
 
 import pytest
 
-import console_report
 import indexer
 from confluence_writer.constants import EXIT_ERROR, EXIT_INVALID_INPUT, EXIT_LOCKED, EXIT_OK
 from confluence_writer.progress import PROGRESS_PREFIX
@@ -39,6 +38,7 @@ from sync_contract import (
     SyncScope,
     build_sync_failure_report,
     build_sync_report,
+    problem_name,
 )
 from write_lock import CortexWriteLockedError
 
@@ -386,37 +386,33 @@ def test_unknown_section_of_a_whole_folder_has_no_list(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("code", "path"),
+    ("code", "path", "name"),
     [
-        ("extraction_failed", "knowledge/bad.pdf"),
-        ("folder_unreadable", "{root}/knowledge/locked"),
-        ("folder_unreadable", "{root}"),
-        ("folder_unreadable", "{outside}/elsewhere"),
-        ("section_unavailable", "{root}/procedures"),
-        ("section_unavailable", "{outside}/mount"),
-        ("vault_unavailable", "{root}"),
-        ("lexical_publication_failed", "{root}/lexical.db"),
-        ("lexical_publication_failed", "knowledge/note.md"),
-        ("chroma_publication_failed", None),
-        ("inconsistent_generation", None),
-        ("invalid_configuration", None),
-        ("a_code_no_release_has_emitted", "a.md"),
+        ("extraction_failed", "knowledge/bad.pdf", "knowledge/bad.pdf"),
+        ("folder_unreadable", "{root}/knowledge/locked", "knowledge/locked"),
+        ("folder_unreadable", "{root}", "documents folder"),
+        ("folder_unreadable", "{outside}/elsewhere", "elsewhere"),
+        ("section_unavailable", "{root}/procedures", "procedures"),
+        ("section_unavailable", "{outside}/mount", "mount"),
+        ("vault_unavailable", "{root}", "documents folder"),
+        ("lexical_publication_failed", "{root}/lexical.db", "index"),
+        ("lexical_publication_failed", "knowledge/note.md", "knowledge/note.md"),
+        ("chroma_publication_failed", None, "update"),
+        ("inconsistent_generation", None, "downloaded pages"),
+        ("invalid_configuration", None, "settings of the downloaded pages (ingestion.toml)"),
+        ("a_code_no_release_has_emitted", "a.md", "a.md"),
     ],
 )
-def test_console_and_tool_answer_give_a_problem_the_same_name(
-    code: str, path: str | None, tmp_path: Path
+def test_a_problem_is_named_without_any_absolute_path(
+    code: str, path: str | None, name: str, tmp_path: Path
 ) -> None:
-    import server
-
     root = tmp_path / "notes"
     context = _context(root)
     if path is not None:
         path = path.format(root=root, outside=tmp_path / "other")
     error = SyncError(code=code, phase="validate", path=path)
 
-    assert console_report.problem_name(error, context) == server._problem_subject(
-        error, root, context.section_folders
-    )
+    assert problem_name(error, root, context.section_folders) == name
 
 
 class _Terminal(io.StringIO):

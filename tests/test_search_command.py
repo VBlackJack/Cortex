@@ -79,6 +79,8 @@ def test_console_search_routes_the_explicit_strategy(
         return indexer.SearchResults([], mode="vector-only")
 
     monkeypatch.setattr(indexer, "search", search)
+    monkeypatch.setattr(indexer, "_cli_index_empty", lambda _hits: False)
+    monkeypatch.setattr(indexer, "_cli_search_notices", lambda _hits, _section: ([], ""))
     arguments = ["test", "--retrieval-mode", mode] + (["--json"] if json_output else [])
     assert indexer.search_main(arguments) == 0
     assert calls[0]["retrieval_mode"] == mode

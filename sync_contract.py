@@ -15,11 +15,16 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
+
+from index_record import LEXICAL_FILE_NAME
+from untrusted_content import sanitize_inline_metadata
 
 SYNC_CLI_CONTRACT_VERSION: Literal[1] = 1
 SYNC_ERROR_SAMPLE_LIMIT = 50
@@ -141,6 +146,38 @@ class SyncError(SyncContractModel):
     code: str
     phase: str
     path: str | None
+
+
+def problem_name(
+    error: SyncError,
+    documents_root: Path | None,
+    section_folders: Mapping[str, str],
+) -> str:
+    """Name what an error is about, without any absolute path.
+
+    ``section_folders`` gives the name of each section by its case-normalized folder.
+    """
+    fixed = SYNC_ERROR_TEXTS.get(error.code, UNKNOWN_SYNC_ERROR_TEXT).what
+    if fixed is not None:
+        return fixed
+    if error.path is None:
+        return "update"
+    if error.code == "section_unavailable":
+        section = section_folders.get(os.path.normcase(error.path))
+        if section is not None:
+            return sanitize_inline_metadata(section)
+    path = Path(error.path)
+    if error.code == "lexical_publication_failed" and path.name == LEXICAL_FILE_NAME:
+        return "index"
+    if not path.is_absolute():
+        shown = path.as_posix()
+    elif documents_root is not None and path.is_relative_to(documents_root):
+        shown = path.relative_to(documents_root).as_posix()
+    else:
+        shown = path.name
+    if shown in {"", "."}:
+        return "documents folder"
+    return sanitize_inline_metadata(shown)
 
 
 class SyncCounters(SyncContractModel):

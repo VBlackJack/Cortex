@@ -530,6 +530,10 @@ def test_search_main_renders_hits_and_exits_zero(
 
     monkeypatch.setattr(indexer, "warmup_reranker", lambda: None)
     monkeypatch.setattr(indexer, "search", fake_search)
+    monkeypatch.setattr(indexer, "INCLUDED_SECTIONS", frozenset({"knowledge"}))
+    monkeypatch.setattr(indexer, "INDEX_WHOLE_FOLDER", False)
+    monkeypatch.setattr(indexer, "_cli_index_empty", lambda _hits: False)
+    monkeypatch.setattr(indexer, "_cli_search_notices", lambda _hits, _section: ([], ""))
 
     assert (
         indexer.search_main(["alpha", "--section", "knowledge", "--top-k", "3"])
@@ -538,8 +542,7 @@ def test_search_main_renders_hits_and_exits_zero(
     rendered = capsys.readouterr().out
 
     assert calls == [("alpha", "knowledge", 3)]
-    assert "[1] Alpha (dist=0.250)" in rendered
-    assert "Section: knowledge | Intro" in rendered
+    assert rendered == '1 result for "alpha"\n\n1. Alpha\n   Intro\n   alpha body\n'
 
 
 def test_human_sync_exit_code_reports_partial_failures(

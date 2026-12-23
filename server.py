@@ -70,7 +70,6 @@ from freshness import (
 )
 from index_contract import DEFAULT_RETRIEVAL_MODE, SOURCE_KINDS, RetrievalMode
 from index_metadata import MetadataCollection, is_busy, read_index
-from index_record import LEXICAL_FILE_NAME
 from indexer import (
     CortexSearchError,
     SearchArgumentError,
@@ -86,9 +85,9 @@ from search_state import Notice, missing_sections, search_notices
 from sync_contract import (
     SYNC_ERROR_TEXTS,
     UNKNOWN_SYNC_ERROR_TEXT,
-    SyncError,
     SyncReport,
     classify_sync_error,
+    problem_name,
 )
 from tool_runtime import (
     ProgressCallback,
@@ -454,35 +453,6 @@ def _counted(number: int, one: str, many: str) -> str:
     return f"{number} {one if number == 1 else many}"
 
 
-def _problem_subject(
-    error: SyncError,
-    documents_root: Path | None,
-    section_folders: Mapping[str, str],
-) -> str:
-    """Name what an error is about, without any absolute path."""
-    fixed = SYNC_ERROR_TEXTS.get(error.code, UNKNOWN_SYNC_ERROR_TEXT).what
-    if fixed is not None:
-        return fixed
-    if error.path is None:
-        return "update"
-    if error.code == "section_unavailable":
-        section = section_folders.get(os.path.normcase(error.path))
-        if section is not None:
-            return sanitize_inline_metadata(section)
-    path = Path(error.path)
-    if error.code == "lexical_publication_failed" and path.name == LEXICAL_FILE_NAME:
-        return "index"
-    if not path.is_absolute():
-        shown = path.as_posix()
-    elif documents_root is not None and path.is_relative_to(documents_root):
-        shown = path.relative_to(documents_root).as_posix()
-    else:
-        shown = path.name
-    if shown in {"", "."}:
-        return "documents folder"
-    return sanitize_inline_metadata(shown)
-
-
 def _problem_lines(
     report: SyncReport,
     documents_root: Path | None,
@@ -495,7 +465,7 @@ def _problem_lines(
     lines = []
     for error in errors[:_SYNC_PROBLEM_LIMIT]:
         text = SYNC_ERROR_TEXTS.get(error.code, UNKNOWN_SYNC_ERROR_TEXT)
-        subject = _problem_subject(error, documents_root, section_folders)
+        subject = problem_name(error, documents_root, section_folders)
         lines.append(f"- {subject}: {text.problem}. {text.consequence}".rstrip())
     unshown = report.counters.errors - len(lines)
     if unshown > 0:

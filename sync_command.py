@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import argparse
 
-from search_command import DEFAULT_TOP_K
+from search_command import DEFAULT_TOP_K, TOP_K_LIMIT
 
 
 def build_parser(prog: str = "cortex sync") -> argparse.ArgumentParser:
@@ -42,7 +42,9 @@ def build_parser(prog: str = "cortex sync") -> argparse.ArgumentParser:
         "--top-k",
         type=int,
         default=DEFAULT_TOP_K,
-        help=f"Number of results for --search (default: {DEFAULT_TOP_K})",
+        help=(
+            f"Number of results for --search (default: {DEFAULT_TOP_K}, at most {TOP_K_LIMIT})"
+        ),
     )
     parser.add_argument(
         "--json",
