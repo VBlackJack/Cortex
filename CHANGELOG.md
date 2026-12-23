@@ -27,7 +27,7 @@ available in [French](docs/fr/notes-de-version.md) and
 
 ### Changed
 - A first run works on an ordinary folder: `cortex setup` asks for the folder, then the AI tools, then indexes, and a new configuration indexes the whole folder. Before, it created a sections configuration that indexed nothing on such a folder and still reported success. A new configuration also excludes `node_modules`, `venv`, `site-packages`, `__pycache__`, `$RECYCLE.BIN` and `System Volume Information`. Existing configurations are not rewritten.
-- `cortex sync` and `cortex search` print a readable result (`--verbose` shows the log lines again). `cortex search` now exits with 6 for an unknown section or invalid settings, 2 when the index is busy and 1 for another failure, as `cortex sync` already did. `cortex doctor` shows the problems first, each with its fix (`--all` lists every check). `cortex --help` groups the commands by task.
+- `cortex sync` and `cortex search` print a readable result (`--verbose` shows the log lines again). Without `--json`, `cortex search` now exits with 6 for an unknown section, 2 when the index is busy and 1 for another failure. `cortex doctor` shows the problems first, each with its fix (`--all` lists every check). `cortex --help` groups the commands by task.
 - Search answers are shorter and plain text: title, path, part, date, heading and a freshness line, without scores or hashes. They say when the index is old, when the documents folder cannot be reached, and why an answer is empty.
 - The MCP server answers at once. With one server per AI tool, it loads the model on the first search (in our measurements, about 1.1 GB of memory before, about 100 MB at rest now). The shared service, the default of the Windows installer, still loads the model when it starts, now in the background. Searches answer while an update runs, and `cortex_sync` returns after 40 seconds with "Index update still running" instead of blocking.
 - When a document is edited, passages whose text did not change keep their vectors instead of computing them again.
@@ -47,7 +47,7 @@ available in [French](docs/fr/notes-de-version.md) and
 - Drives that stop answering, refused dates and unreadable settings no longer stop or freeze `cortex doctor`, `cortex sync` or the MCP tools. `config.toml`, `confluence.toml` and `ingestion.toml` may start with a byte order mark.
 - The shared service keeps working after two quick configuration changes or a broken settings file, waits longer for a slow start, and a client only attaches to a service that uses the same settings.
 - `cortex serve` reports invalid settings in one line instead of a traceback, and `cortex profile apply` names the command that stores the Confluence token (it named one that does not exist).
-- `cortex doctor` no longer reports a slow Claude Code, a slow answer or a locked index as a broken installation.
+- `cortex doctor` no longer reports a slow Claude Code as a missing connection, and says what to do when the server answers slowly or the index is locked.
 - Removing the last Confluence source ends cleanly, another collection no longer overwrites the health of a source, and a success dated in the future no longer blocks the next download.
 - The clean-up that follows each Confluence download deleted any older folder among the downloaded pages, also one that Cortex did not create, and with an old download the files that you had saved in it. It now deletes only the pages it downloaded, then the folders left empty, and keeps the rest.
 
@@ -56,7 +56,7 @@ available in [French](docs/fr/notes-de-version.md) and
 - Record the assessment of five more advisories, in `orjson` and `pillow`, none of which this use reaches ([Ignored vulnerabilities](docs/en/security.md#ignored-vulnerabilities)).
 
 ### Documentation
-- Rewrite the user documentation around the first run, the states of the index, search results, the upgrade, reset and removal, in English and French. The advice to quit every AI tool before an upgrade is removed.
+- Rewrite the user documentation around the first run, the states of the index, search results, the upgrade, reset and removal, in English and French. The installation guide has an upgrade section: AI tools may stay open.
 
 ## [2026.1205.00] - 2026-12-05
 
