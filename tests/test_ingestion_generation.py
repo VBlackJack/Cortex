@@ -425,3 +425,87 @@ def test_network_enumeration_failure_then_retry_does_not_delete_sources(tmp_path
 def test_collected_document_rejects_windows_absolute_or_traversal_paths(path: str) -> None:
     with pytest.raises(ValueError, match="normalized relative POSIX path"):
         CollectedDocument(source_uid="document-1", path=path, content=b"fixture\n")
+
+
+def _publish(storage: IngestionStorage, index: int) -> str:
+    result = GenerationEngine(storage).run(
+        GenerationAttempt(
+            documents=(_document("document-1", f"version {index}\n".encode()),),
+            remote_seen_source_uids=frozenset({"document-1"}),
+            enumeration_complete=True,
+            enumeration_succeeded=True,
+        ),
+        now=_NOW + timedelta(hours=index),
+    )
+    assert result.published and result.generation_id is not None
+    assert result.health.error_code is None
+    time.sleep(0.01)
+    return result.generation_id
+
+
+def _foreign_folder(storage: IngestionStorage, kind: str, age_seconds: int) -> Path:
+    """Make a folder that is no generation, dated ``age_seconds`` from now."""
+    folder = storage.generations_root / f"my-{kind}"
+    folder.mkdir(parents=True)
+    (folder / "notes.txt").write_text("mine\n", encoding="utf-8")
+    manifest = folder / "manifest.json"
+    if kind == "invalid":
+        manifest.write_text("{}", encoding="utf-8")
+    elif kind == "not-text":
+        manifest.write_bytes(b"\xff\xfe\x00")
+    elif kind == "folder":
+        manifest.mkdir()
+    elif kind == "other-identifier":
+        other = storage.current_generation_id()
+        assert other is not None
+        manifest.write_bytes((storage.generation_path(other) / "manifest.json").read_bytes())
+    stamp = time.time() + age_seconds
+    os.utime(folder, (stamp, stamp))
+    return folder
+
+
+@pytest.mark.parametrize("age_seconds", [3600, -3600], ids=["newer", "older"])
+@pytest.mark.parametrize(
+    "kind", ["no-manifest", "invalid", "not-text", "folder", "other-identifier"]
+)
+def test_retention_leaves_a_folder_that_is_no_generation(
+    tmp_path: Path, kind: str, age_seconds: int
+) -> None:
+    storage = _storage(tmp_path, retention=2)
+    first = _publish(storage, 0)
+    foreign = _foreign_folder(storage, kind, age_seconds)
+
+    second = _publish(storage, 1)
+    third = _publish(storage, 2)
+
+    assert (foreign / "notes.txt").read_text(encoding="utf-8") == "mine\n"
+    assert not storage.generation_path(first).exists()
+    assert sorted(path.name for path in storage.generations_root.iterdir()) == sorted(
+        [foreign.name, second, third]
+    )
+    assert storage.current_generation_id() == third
+
+
+def test_retention_goes_on_past_a_folder_that_cannot_be_looked_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    storage = _storage(tmp_path, retention=1)
+    first = _publish(storage, 0)
+    closed = _foreign_folder(storage, "no-manifest", 3600)
+    original = Path.is_dir
+
+    def refuse(self: Path) -> bool:
+        if self == closed:
+            raise PermissionError("Access is denied")
+        return original(self)
+
+    monkeypatch.setattr(Path, "is_dir", refuse)
+    with caplog.at_level("INFO", logger="cortex"):
+        caplog.clear()
+        second = _publish(storage, 1)
+
+    assert not storage.generation_path(first).exists()
+    assert storage.generation_path(second).exists()
+    assert closed.exists()
+    about_it = [record for record in caplog.records if "retention_left" in record.message]
+    assert [record.levelname for record in about_it] == ["INFO"]

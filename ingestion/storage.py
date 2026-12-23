@@ -260,12 +260,7 @@ class IngestionStorage:
         if not self.generations_root.exists():
             return ()
         current = self.current_generation_id()
-        published = [
-            path
-            for path in self.generations_root.iterdir()
-            if path.is_dir() and not path.name.startswith(PENDING_PREFIX)
-        ]
-        published.sort(key=lambda path: path.stat().st_mtime_ns, reverse=True)
+        published = self._published_generations()
         keep = {path.name for path in published[: self.retention_generations]}
         if current is not None:
             keep.add(current)
@@ -281,6 +276,31 @@ class IngestionStorage:
                     target.name,
                 )
         return targets
+
+    def _published_generations(self) -> list[Path]:
+        """Return the folders that hold a readable generation, newest first.
+
+        Anything else may belong to the person: it is neither deleted nor counted.
+        """
+        dated: list[tuple[int, Path]] = []
+        left = 0
+        for path in self.generations_root.iterdir():
+            if path.name.startswith(PENDING_PREFIX):
+                continue
+            try:
+                if not path.is_dir():
+                    continue
+                self.load_manifest(path.name)
+                dated.append((path.stat().st_mtime_ns, path))
+            # ValueError: a manifest that is not text.
+            except (OSError, ValueError, IngestionStorageError):
+                left += 1
+        if left:
+            _LOG.info(
+                "ingestion_retention_left source_kind=%s folders=%d", self.source_kind, left
+            )
+        dated.sort(key=lambda item: item[0], reverse=True)
+        return [path for _stamp, path in dated]
 
     def purge_pending_generations(self) -> int:
         """Remove the pending directories left by killed attempts and count them.
