@@ -21,7 +21,7 @@ from typing import Final
 # On some virtual machines onnxruntime warns about the PCI bus as soon as it is loaded,
 # from native code. Only that whole line, colour codes included, is set aside.
 _ONNXRUNTIME_WARNING: Final = re.compile(
-    r"^\x1b\[0;93m\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ "
+    r"^\x1b\[0;93m\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ "
     r"\[W:onnxruntime:[^\]\n]*\] [^\n]*\x1b\[m(?:\n|\Z)",
     re.MULTILINE,
 )
