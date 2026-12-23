@@ -10,6 +10,28 @@ This page summarizes user-visible changes. See the
 Interface controls are named as the current version shows them, including in entries
 about earlier versions, so a control quoted here can be found on screen today.
 
+<!-- release:2026-1223-00 -->
+## 2026.1223.00 - 2026-12-23
+
+- A reset or `cortex purge` no longer deletes your own files: the last version could erase documents and other files kept in Cortex folders. Both remove only what Cortex recognizes as its own, and purge lists what it deletes and keeps before asking. After a Confluence download, only the old pages that Cortex downloaded are removed, no longer whole folders with your files in them.
+- A folder that cannot be read, or a documents folder found empty, no longer removes its content from the index.
+- `cortex status` says whether the index is up to date, what changed, which files could not be read and what to do next.
+- A first `cortex setup` on an ordinary folder now indexes it: the command asks for the folder, the AI tools, then indexes.
+- Search answers are shorter and readable, and AI tools can read the rest of a document with `cortex_read`.
+- The server answers at once and searches keep working during an update. With one server per AI tool, it uses far less memory at rest.
+- The installer upgrades with AI tools open and puts the previous version back when something blocks.
+
+Paired Companion 2026.1223.00:
+
+- The automatic update now updates your documents, not only the Confluence pages, and works without Confluence.
+- Home says the state of your documents in one sentence, offers one useful action and lists what needs a look.
+- Synchronization shows the steps of an update, and History says in words what each one did and which files could not be read.
+- My sources asks for the folder first, and says when your changes are not applied yet.
+- Search keeps your results while you edit the question and shows a readable excerpt.
+- A failed action is now reported instead of staying silent.
+
+Click "Update my documents" in Companion after installing with the combined installer: the index is kept, but the installer does not index. Until that first update ends, Cortex cannot confirm that the index is up to date. Restart your AI tools. If Companion updates every hour, each run now reads your whole documents folder: with a large folder, prefer once a day (page Schedule). A script that reads the answers of the MCP tools must be changed: they are now text only, and the update answers in sentences.
+
 <!-- release:2026-1205-00 -->
 ## 2026.1205.00 - 2026-12-05
 

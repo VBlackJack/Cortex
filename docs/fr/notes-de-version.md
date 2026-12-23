@@ -11,6 +11,28 @@ Les commandes de l'interface sont nommées comme la version actuelle les affiche
 compris dans les entrées des versions antérieures, afin qu'une commande citée ici se
 retrouve à l'écran aujourd'hui.
 
+<!-- release:2026-1223-00 -->
+## 2026.1223.00 - 2026-12-23
+
+- Une remise à zéro ou `cortex purge` ne supprime plus vos propres fichiers : la version précédente pouvait effacer des documents et d'autres fichiers placés dans les dossiers de Cortex. Les deux ne retirent que ce que Cortex reconnaît comme sien, et la purge liste ce qu'elle supprime et garde avant de demander. Après un téléchargement Confluence, seules les anciennes pages téléchargées par Cortex sont retirées, et non plus des dossiers entiers avec vos fichiers.
+- Un dossier illisible, ou un dossier de documents trouvé vide, ne fait plus disparaître son contenu de l'index.
+- `cortex status` dit si l'index est à jour, ce qui a changé, quels fichiers n'ont pas pu être lus et quoi faire ensuite.
+- Un premier `cortex setup` sur un dossier ordinaire l'indexe maintenant : la commande demande le dossier, les outils d'IA, puis indexe.
+- Les réponses de recherche sont plus courtes et lisibles, et les outils d'IA peuvent lire la suite d'un document avec `cortex_read`.
+- Le serveur répond immédiatement et la recherche reste disponible pendant une mise à jour. Avec un serveur par outil d'IA, il utilise beaucoup moins de mémoire au repos.
+- L'installeur met à jour avec les outils d'IA ouverts et remet la version précédente si quelque chose bloque.
+
+Companion associé 2026.1223.00 :
+
+- La mise à jour automatique met maintenant à jour vos documents, et pas seulement les pages Confluence, et fonctionne sans Confluence.
+- L'accueil dit l'état de vos documents en une phrase, propose une action utile et liste ce qui mérite votre attention.
+- La synchronisation montre les étapes d'une mise à jour, et l'historique dit en clair ce que chacune a fait et quels fichiers n'ont pas pu être lus.
+- Mes sources demande d'abord le dossier et signale quand vos changements ne sont pas encore appliqués.
+- La recherche garde vos résultats pendant que vous modifiez la question et affiche un extrait lisible.
+- Une action en échec est maintenant signalée au lieu de rester silencieuse.
+
+Cliquez sur "Mettre à jour mes documents" dans Companion après avoir installé avec l'installeur commun : l'index est conservé, mais l'installeur n'indexe rien. Tant que cette première mise à jour n'est pas terminée, Cortex ne peut pas confirmer que l'index est à jour. Redémarrez vos outils d'IA. Si Companion met à jour toutes les heures, chaque passage lit maintenant tout votre dossier de documents : avec un gros dossier, préférez une fois par jour (page Planification). Un script qui lit les réponses des outils MCP doit être adapté : elles sont maintenant en texte seul, et la mise à jour répond par des phrases.
+
 <!-- release:2026-1205-00 -->
 ## 2026.1205.00 - 2026-12-05
 

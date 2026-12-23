@@ -17,12 +17,35 @@ from __future__ import annotations
 
 import ctypes
 import os
+import shutil
 import string
 import struct
+import time
 from collections.abc import Iterable
 from pathlib import Path
 
 from folder_guard import is_link
+
+# Far above the few milliseconds seen, so that only a lasting hold fails a test.
+_RELEASE_SECONDS = 10.0
+_RELEASE_POLL_SECONDS = 0.05
+
+
+def remove_released_tree(folder: Path) -> None:
+    """Delete the folder of an index whose client has just been closed.
+
+    Chroma closes its database from a thread of its own, so Windows can still refuse
+    the file for an instant. The refusal that lasts is raised.
+    """
+    deadline = time.monotonic() + _RELEASE_SECONDS
+    while True:
+        try:
+            shutil.rmtree(folder)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(_RELEASE_POLL_SECONDS)
 
 
 def dead_drive() -> str:

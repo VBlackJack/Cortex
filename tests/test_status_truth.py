@@ -54,6 +54,7 @@ from tests.test_index_status import (
     _refuse_listing,
     _rows,
 )
+from tests.tree_tools import remove_released_tree
 from user_config import load_user_config
 
 _DAY_SECONDS = 24 * 60 * 60
@@ -479,7 +480,7 @@ def test_a_deleted_or_emptied_vector_database_is_never(installation: _Installati
         full = installation.status()
     finally:
         client.close()
-    shutil.rmtree(installation.chroma)
+    remove_released_tree(installation.chroma)
     deleted = installation.status()
     client = create_persistent_client(installation.chroma)
     try:
