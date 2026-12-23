@@ -207,7 +207,8 @@ Si `%APPDATA%\Cortex\config.toml` existe déjà, l'assistant propose deux choix 
   une désinstallation les connecte tous de nouveau.
 - `Réinitialiser la configuration et effacer l'index généré` retire la
   configuration et les données générées de Cortex, puis applique le dossier et le
-  mode choisis dans l'assistant.
+  mode choisis dans l'assistant. Il supprime aussi les pages Confluence
+  téléchargées, et le dit.
 
 Ce qu'une réinitialisation ne touche jamais :
 
@@ -218,8 +219,9 @@ Ce qu'une réinitialisation ne touche jamais :
   (`Kept (not created by Cortex)`) ;
 - un index ou des pages téléchargées que vous avez placés hors de ce dossier. La
   réinitialisation nomme un ancien index
-  (`The previous index was not deleted`) : supprimez-le vous-même si vous n'en
-  avez plus besoin.
+  (`The previous index was not deleted`). Ce dossier peut aussi contenir vos
+  documents. Pour retirer l'index, supprimez seulement les fichiers et dossiers
+  listés entre les parenthèses, jamais le dossier lui-même.
 
 Une réinitialisation est refusée, et rien n'est supprimé, quand :
 

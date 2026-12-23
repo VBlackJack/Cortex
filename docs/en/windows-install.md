@@ -193,7 +193,7 @@ choices:
   uninstall connects them all again.
 - `Reset configuration and clear the generated index` removes Cortex's
   configuration and generated data, then applies the folder and mode chosen in
-  the wizard.
+  the wizard. It also deletes the downloaded Confluence pages, and says so.
 
 What a reset never touches:
 
@@ -202,8 +202,9 @@ What a reset never touches:
 - files in `%LOCALAPPDATA%\Cortex` that Cortex does not recognize, even inside
   its own folders: they are kept and named (`Kept (not created by Cortex)`);
 - an index or downloaded pages that you placed outside that folder. The reset
-  names a previous index (`The previous index was not deleted`): delete it
-  yourself if you no longer need it.
+  names a previous index (`The previous index was not deleted`). That folder can
+  also hold your documents. To remove the index, delete only the files and
+  folders listed between the parentheses, never the folder itself.
 
 A reset is refused, and nothing is deleted, when:
 

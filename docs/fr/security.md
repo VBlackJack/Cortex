@@ -155,15 +155,21 @@ il refuse avec le code `6` et ne supprime rien.
   Quand un outil d'IA recrée le dossier de données pendant la suppression, le
   rapport le dit : fermez cet outil, puis relancez la commande.
 - Ne supprime que ce que Cortex reconnaît comme sien. Dans
-  `%LOCALAPPDATA%\Cortex`, les fichiers de l'index lexical, le verrou d'écriture,
-  les copies laissées par une restauration et les modèles retirés sont supprimés
-  en entier (`models` est gardé par défaut, pour préserver les installations
-  Windows hors ligne ; `--include-models` le supprime aussi). Dans `chroma_db`,
+  `%LOCALAPPDATA%\Cortex`, seuls les fichiers de l'index lexical (`lexical.db` et ses fichiers
+  annexes) et le verrou d'écriture sont supprimés d'après leur nom. Partout
+  ailleurs, seuls les fichiers que Cortex reconnaît sont supprimés, puis les
+  dossiers restés vides. Cela vaut pour les copies laissées par une
+  restauration, pour `models.retired*` et, avec `--include-models`, pour
+  `models` (gardé par défaut, pour préserver les installations Windows hors
+  ligne). Cela vaut dans `chroma_db`,
   `chroma_db_rebuild`, `chroma_probe`, `ingestion`, `logs`, `metrics`, `daemon`,
   `run` et `migration-backups`, dans un dossier d'index personnalisé, dans une
-  racine personnalisée des pages téléchargées et dans `%APPDATA%\Cortex` (supprimé
-  en dernier, `--keep-config` le conserve), seuls les fichiers que Cortex
-  reconnaît sont supprimés, puis les dossiers restés vides.
+  racine personnalisée des pages téléchargées et dans `%APPDATA%\Cortex` (supprimé en dernier, `--keep-config` le conserve).
+- Dans les pages téléchargées, garde et nomme un dossier de `generations` sans
+  manifeste valide. La rétention qui suit chaque téléchargement le laisse aussi
+  en place.
+- Retire l'attribut lecture seule des fichiers qu'il reconnaît, pour les
+  supprimer.
 - Garde le fichier que `CORTEX_INGESTION_CONFIG_PATH` désigne hors du dossier de
   réglages, parce que c'est vous qui l'avez écrit.
 - Retire les jetons Confluence du Gestionnaire d'identifiants Windows

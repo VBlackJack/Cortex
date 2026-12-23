@@ -148,14 +148,17 @@ nothing.
   When an AI tool creates the data folder again during the deletion, the report
   says so: close the tool, then run the command again.
 - Deletes only what Cortex recognizes as its own. In `%LOCALAPPDATA%\Cortex`,
-  the lexical index files, the write lock, the copies left by a restore and
-  retired models are deleted whole (`models` is kept by default, so that offline
-  Windows installs stay intact; `--include-models` deletes it too). In
-  `chroma_db`, `chroma_db_rebuild`, `chroma_probe`, `ingestion`, `logs`,
+  only the lexical index files (`lexical.db` and its side files) and the write
+  lock are deleted by their name. Everywhere else, only the files Cortex
+  recognizes are deleted, then the folders left empty. This holds for the copies
+  left by a restore, for `models.retired*` and, with `--include-models`, for
+  `models` (kept by default, so that offline Windows installs stay intact). It
+  holds in `chroma_db`, `chroma_db_rebuild`, `chroma_probe`, `ingestion`, `logs`,
   `metrics`, `daemon`, `run` and `migration-backups`, in a custom index folder, in
-  a custom root of downloaded pages and in `%APPDATA%\Cortex` (deleted last,
-  `--keep-config` keeps it), only the files Cortex recognizes are deleted, then
-  the folders left empty.
+  a custom root of downloaded pages and in `%APPDATA%\Cortex` (deleted last, `--keep-config` keeps it).
+- In the downloaded pages, keeps and names a folder of `generations` that has no
+  valid manifest. The retention that follows each download leaves it alone too.
+- Clears the read-only mark of the files it recognizes, to delete them.
 - Keeps the file that `CORTEX_INGESTION_CONFIG_PATH` names outside the settings
   folder, because you wrote it.
 - Removes Confluence token entries from Windows Credential Manager
