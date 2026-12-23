@@ -87,7 +87,6 @@ UNREADABLE_CHECK_ID = "index.unreadable"
 _CLIENT_ENTRY_MISSING = "Cortex MCP entry is missing"
 _CLAUDE_ENTRY_MISSING = "User-scope Cortex entry is missing or unreadable"
 _CLAUDE_PROBE_COMMAND = "claude mcp get cortex"
-# How long a probe that ran out of time gets to hand over its pipes once killed.
 # The status notices that each get a check of their own.
 _STATUS_NOTICE_CHECKS = frozenset(
     {

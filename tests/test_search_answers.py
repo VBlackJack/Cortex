@@ -34,12 +34,14 @@ from mcp.client.session import ClientSession
 import chunker
 import folder_probe
 import indexer
+import mcp_answers
 import search_state
 import server
 import tool_runtime
 from _version import __version__
 from daemon_resources import SharedIndex
 from document_reader import join_passages
+from index_metadata import MetadataCollection
 from index_record import IndexRecord
 from indexer import SearchResults
 from search_command import present_hit
@@ -772,6 +774,72 @@ def test_a_section_whose_folder_does_not_answer_is_still_searched(
 
     assert time.monotonic() - started < 3.0
     assert "remembered words" in _framed(answer)
+
+
+_UNREACHABLE = mcp_answers.notice_line(Notice("folder_unreachable"), {})
+_ALL_DOCUMENTS = "- All documents (the whole knowledge base folder)"
+
+
+@pytest.mark.parametrize("folder", ["dead_folder", "gone_folder"])
+def test_a_lost_whole_folder_is_listed_and_still_searched(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, folder: str
+) -> None:
+    if folder == "dead_folder":
+        request.getfixturevalue(folder)
+    else:
+        monkeypatch.setattr(indexer, "KB_PATH", str(request.getfixturevalue("tmp_path") / "no"))
+    monkeypatch.setattr(indexer, "INDEX_WHOLE_FOLDER", True)
+    monkeypatch.setattr(server, "INDEX_WHOLE_FOLDER", True)
+    monkeypatch.setattr(server, "_search_notices", _REAL_NOTICES)
+    _use(monkeypatch, [_row("a.md", "remembered words", section=".")])
+
+    listed = server.cortex_list_sections().splitlines()
+    answer = server.cortex_search("words", section=".", retrieval_mode="vector")
+
+    assert _UNREACHABLE in listed
+    assert _ALL_DOCUMENTS in listed
+    assert "remembered words" in _framed(answer)
+    assert server._prepare_update("nope") == (
+        "Unknown section: 'nope'\n\n"
+        "Available sections: whole knowledge base (omit the section filter)"
+    )
+
+
+def test_a_lost_documents_folder_is_said_above_its_missing_sections(
+    monkeypatch: pytest.MonkeyPatch, dead_folder: Path
+) -> None:
+    _use(monkeypatch, [_row("projects/a.md", "text")])
+
+    listed = server.cortex_list_sections().splitlines()
+
+    assert _UNREACHABLE in listed
+    assert "- `projects` (folder missing: its indexed content can still be found)" in listed
+    assert _ALL_DOCUMENTS not in listed
+
+
+def test_a_folder_never_indexed_is_not_said_to_be_searchable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(indexer, "KB_PATH", str(tmp_path / "no"))
+    monkeypatch.setattr(indexer, "INDEX_WHOLE_FOLDER", True)
+
+    assert server.cortex_list_sections().startswith("No sections found.")
+
+
+@pytest.mark.parametrize("section", [None, "."])
+def test_the_freshness_of_a_lost_whole_folder_is_still_reported(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, section: str | None
+) -> None:
+    gone = str(tmp_path / "no")
+    monkeypatch.setattr(indexer, "KB_PATH", gone)
+    monkeypatch.setattr("freshness.KB_PATH", gone)
+    monkeypatch.setattr(indexer, "INDEX_WHOLE_FOLDER", True)
+    monkeypatch.setattr("freshness.INDEX_WHOLE_FOLDER", True)
+    monkeypatch.setattr(server, "_open_index_metadata", lambda: MetadataCollection([]))
+
+    report = server.cortex_freshness(section=section)
+
+    assert report["error"] == "KB_PATH is not a directory"
 
 
 # -- Refusals -------------------------------------------------------------------------------

@@ -362,22 +362,42 @@ def test_codex_settings_keep_their_byte_order_mark(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "failure,said",
+    "stopped,said",
     [
-        (subprocess.TimeoutExpired("claude", 30), "may not have been updated"),
-        (OSError(5, "Access is denied"), "was left unchanged"),
+        ("add", "may not have been updated"),
+        # Asking for the entry writes nothing.
+        ("get", "was left unchanged"),
     ],
 )
-def test_a_claude_registration_that_was_stopped_may_have_written(
-    tmp_path: Path, failure: Exception, said: str
+@pytest.mark.parametrize("clients", ["all", "registered"])
+def test_only_a_stopped_command_that_writes_may_have_written(
+    tmp_path: Path, clients: str, stopped: str, said: str
 ) -> None:
+    calls: list[str] = []
+
     def runner(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
-        if "add" in command:
-            raise failure
-        return subprocess.CompletedProcess(command, 1, "", "No MCP server found")
+        action = command[2]
+        calls.append(action)
+        # "registered" asks once before the registration asks again.
+        if action == stopped:
+            raise subprocess.TimeoutExpired(command, 30)
+        found = clients == "registered" and calls == ["get"]
+        return subprocess.CompletedProcess(command, 0 if found else 1, "", "")
 
-    results = _register(tmp_path, "all", which=_claude, runner=runner)
+    results = _register(tmp_path, clients, which=_claude, runner=runner)
 
+    assert stopped in calls
     claude = results["claude-code"]
     assert claude.status == "SKIP"
     assert claude.message.startswith(f"the Claude CLI user scope {said}: ")
+
+
+def test_a_claude_command_that_cannot_be_started_left_everything(tmp_path: Path) -> None:
+    def runner(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "add" in command:
+            raise OSError(5, "Access is denied")
+        return subprocess.CompletedProcess(command, 1, "", "")
+
+    claude = _register(tmp_path, "all", which=_claude, runner=runner)["claude-code"]
+
+    assert claude.message.startswith("the Claude CLI user scope was left unchanged: ")

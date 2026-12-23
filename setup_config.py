@@ -176,6 +176,8 @@ _TOML_ASSIGNMENT_RE = re.compile(r"^(\s*)(command|args)(\s*=).*$")
 _TOML_BOM: Final = codecs.BOM_UTF8.decode("utf-8")
 _JSON_STRING_RE = re.compile(r'"(?:\\.|[^"\\\n])*"')
 _JSON_COMMENT_RE = re.compile(r"//|/\*")
+# The `claude mcp` commands that change its settings.
+_CLAUDE_WRITING_ACTIONS: Final = frozenset({"add", "remove"})
 # What `claude mcp remove` answers when there is nothing to remove. Any other
 # failure is a failure. A second wording is accepted too.
 _CLAUDE_NOT_FOUND_RE = re.compile(
@@ -1056,10 +1058,11 @@ def _skipped_client(target: ClientTarget, error: Exception) -> ClientResult:
         reason = reason.replace(note, ".")
     reason = f"{reason.rstrip('.')}."
     location = target.config_path or "the Claude CLI user scope"
-    # A program stopped by the time limit may have written before it was stopped.
+    # A command that writes may have written before the time limit stopped it.
     outcome = (
         "may not have been updated"
         if isinstance(error, subprocess.TimeoutExpired)
+        and not _CLAUDE_WRITING_ACTIONS.isdisjoint(error.cmd)
         else "was left unchanged"
     )
     return ClientResult(

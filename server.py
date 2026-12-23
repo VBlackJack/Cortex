@@ -81,7 +81,13 @@ from indexer import (
 from ingestion.config import IngestionConfigError, load_ingestion_settings
 from ingestion.freshness import augment_freshness_report
 from lexical_index import DEFAULT_LEXICAL_PATH
-from search_state import Notice, in_missing_section, missing_sections, search_notices
+from search_state import (
+    Notice,
+    folder_unreachable,
+    in_missing_section,
+    missing_sections,
+    search_notices,
+)
 from sync_contract import (
     SYNC_ERROR_TEXTS,
     UNKNOWN_SYNC_ERROR_TEXT,
@@ -196,13 +202,17 @@ def _resolve_section(section: str | None) -> tuple[str | None, str | None]:
         return None, None
     available = discover_sections(wait_for_folders=False)
     # A section whose folder is gone still has indexed passages to filter on.
-    known = [*available, *missing_sections(indexer.source_layout())]
+    layout = indexer.source_layout()
+    known = [*available, *missing_sections(layout)]
+    # The whole folder is one section: it stays a filter when the folder is gone.
+    if layout.index_whole_folder:
+        known.append(ROOT_SECTION)
     matching = [s for s in known if s.lower() == section.lower()]
     if matching:
         return matching[0], None
     available_label = (
         "whole knowledge base (omit the section filter)"
-        if available == [ROOT_SECTION]
+        if layout.index_whole_folder or available == [ROOT_SECTION]
         else ", ".join(sorted(available))
     )
     return None, (
@@ -638,15 +648,22 @@ def cortex_list_sections() -> str:
     try:
         sections = discover_sections(wait_for_folders=False)
         out_of_policy = discover_out_of_policy_sections()
-        missing = missing_sections(indexer.source_layout())
+        layout = indexer.source_layout()
+        missing = missing_sections(layout)
     except CortexConfigError as exc:
         return f"## Cortex configuration error\n\n{exc}"
+    # With no section to list, a documents folder that does not answer is the reason.
+    unreachable = not sections and folder_unreachable(layout) and indexer.index_exists()
+    if unreachable and layout.index_whole_folder:
+        sections = [ROOT_SECTION]
     if not sections and not out_of_policy and not missing:
         return (
             "No sections found. Check kb_path and included_sections in the "
             "Cortex user configuration."
         )
     lines = ["## Cortex sections\n"]
+    if unreachable:
+        lines.append(f"{mcp_answers.notice_line(Notice('folder_unreachable'), {})}\n")
     for s in sections:
         if s == ROOT_SECTION:
             lines.append("- All documents (the whole knowledge base folder)")
