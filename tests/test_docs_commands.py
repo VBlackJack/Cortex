@@ -11,10 +11,11 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""The commands and the relative links of the documentation exist."""
+"""The commands quoted by the documentation and the program, and the doc links, exist."""
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import functools
 import io
@@ -28,12 +29,19 @@ ROOT = Path(__file__).resolve().parents[1]
 # README.md is the PyPI long description, so its links are absolute.
 REPOSITORY_URL = "https://github.com/VBlackJack/Cortex/blob/main/"
 MINIMUM_QUOTES = 60
+MINIMUM_PRINTED_QUOTES = 40
+# Folders whose Python files print nothing to the people who run Cortex.
+_UNSHIPPED = frozenset({"tests", "scripts", "eval", "local", "build", "dist"})
+# Stands for the value an f-string puts into a quoted command.
+_PLACEHOLDER = "<value>"
 
 _FENCE = re.compile(r"^\s*```")
 _SPAN = re.compile(r"`([^`]+)`")
 _OPTION = re.compile(r"(?<![\w-])--[a-z][a-z0-9-]*")
 _WORD = re.compile(r"[a-z][a-z-]*")
 _CHOICES = re.compile(r"\{([a-z][a-z,-]*)\}")
+# The choices argparse follows with an ellipsis are the operations of a command.
+_OPERATIONS = re.compile(r"\{([a-z][a-z,-]*)\}\s+\.\.\.")
 _LINK = re.compile(r"\]\(([^()\s]+)\)")
 _HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*$")
 _ANCHOR = re.compile(r'<a id="([^"]+)"></a>')
@@ -103,6 +111,11 @@ def _fault(quote: Quote) -> str | None:
     commands = {name for _group, name, _summary in cli._COMMANDS}
     if not _WORD.fullmatch(command) or command not in commands:
         return f"{quote.page}: unknown command in {quote.text!r}"
+    operations = _OPERATIONS.search(_help(command))
+    if operations and len(tokens) > 2:
+        operation = tokens[2].rstrip(".,;:")
+        if _WORD.fullmatch(operation) and operation not in operations.group(1).split(","):
+            return f"{quote.page}: unknown operation in {quote.text!r}"
     asked = set(_OPTION.findall(quote.text))
     if not asked:
         return None
@@ -116,6 +129,49 @@ def test_every_quoted_command_and_option_exists() -> None:
     quotes = _quotes()
 
     assert len(quotes) > MINIMUM_QUOTES, "Too few quotes to prove anything."
+    faults = [fault for fault in map(_fault, quotes) if fault]
+    assert not faults, "\n".join(faults)
+
+
+def _literals(tree: ast.AST) -> list[str]:
+    """Return the string literals of a module, an f-string read as one text."""
+    parts: set[int] = set()
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.JoinedStr):
+            parts.update(map(id, node.values))
+            found.append(
+                "".join(
+                    value.value if isinstance(value, ast.Constant) else _PLACEHOLDER
+                    for value in node.values
+                )
+            )
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) not in parts:
+                found.append(node.value)
+    return found
+
+
+def _printed_quotes() -> list[Quote]:
+    found = []
+    for path in sorted(ROOT.rglob("*.py")):
+        relative = path.relative_to(ROOT)
+        if relative.parts[0] in _UNSHIPPED or relative.parts[0].startswith("."):
+            continue
+        for text in _literals(ast.parse(path.read_text(encoding="utf-8-sig"))):
+            found += [
+                Quote(relative.as_posix(), " ".join(span.split()))
+                for span in _SPAN.findall(text)
+                if span.startswith("cortex ")
+            ]
+    return found
+
+
+def test_every_command_the_program_quotes_exists() -> None:
+    quotes = _printed_quotes()
+
+    assert len(quotes) > MINIMUM_PRINTED_QUOTES, "Too few quotes to prove anything."
+    assert any("/" in quote.page for quote in quotes), "No subfolder was read."
     faults = [fault for fault in map(_fault, quotes) if fault]
     assert not faults, "\n".join(faults)
 

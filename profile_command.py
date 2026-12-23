@@ -788,7 +788,8 @@ def _next_steps(
     steps: list[str] = []
     if profile.confluence is not None and cf_plan.settings is not None:
         steps.append(
-            "Ensure Confluence PAT is stored via `cortex confluence auth` or Companion Settings."
+            "Ensure Confluence PAT is stored via `cortex confluence store-credential` "
+            "or Companion Settings."
         )
     if user_plan.switches_to_sections:
         steps.append(_MSG_SWITCHES_TO_SECTIONS)
