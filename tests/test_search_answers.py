@@ -1259,6 +1259,8 @@ def _freshness_of(
     indexed: list[str],
     *,
     whole_folder: bool = False,
+    recorded: str | None = None,
+    include_entries: bool = False,
 ) -> dict[str, Any]:
     monkeypatch.setattr(indexer, "KB_PATH", str(documents))
     monkeypatch.setattr(indexer, "INDEX_WHOLE_FOLDER", whole_folder)
@@ -1275,7 +1277,9 @@ def _freshness_of(
         raise server.IngestionConfigError("not readable")
 
     monkeypatch.setattr(server, "load_ingestion_settings", unreadable)
-    return server.cortex_freshness()
+    record = IndexRecord(last_update={"folder": recorded or str(documents)})
+    monkeypatch.setattr(server, "load_record", lambda _path: record)
+    return server.cortex_freshness(include_entries=include_entries)
 
 
 def test_freshness_names_the_folder_that_explains_missing_documents(
@@ -1428,3 +1432,69 @@ def test_a_refused_index_location_does_not_stop_the_list_of_sections(
 
     assert mcp_answers.SECTIONS_FOLDER_UNREACHABLE in answer
     assert "index_location_unreadable" in caplog.text
+
+
+def test_another_folder_found_empty_gets_no_note(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "new").mkdir()
+
+    report = _freshness_of(
+        monkeypatch, tmp_path / "new", ["gone.md"], whole_folder=True, recorded=str(tmp_path)
+    )
+
+    assert report["summary"] == {"missing": 1}
+    assert "note" not in report
+    assert "folder_empty" not in report
+
+
+def test_invalid_collected_settings_still_cut_the_entries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "operations").mkdir()
+    (tmp_path / "operations" / "kept.md").write_text("# Kept", encoding="utf-8")
+
+    report = _freshness_of(
+        monkeypatch, tmp_path, ["operations/gone.md"], include_entries=True
+    )
+
+    assert report["ingestion_error"] == "not readable"
+    # "kept.md" has no text to index: it calls for no action and is left out.
+    assert [entry["path"] for entry in report["entries"]] == ["operations/gone.md"]
+
+
+def test_collected_pages_that_refuse_keep_the_local_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "operations").mkdir()
+    _freshness_of(monkeypatch, tmp_path, ["operations/gone.md"])
+
+    class _Settings:
+        data_root = tmp_path / "share"
+        retention_generations = 1
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError(22, "The network name is no longer available", "share", 64)
+
+    monkeypatch.setattr(server, "load_ingestion_settings", _Settings)
+    monkeypatch.setattr(server, "augment_freshness_report", refuse)
+
+    report = server.cortex_freshness()
+
+    assert report["summary"] == {"missing": 1}
+    assert "network name" in report["ingestion_error"]
+
+
+def test_a_collected_section_whose_folder_was_recorded_is_missed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    layout = SourceLayout(str(tmp_path), False, frozenset({"operations", "sources"}), {})
+    stamp = _recorded(1).sections["operations"]
+    record = IndexRecord(
+        sections={"operations": stamp, "sources": stamp},
+        last_update={"ingestion_generation": "g1"},
+    )
+
+    notices = _notices(monkeypatch, tmp_path, record, layout=layout)
+
+    assert notices == [Notice("sections_missing", sections=("sources",))]

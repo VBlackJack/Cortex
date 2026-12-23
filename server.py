@@ -70,6 +70,7 @@ from freshness import (
 )
 from index_contract import DEFAULT_RETRIEVAL_MODE, SOURCE_KINDS, RetrievalMode
 from index_metadata import MetadataCollection, is_busy, read_index
+from index_record import is_recorded_folder, load_record
 from indexer import (
     CortexSearchError,
     SearchArgumentError,
@@ -739,6 +740,17 @@ def _actionable_entries(report: dict[str, Any]) -> dict[str, Any]:
     return shown
 
 
+def _with_folder_note(report: dict[str, Any]) -> dict[str, Any]:
+    """Add the sentence about a folder that is gone or was found empty."""
+    # An update keeps the index of an emptied folder only when it is the recorded one.
+    if report.get("folder_empty") and not is_recorded_folder(
+        load_record(DEFAULT_LEXICAL_PATH), str(indexer.source_layout().kb_path)
+    ):
+        report = {key: value for key, value in report.items() if key != "folder_empty"}
+    note = mcp_answers.freshness_folder_note(report)
+    return {**report, "note": note} if note else report
+
+
 @mcp.tool(description=_FRESHNESS_DESCRIPTION, annotations=_READ_ONLY, structured_output=False)
 def cortex_freshness(
     section: Annotated[
@@ -772,24 +784,23 @@ def cortex_freshness(
             section=section,
             include_entries=include_entries,
         )
-        note = mcp_answers.freshness_folder_note(report)
-        if note:
-            report = {**report, "note": note}
+        report = _with_folder_note(report)
         try:
             settings = load_ingestion_settings()
-        except IngestionConfigError as exc:
-            return {**report, "ingestion_error": str(exc)}
-        combined = augment_freshness_report(
-            report,
-            ingestion_root=settings.data_root,
-            include_entries=include_entries,
-        )
-        ingestion_index = cortex_ingestion_index_freshness_report(
-            collection,
-            settings.data_root,
-            retention_generations=settings.retention_generations,
-            include_entries=include_entries,
-        )
+            combined = augment_freshness_report(
+                report,
+                ingestion_root=settings.data_root,
+                include_entries=include_entries,
+            )
+            ingestion_index = cortex_ingestion_index_freshness_report(
+                collection,
+                settings.data_root,
+                retention_generations=settings.retention_generations,
+                include_entries=include_entries,
+            )
+        # The result for the local documents is kept when the collected pages refuse.
+        except (IngestionConfigError, OSError) as exc:
+            return _actionable_entries({**report, "ingestion_error": str(exc)})
         return _actionable_entries(augment_ingestion_index_report(combined, ingestion_index))
     except CortexConfigError as exc:
         return {"error": str(exc)}
