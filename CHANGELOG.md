@@ -40,7 +40,7 @@ available in [French](docs/fr/notes-de-version.md) and
 - `cortex init`, `register`, `unregister` and `check` refuse options that belong to another command (exit code 6). For example, use `cortex doctor --json` instead of `cortex register --doctor --json`.
 
 ### Fixed
-- A reset (`cortex setup --reset`, or Reset in the installer) deleted everything in the Cortex data folder except the models, your own files and documents kept there included. It now deletes only what Cortex recognizes as its own, keeps and lists the rest, stops the shared service first, and is refused when a documents folder is inside that folder.
+- A reset (`cortex setup --reset`, or Reset in the installer) deleted everything in the Cortex data folder except the models, your own files and documents kept there included. It now deletes only what Cortex recognizes as its own, keeps the rest and lists it (a file in `models` is kept without being listed), stops the shared service first, and is refused when a documents folder is inside that folder.
 - `cortex purge` deleted whole folders, your own files included: the data folder, the settings folder, a custom index folder and a custom folder of downloaded pages. A second run, or a settings file that could not be read, could delete documents kept inside the data folder. It asked for confirmation without listing anything, and could report as clean a place it could not reach. It now lists what it deletes, keeps and cannot reach, deletes only what Cortex recognizes as its own and then the folders left empty, and stops on an unreadable settings file.
 - An update deleted from the index the content of a folder it could not read, and of a documents folder that was empty (for example the empty folder left by a drive that is not mounted). That content is now kept and the update says which folder to check.
 - An update started from an AI tool after another program had written to the index could damage the vector index. The index is now reopened before writing.
@@ -49,6 +49,7 @@ available in [French](docs/fr/notes-de-version.md) and
 - `cortex serve` reports invalid settings in one line instead of a traceback, and `cortex profile apply` names the command that stores the Confluence token (it named one that does not exist).
 - `cortex doctor` no longer reports a slow Claude Code, a slow answer or a locked index as a broken installation.
 - Removing the last Confluence source ends cleanly, another collection no longer overwrites the health of a source, and a success dated in the future no longer blocks the next download.
+- The clean-up that follows each Confluence download deleted any older folder among the downloaded pages, also one that Cortex did not create, and with an old download the files that you had saved in it. It now deletes only the pages it downloaded, then the folders left empty, and keeps the rest.
 
 ### Security
 - Always open ChromaDB with the embedded implementation and read no `.env` file, so no environment variable or stray file can turn the client into a network client.

@@ -77,4 +77,6 @@ python scripts/migrate_metadata_v2.py --restore <BACKUP_DIRECTORY> --yes
 ```
 
 Conserver les chemins `recovery_chroma` et `recovery_lexical` rapportés tant que
-le service restauré n'a pas été validé.
+le service restauré n'a pas été validé. Le dossier de récupération est votre
+ancien dossier d'index avec tout son contenu. Si vous y gardiez des fichiers à
+vous, remettez-les en place avant de le supprimer.

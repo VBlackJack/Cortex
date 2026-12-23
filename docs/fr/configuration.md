@@ -173,17 +173,21 @@ cortex setup --reset --yes
 
 La remise à zéro vérifie d'abord les nouveaux choix et arrête le service
 partagé, puis supprime `config.toml` et ce que Cortex reconnaît comme sien dans
-son dossier de données (les fichiers de modèles restent) avant de reconstruire
-l'index. Elle ne supprime jamais `kb_path`. Tout le reste est gardé et nommé
-(`Kept (not created by Cortex)`). Un lien est retiré sans y entrer, et la remise
-à zéro dit où se trouve son contenu. Un index conservé hors du dossier de
-données n'est pas supprimé : la remise à zéro le nomme. Elle est refusée quand
-un dossier de documents est à l'intérieur du dossier de données de Cortex, quand
-les réglages sont illisibles et que ce dossier contient quelque chose d'inconnu,
-ou tant qu'une mise à jour tient le verrou d'écriture. Elle est aussi refusée,
-avant toute suppression, quand `config.toml` ne peut pas être modifié, quand le
-dossier de données ou le dossier de réglages est un lien ou un volume monté,
-pendant un téléchargement de pages et tant qu'un programme garde l'index ouvert.
+son dossier de données avant de reconstruire l'index. Le dossier `models`
+reste ; les fichiers de modèles que Cortex reconnaît dans les anciens dossiers
+`models.retired*` sont supprimés. Elle ne supprime jamais `kb_path`. Tout le
+reste est gardé et nommé (`Kept (not created by Cortex)`), sauf un fichier à
+vous dans `models` : il est gardé mais n'est pas nommé. Un lien est retiré sans
+y entrer, et la remise à zéro dit où se trouve son contenu. Un index conservé
+hors du dossier de données n'est pas supprimé : la remise à zéro le nomme. Elle
+est refusée quand un dossier de documents est à l'intérieur du dossier de
+données de Cortex, quand les réglages ne disent pas où sont vos documents
+(`config.toml` absent, abîmé ou sans dossier de documents) et que ce dossier
+contient quelque chose que Cortex n'a pas créé, ou tant qu'une mise à jour tient
+le verrou d'écriture. Elle est aussi refusée, avant toute suppression, quand
+`config.toml` ne peut pas être modifié, quand le dossier de données ou le
+dossier de réglages est un lien ou un volume monté, pendant un téléchargement de
+pages et tant qu'un programme garde l'index ouvert.
 Sans `--reset`, une configuration existante reste préservée. La procédure complète
 est dans
 [Réinstallation et remise à zéro](installation-windows.md#réinstallation-et-remise-à-zéro).

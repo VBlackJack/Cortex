@@ -71,4 +71,6 @@ python scripts/migrate_metadata_v2.py --restore <backup-directory> --yes
 ```
 
 Keep the reported `recovery_chroma` and `recovery_lexical` paths until the
-restored service has been validated.
+restored service has been validated. The recovery folder is your former index
+folder with everything it held. If you kept files of your own there, move them
+back before you delete it.

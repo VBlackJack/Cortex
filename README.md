@@ -167,7 +167,7 @@ The installed package exposes a single command:
 | `cortex profile` | Checks, exports or applies team settings (no secret). |
 | `cortex doctor` | Checks the installation and says how to fix it (read-only). |
 | `cortex check` | Checks that the AI tools are connected to this installation. |
-| `cortex purge` | Deletes what Cortex wrote on this computer, never your documents, after asking (`--dry-run` shows the plan). |
+| `cortex purge` | Deletes what Cortex recognizes as its own on this computer, never your documents, after asking (`--dry-run` shows the plan). |
 | `cortex serve` | Runs the server that AI tools start by themselves. |
 | `cortex daemon` | Runs, inspects or stops the shared service used when `[server] mode = "shared"` (configuration default `per-client`; the Windows installer selects `shared`). |
 | `cortex ingestion` | Shows the state of the Confluence download. |
