@@ -24,11 +24,15 @@ the knowledge-base folder, builds the plan and renders the result.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import os
+import shutil
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+
+import filelock
 
 import setup_config
 from index_contract import ROOT_SECTION
@@ -40,11 +44,16 @@ from setup_config import (
     ResetResult,
     _explain,
     _SetupPrompt,
+    client_registry,
     client_result_label,
+    create_section_folders,
     detect_python,
+    full_folder_path,
     init_user_config,
+    parse_client_selection,
     register_clients,
     reset_user_state,
+    resolve_new_config,
 )
 from source_walk import walk_source_files
 from sync_contract import (
@@ -53,8 +62,14 @@ from sync_contract import (
     SyncReport,
     classify_sync_error,
 )
-from user_config import CortexConfigError, load_user_config
-from user_config_mutation import UserConfigSnapshot, read_user_config_snapshot
+from user_config import CortexConfigError, load_user_config, local_data_home
+from user_config_mutation import (
+    UserConfigMutationError,
+    UserConfigSnapshot,
+    read_user_config_snapshot,
+    user_config_backup_path,
+    write_user_config_cas,
+)
 
 __all__ = ["DocumentCount", "SetupPlan", "SetupResult", "run_setup", "main"]
 
@@ -67,6 +82,13 @@ _UNREADABLE_NAMES_SHOWN = 5
 # calls a configuration fault partial.
 _NOTHING_READ_CODE = "vault_unavailable"
 _EXAMPLE_QUESTION = "Search my documents: what do they say about <a topic you know>?"
+_WRITE_LOCK_NAME = "chroma_db.write.lock"
+_RESET_BLOCKED = (
+    "Nothing was deleted. Close your AI tools, run: cortex daemon stop --wait, "
+    "then try again."
+)
+_FOLDER_PLACEHOLDER = '"<full path of the folder>"'
+_NOT_INSTALLED_LABEL = "SKIP not installed"
 
 
 @dataclass(frozen=True)
@@ -224,6 +246,9 @@ def _prompt_index(
 
 
 def _same_folder(left: str, right: str) -> bool:
+    # A relative folder is another place for each program that reads it.
+    if not (Path(left).is_absolute() and Path(right).is_absolute()):
+        return False
     return os.path.normcase(os.path.realpath(left)) == os.path.normcase(
         os.path.realpath(right)
     )
@@ -237,6 +262,41 @@ def _broad_location(folder: str) -> str | None:
     if _same_folder(folder, str(Path.home())):
         return "your whole user profile"
     return None
+
+
+def _quoted_folder(folder: str) -> str:
+    """Write a folder for a command that any Windows shell reads back unchanged."""
+    trimmed = folder.rstrip(os.sep + (os.altsep or ""))
+    if trimmed.endswith(":"):
+        # A backslash before a closing quote would put the quote in the value.
+        return trimmed + os.sep
+    return f'"{trimmed or folder}"'
+
+
+def _existing_settings(
+    config_path: Path, requested: str
+) -> tuple[UserConfigSnapshot | None, str | None]:
+    """Read a present settings file, or say why it cannot be used and what to run."""
+    if not config_path.exists():
+        return None, None
+    correct = "Correct the file named above, then run cortex setup again."
+    try:
+        snapshot = read_user_config_snapshot(config_path)
+    except OSError as exc:
+        return None, (
+            f"The settings file cannot be read: {exc}. "
+            f"Configuration file: '{config_path}'.\n{correct}"
+        )
+    if snapshot.error is None:
+        return snapshot, None
+    folder = _quoted_folder(requested) if requested else _FOLDER_PLACEHOLDER
+    return None, (
+        f"{snapshot.error}\n{correct}\n"
+        f"Or rebuild it: cortex config set --kb-path {folder}\n"
+        "The rebuilt file searches only the default section folders; your other "
+        "settings are lost, and the old file is kept in "
+        f"{user_config_backup_path(config_path)}."
+    )
 
 
 def _report_existing_configuration(
@@ -254,9 +314,25 @@ def _report_existing_configuration(
             "[WARN] --kb-path was not applied: a configuration already exists. "
             f"Folder in use: {env_kb or configured}. To change it, run: "
             "cortex config set --json --expected-hash "
-            f'{snapshot.content_hash} --kb-path "{kb_arg}"'
+            f"{snapshot.content_hash} --kb-path {_quoted_folder(kb_arg)}"
         )
+    if not Path(configured).is_absolute():
+        folder = _quoted_folder(kb_arg) if kb_arg else _FOLDER_PLACEHOLDER
+        output_fn(
+            "[WARN] The documents folder in the settings is not a full path "
+            f"({configured}). To repair it, run: cortex config set --kb-path {folder}"
+        )
+    _warn_relative_environment(env_kb, output_fn)
     _warn_environment_override(env_kb, configured, output_fn)
+
+
+def _warn_relative_environment(env_kb: str, output_fn: OutputFn) -> None:
+    if env_kb and not Path(env_kb).is_absolute():
+        output_fn(
+            f"[WARN] CORTEX_KB_PATH is set to {env_kb}, which is not a full path: each "
+            "program looks for it in another place. Give the variable the full path of "
+            "the folder, or remove it."
+        )
 
 
 def _warn_environment_override(env_kb: str, configured: str, output_fn: OutputFn) -> None:
@@ -301,18 +377,28 @@ def _choose_knowledge_base(
 ) -> str | None:
     """Settle the knowledge-base folder before anything is written.
 
-    Returns the folder the plan must record, or None when CORTEX_KB_PATH or an
-    existing configuration already provides it.
+    Returns the full path the plan must record, or None when CORTEX_KB_PATH or an
+    existing configuration already provides it. Raises CortexConfigError when
+    ``--kb-path`` cannot be applied because the settings cannot be read.
     """
     env_kb = os.environ.get("CORTEX_KB_PATH", "").strip().strip('"')
-    requested = (kb_arg or "").strip().strip('"')
+    typed = (kb_arg or "").strip().strip('"')
+    requested = full_folder_path(typed) if typed else ""
     config_path = setup_config.CORTEX_CONFIG_PATH
     if config_path.exists() and not reset:
-        _report_existing_configuration(
-            read_user_config_snapshot(config_path), requested, env_kb, output_fn
-        )
-        return kb_arg
-    candidate = requested or env_kb
+        snapshot, problem = _existing_settings(config_path, requested)
+        if problem is not None and requested:
+            raise CortexConfigError(problem)
+        if snapshot is None or snapshot.config is None:
+            return None
+        if snapshot.config.kb_path:
+            _report_existing_configuration(snapshot, requested, env_kb, output_fn)
+            return requested or None
+        if not requested and env_kb:
+            _warn_relative_environment(env_kb, output_fn)
+            return None
+    given = typed or env_kb
+    candidate = full_folder_path(given) if given else ""
     while not candidate or not _accept_folder(
         candidate, assume_yes=assume_yes, input_fn=input_fn, output_fn=output_fn
     ):
@@ -322,11 +408,15 @@ def _choose_knowledge_base(
                 "set CORTEX_KB_PATH."
             )
         _explain(_SetupPrompt.KNOWLEDGE_BASE, output_fn=output_fn)
-        candidate = input_fn("Path to your Cortex knowledge base: ").strip().strip('"')
-        if not candidate:
+        given = input_fn("Path to your Cortex knowledge base: ").strip().strip('"')
+        if not given:
             output_fn("[WARN] A folder is required.")
+        candidate = full_folder_path(given) if given else ""
+    if candidate != given:
+        output_fn(f"Documents folder: {candidate}")
+    _warn_relative_environment(env_kb, output_fn)
     _warn_environment_override(env_kb, candidate, output_fn)
-    return None if not requested and candidate == env_kb else candidate
+    return None if not typed and candidate == env_kb else candidate
 
 
 def _count_documents() -> DocumentCount | None:
@@ -380,13 +470,68 @@ def _default_index() -> SyncReport:
     return sync_report(section=None, verbose=True)
 
 
+def _check_new_settings(plan: SetupPlan, python_exe: str) -> None:
+    """Refuse a wrong choice while the present settings and index still exist."""
+    values = dict(os.environ)
+    if plan.kb_path is not None:
+        values["CORTEX_KB_PATH"] = plan.kb_path
+    folder = values.get("CORTEX_KB_PATH", "").strip().strip('"')
+    if folder:
+        values["CORTEX_KB_PATH"] = full_folder_path(folder)
+    config = resolve_new_config(values, config_path=setup_config.CORTEX_CONFIG_PATH)
+    if plan.clients and plan.clients.strip().lower() != "registered":
+        parse_client_selection(plan.clients, client_registry(python_exe))
+    if folder:
+        create_section_folders(config, values)
+
+
+def _stop_service_and_reset() -> ResetResult:
+    """Stop the shared service, keep it stopped, then delete the Cortex state.
+
+    Open AI tools start a new service as soon as its lock is free, so the lock is
+    held here while the index and the settings are deleted.
+    """
+    # Lazy imports: only a reset talks to the service.
+    from daemon_client import DaemonPaths
+    from daemon_contract import DAEMON_DIRECTORY_NAME
+    from purge_command import _default_stop_daemon, _probe_active_locks
+
+    environ = dict(os.environ)
+    print("Stopping the shared Cortex service...")
+    # The answer is not trusted: only the locks say whether anything still runs.
+    _default_stop_daemon(environ)
+    data_home = local_data_home(environ)
+    if not data_home.is_dir() or setup_config._is_linked_directory(data_home):
+        return reset_user_state()
+    paths = DaemonPaths.from_environ(environ)
+    lock = filelock.FileLock(paths.lock, timeout=0)
+    try:
+        paths.directory.mkdir(parents=True, exist_ok=True)
+        lock.acquire(timeout=0)
+    except (OSError, filelock.Timeout) as exc:
+        raise CortexConfigError(_RESET_BLOCKED) from exc
+    try:
+        if _probe_active_locks([data_home / _WRITE_LOCK_NAME]):
+            raise CortexConfigError(_RESET_BLOCKED)
+        result = reset_user_state(keep=(DAEMON_DIRECTORY_NAME,))
+    finally:
+        lock.release()
+    shutil.rmtree(paths.directory, ignore_errors=True)
+    removed = result.data_home_removed
+    with contextlib.suppress(OSError):
+        # Fails, as wanted, while the model payload is there.
+        data_home.rmdir()
+        removed = True
+    return replace(result, data_home_removed=removed)
+
+
 def run_setup(
     plan: SetupPlan,
     *,
     init_fn: InitFn = init_user_config,
     index_fn: IndexFn = _default_index,
     register_fn: RegisterFn = register_clients,
-    reset_fn: ResetFn = reset_user_state,
+    reset_fn: ResetFn = _stop_service_and_reset,
     count_fn: CountFn = _count_documents,
     output_fn: OutputFn = print,
 ) -> SetupResult:
@@ -403,21 +548,23 @@ def run_setup(
         init_fn: Config initializer; defaults to the real init_user_config.
         index_fn: Index builder; defaults to a full incremental sync.
         register_fn: Client registrar; defaults to the real register_clients.
-        reset_fn: Guarded user-state reset; defaults to reset_user_state.
+        reset_fn: Guarded user-state reset; by default stops the shared service
+            first.
         count_fn: Counts the documents announced before indexing.
         output_fn: Receives the announcement made before indexing.
 
     Returns:
         A SetupResult describing everything that was done.
     """
+    python_exe = plan.python_exe or detect_python()
     if plan.reset:
+        _check_new_settings(plan, python_exe)
         reset_fn()
     environ = (
         None if plan.kb_path is None else {**os.environ, "CORTEX_KB_PATH": plan.kb_path}
     )
     config_created = init_fn(environ=environ, assume_yes=plan.assume_yes)
 
-    python_exe = plan.python_exe or detect_python()
     client_results = register_fn(python_exe, clients=plan.clients)
     warnings = [
         f"client {result.client}: {result.message}"
@@ -490,11 +637,10 @@ def _render_report(report: SyncReport, counted: DocumentCount | None) -> None:
     summary = (
         f"{counters.published_files} documents indexed, {counters.added_chunks} passages added"
     )
-    unchanged = max(counters.skipped_files - counters.empty_files, 0)
-    if unchanged:
-        summary += f", {unchanged} already up to date"
+    if counters.skipped_files:
+        summary += f", nothing to do for {counters.skipped_files}"
     if counters.empty_files:
-        summary += f", {counters.empty_files} without text to index"
+        summary += f", {counters.empty_files} without text or too large"
     if report.status == "succeeded":
         print(f"[OK] index built: {summary}.")
         return
@@ -512,7 +658,22 @@ def _render_report(report: SyncReport, counted: DocumentCount | None) -> None:
     print(f"       {advice}")
 
 
-def _render_result(result: SetupResult) -> None:
+def _render_no_connection(results: Sequence[ClientResult], clients: str | None) -> None:
+    if (clients or "").strip().lower() == "none":
+        print("No AI tool was connected, as asked. To connect one later: cortex register")
+    elif all(client_result_label(item) == _NOT_INSTALLED_LABEL for item in results):
+        print("No AI tool was connected. Run `cortex register` once one is installed.")
+    else:
+        print("No AI tool was connected: the lines above say why and what to run.")
+
+
+def _render_result(
+    result: SetupResult,
+    *,
+    clients: str | None = None,
+    settings_problem: str | None = None,
+    folder_missing: bool = False,
+) -> None:
     print("\n=== Cortex setup ===")
     if result.reset:
         print("[OK] previous config and generated index reset (model payload kept)")
@@ -528,12 +689,20 @@ def _render_result(result: SetupResult) -> None:
             f"[WARN] index deferred: {result.index_error}. "
             "Run `cortex sync` when the model is available."
         )
+    elif settings_problem is not None:
+        print("[SKIP] index skipped: the settings cannot be read")
     else:
         print("[SKIP] index skipped (--no-index)")
     for result_item in result.client_results:
         label = client_result_label(result_item)
         print(f"[{label}] {result_item.client}: {result_item.message}")
-    if result.successful:
+    if folder_missing:
+        print('[FAIL] No documents folder is set. Run: cortex setup --kb-path "<folder>"')
+        print("=== Setup finished, but no documents folder is set (see above). ===")
+    elif settings_problem is not None:
+        print(f"[WARN] {settings_problem}")
+        print("=== Setup finished, but the settings cannot be used (see above). ===")
+    elif result.successful:
         print("=== Setup complete. ===")
     elif result.index_failed:
         print("=== Setup finished, but the index was not built (see above). ===")
@@ -544,7 +713,25 @@ def _render_result(result: SetupResult) -> None:
         print(f"Connected AI tools: {', '.join(connected)}. Restart them to load Cortex.")
         print(f'Then ask them, for example: "{_EXAMPLE_QUESTION}"')
     else:
-        print("No AI tool was connected. Run `cortex register` once one is installed.")
+        _render_no_connection(result.client_results, clients)
+
+
+def _record_folder(
+    config_path: Path,
+    kb_path: str,
+    snapshot: UserConfigSnapshot,
+    output_fn: OutputFn,
+) -> bool:
+    """Add the folder to a valid settings file that names none."""
+    try:
+        write_user_config_cas(
+            config_path, kb_path=kb_path, expected_hash=snapshot.content_hash
+        )
+    except (UserConfigMutationError, OSError, ValueError) as exc:
+        print(f"[FAIL] The settings could not be changed: {exc}")
+        return False
+    output_fn(f"[OK] Documents folder set to {kb_path}")
+    return True
 
 
 def main(
@@ -624,6 +811,8 @@ def _guided_setup(
         input_fn=input_fn,
         output_fn=output_fn,
     )
+    config_path = setup_config.CORTEX_CONFIG_PATH
+    snapshot, problem = (None, None) if reset else _existing_settings(config_path, "")
     plan = SetupPlan(
         clients=_prompt_clients(
             args.clients,
@@ -632,7 +821,8 @@ def _guided_setup(
             output_fn=output_fn,
         ),
         build_index=_prompt_index(
-            args.no_index,
+            # Nothing can be indexed from settings that cannot be read.
+            args.no_index or problem is not None,
             assume_yes=args.yes,
             input_fn=input_fn,
             output_fn=output_fn,
@@ -642,9 +832,29 @@ def _guided_setup(
         python_exe=args.python,
         kb_path=kb_path,
     )
+    if (
+        kb_path is not None
+        and snapshot is not None
+        and snapshot.config is not None
+        and not snapshot.config.kb_path
+        and not _record_folder(config_path, kb_path, snapshot, output_fn)
+    ):
+        return 1
     result = run_setup(plan)
-    _render_result(result)
-    return 0 if result.successful else 1
+    # A folder the plan carried has been written. Otherwise the file, or
+    # CORTEX_KB_PATH which the loader counts too, must still name one.
+    folder_missing = (
+        problem is None
+        and kb_path is None
+        and not load_user_config(path=config_path).kb_path
+    )
+    _render_result(
+        result,
+        clients=plan.clients,
+        settings_problem=problem,
+        folder_missing=folder_missing,
+    )
+    return 0 if result.successful and not folder_missing else 1
 
 
 if __name__ == "__main__":

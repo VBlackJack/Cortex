@@ -170,7 +170,7 @@ def test_set_expect_absent_creates_canonical_config(tmp_path: Path) -> None:
         "--json",
         "--expect-absent",
         "--kb-path",
-        "G:/Created",
+        str(tmp_path / "Created"),
     )
     payload = _payload(completed)
 
@@ -183,7 +183,7 @@ def test_set_expect_absent_creates_canonical_config(tmp_path: Path) -> None:
     assert payload["rebuilt_from_defaults"] is False
     assert payload["restart_required"] is True
     assert payload["reindex_required"] is True
-    assert load_user_config(path=path, environ=environment).kb_path == "G:/Created"
+    assert load_user_config(path=path, environ=environment).kb_path == str(tmp_path / "Created")
 
 
 def test_set_valid_config_updates_path_and_preserves_exact_backup(tmp_path: Path) -> None:
@@ -201,7 +201,7 @@ def test_set_valid_config_updates_path_and_preserves_exact_backup(tmp_path: Path
         "--expected-hash",
         hashlib.sha256(previous).hexdigest(),
         "--kb-path",
-        "G:/After",
+        str(tmp_path / "After"),
     )
     payload = _payload(completed)
 
@@ -213,7 +213,7 @@ def test_set_valid_config_updates_path_and_preserves_exact_backup(tmp_path: Path
     assert payload["restart_required"] is True
     assert payload["reindex_required"] is True
     assert user_config_backup_path(path).read_bytes() == previous
-    assert load_user_config(path=path, environ=environment).kb_path == "G:/After"
+    assert load_user_config(path=path, environ=environment).kb_path == str(tmp_path / "After")
 
 
 def test_set_stale_hash_reports_conflict_and_preserves_external_bytes(
@@ -234,7 +234,7 @@ def test_set_stale_hash_reports_conflict_and_preserves_external_bytes(
         "--expected-hash",
         hashlib.sha256(initial).hexdigest(),
         "--kb-path",
-        "G:/Caller",
+        str(tmp_path / "Caller"),
     )
     payload = _payload(completed)
 
@@ -268,7 +268,7 @@ def test_set_invalid_config_rebuilds_and_preserves_invalid_backup(
         "--expected-hash",
         hashlib.sha256(invalid).hexdigest(),
         "--kb-path",
-        "G:/Repaired",
+        str(tmp_path / "Repaired"),
     )
     payload = _payload(completed)
 
@@ -277,13 +277,13 @@ def test_set_invalid_config_rebuilds_and_preserves_invalid_backup(
     assert payload["rebuilt_from_defaults"] is True
     assert payload["reindex_required"] is True
     assert user_config_backup_path(path).read_bytes() == invalid
-    assert load_user_config(path=path, environ=environment).kb_path == "G:/Repaired"
+    assert load_user_config(path=path, environ=environment).kb_path == str(tmp_path / "Repaired")
 
 
 def test_set_identical_value_is_unchanged_without_backup(tmp_path: Path) -> None:
     environment = _environment(tmp_path)
     path = _config_path(environment)
-    content = _rendered_config(path, environment, "G:/Stable")
+    content = _rendered_config(path, environment, str(tmp_path / "Stable"))
     path.parent.mkdir(parents=True)
     path.write_bytes(content)
 
@@ -295,7 +295,7 @@ def test_set_identical_value_is_unchanged_without_backup(tmp_path: Path) -> None
         "--expected-hash",
         hashlib.sha256(content).hexdigest(),
         "--kb-path",
-        "G:/Stable",
+        str(tmp_path / "Stable"),
     )
     payload = _payload(completed)
 
@@ -392,7 +392,7 @@ def test_set_while_real_process_holds_lock_is_locked_without_mutation(
             "--json",
             "--expect-absent",
             "--kb-path",
-            "G:/Locked",
+            str(tmp_path / "Locked"),
         )
         payload = _payload(completed)
 

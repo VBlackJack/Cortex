@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -45,6 +46,7 @@ from dependencies import REQUIRED_PACKAGES
 from offline_models import MODEL_CACHE_DIRNAME
 from user_config import (
     CortexConfigError,
+    CortexUserConfig,
     load_user_config,
     local_data_home,
     new_file_config,
@@ -499,7 +501,9 @@ def _replace_atomically(path: Path, content: bytes) -> Path | None:
 def _json_with_entry(
     config: dict[str, Any], entry: Mapping[str, Any], key: str = "mcpServers"
 ) -> bytes | None:
-    servers = config.setdefault(key, {})
+    servers = config.get(key)
+    if servers is None:
+        servers = config[key] = {}
     existing = servers.get("cortex")
     updated = dict(existing) if isinstance(existing, dict) else {}
     for name, value in entry.items():
@@ -782,6 +786,9 @@ def _run_claude(
         [executable, *args],
         capture_output=True,
         text=True,
+        # Claude writes UTF-8; the Windows code page cannot read every user name.
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
     )
 
@@ -918,6 +925,28 @@ def _skipped_client(target: ClientTarget, error: Exception) -> ClientResult:
     )
 
 
+def _register_target(
+    target: ClientTarget, runner: Runner, *, explicit: bool
+) -> ClientResult:
+    """Register one client, reading its file again just before writing it.
+
+    The AI tool may have saved a setting since the preflight, during the Claude
+    CLI call for instance: preparing from the present bytes keeps it.
+    """
+    try:
+        if target.name == "claude-code":
+            return _register_claude_code(target, runner, explicit=explicit)
+        try:
+            content = _prepare_file_target(target)
+        except ClientConfigError as exc:
+            if explicit:
+                raise
+            return _skipped_client(target, exc)
+        return _register_file_target(target, content)
+    except (ClientConfigError, OSError, subprocess.SubprocessError) as exc:
+        return ClientResult(target.name, "FAIL", str(exc))
+
+
 def register_clients(
     python_exe: str,
     *,
@@ -960,7 +989,6 @@ def register_clients(
             destination = target.config_path or "Claude CLI user scope"
             print(f"  - {name}: {destination}")
 
-    prepared: dict[str, bytes | None] = {}
     results: list[ClientResult] = []
     for name in selected:
         target = registry[name]
@@ -970,7 +998,8 @@ def register_clients(
             results.append(ClientResult(name, "SKIP", _NOT_INSTALLED))
         elif target.config_path is not None:
             try:
-                prepared[name] = _prepare_file_target(target)
+                # A check only: the bytes written are prepared just before.
+                _prepare_file_target(target)
             except ClientConfigError as exc:
                 if not explicit:
                     results.append(_skipped_client(target, exc))
@@ -987,16 +1016,7 @@ def register_clients(
     for name in selected:
         if any(result.client == name for result in results):
             continue
-        target = registry[name]
-        try:
-            result = (
-                _register_claude_code(target, runner, explicit=explicit)
-                if target.name == "claude-code"
-                else _register_file_target(target, prepared[name])
-            )
-        except (ClientConfigError, OSError, subprocess.SubprocessError) as exc:
-            result = ClientResult(name, "FAIL", str(exc))
-        results.append(result)
+        results.append(_register_target(registry[name], runner, explicit=explicit))
     if not quiet:
         for result in results:
             print(_format_result(result))
@@ -1087,7 +1107,7 @@ def _is_linked_directory(path: Path) -> bool:
     return path.is_symlink() or is_junction()
 
 
-def _reset_data_home(data_target: Path) -> bool:
+def _reset_data_home(data_target: Path, keep: Sequence[str] = ()) -> bool:
     """Remove generated state but keep the installer-owned model payload.
 
     Returns whether anything was removed. The data home itself is removed only
@@ -1095,7 +1115,7 @@ def _reset_data_home(data_target: Path) -> bool:
     """
     removed = False
     for child in data_target.iterdir():
-        if child.name == MODEL_CACHE_DIRNAME:
+        if child.name == MODEL_CACHE_DIRNAME or child.name in keep:
             continue
         if child.is_dir() and not _is_linked_directory(child):
             shutil.rmtree(child)
@@ -1113,8 +1133,12 @@ def reset_user_state(
     config_path: Path | None = None,
     data_home: Path | None = None,
     environ: Mapping[str, str] | None = None,
+    keep: Sequence[str] = (),
 ) -> ResetResult:
-    """Delete only Cortex's generated state, never the knowledge-base folder."""
+    """Delete only Cortex's generated state, never the knowledge-base folder.
+
+    ``keep`` names further entries of the data home to leave in place.
+    """
     values = dict(os.environ if environ is None else environ)
     config_target, data_target = _guard_reset_paths(
         user_config_path(values) if config_path is None else Path(config_path),
@@ -1141,19 +1165,59 @@ def reset_user_state(
     config_removed = False
     try:
         if data_target.exists():
-            data_home_removed = _reset_data_home(data_target)
+            data_home_removed = _reset_data_home(data_target, keep)
         if config_target.exists() or config_target.is_symlink():
             config_target.unlink()
             config_removed = True
     except OSError as exc:
         raise CortexConfigError(
-            "Could not reset Cortex configuration and generated index. Close all AI "
-            f"clients using Cortex, then retry. Failed path: '{exc.filename or 'unknown'}'."
+            "Could not reset Cortex settings and index. Close your AI tools, run: "
+            "cortex daemon stop --wait, then try again. Failed path: "
+            f"'{exc.filename or 'unknown'}'."
         ) from exc
     return ResetResult(
         config_removed=config_removed,
         data_home_removed=data_home_removed,
     )
+
+
+def full_folder_path(text: str) -> str:
+    """Return the one place a folder typed in this terminal names."""
+    return os.path.abspath(os.path.expanduser(text))
+
+
+def resolve_new_config(
+    environ: Mapping[str, str], *, config_path: Path
+) -> CortexUserConfig:
+    """Resolve the configuration a new file would hold, without writing anything.
+
+    Nothing of a present ``config_path`` is read; it only names the file in the
+    messages.
+    """
+    absent = config_path.with_name(f"{config_path.name}.{uuid.uuid4().hex}.absent")
+    try:
+        loaded = load_user_config(path=absent, environ=environ, script_dir=SCRIPT_DIR)
+    except CortexConfigError as exc:
+        raise CortexConfigError(str(exc).replace(str(absent), str(config_path))) from exc
+    return new_file_config(loaded, environ)
+
+
+def create_section_folders(
+    config: CortexUserConfig, environ: Mapping[str, str]
+) -> bool:
+    """Create the folders of the sections chosen for a new configuration."""
+    if environ.get("CORTEX_INDEX_MODE", "").strip().lower() != "sections":
+        return False
+    kb_root = Path(require_kb_path(config.kb_path))
+    for section in sorted(config.included_sections):
+        try:
+            (kb_root / section).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise CortexConfigError(
+                f"The folder of the section '{section}' cannot be created: {exc}. "
+                "Nothing was deleted."
+            ) from exc
+    return True
 
 
 def init_user_config(
@@ -1183,7 +1247,8 @@ def init_user_config(
             "Cannot initialize Cortex config without kb_path. Set "
             "CORTEX_KB_PATH or provide a path interactively."
         )
-    if require_folder and not Path(kb_path).expanduser().is_dir():
+    kb_path = full_folder_path(kb_path)
+    if require_folder and not Path(kb_path).is_dir():
         raise CortexConfigError(
             f"The folder '{kb_path}' does not exist. Nothing was written."
         )
@@ -1191,11 +1256,7 @@ def init_user_config(
     config = new_file_config(
         load_user_config(path=path, environ=values, script_dir=SCRIPT_DIR), values
     )
-    sections_mode = values.get("CORTEX_INDEX_MODE", "").strip().lower() == "sections"
-    if sections_mode:
-        kb_root = Path(require_kb_path(config.kb_path))
-        for section in sorted(config.included_sections):
-            (kb_root / section).mkdir(parents=True, exist_ok=True)
+    sections_mode = create_section_folders(config, values)
     created = write_user_config_atomic(path, config)
     if created:
         print(f"[OK] Created Cortex user config: {path}")

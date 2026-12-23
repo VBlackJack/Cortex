@@ -157,6 +157,18 @@ def _validate_kb_path(kb_path: str) -> str:
     normalized = kb_path.strip()
     if not normalized:
         raise ValueError("kb_path must not be empty")
+    if '"' in normalized:
+        raise ValueError(
+            "The documents folder cannot contain a double quote. In cmd.exe, write "
+            "the folder without a final backslash."
+        )
+    # Every program starts in another folder: only a full path names one place.
+    if not Path(normalized).is_absolute():
+        full = os.path.abspath(os.path.expanduser(normalized))
+        raise ValueError(
+            f"The documents folder must be a full path. From this terminal, "
+            f"'{normalized}' is: {full}"
+        )
     return normalized
 
 

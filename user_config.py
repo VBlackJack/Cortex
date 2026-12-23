@@ -305,7 +305,7 @@ def _read_toml(path: Path) -> dict[str, Any]:
     try:
         with path.open("rb") as handle:
             data = tomllib.load(handle)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise _error(f"Could not read valid TOML: {exc}", path) from exc
     unknown = sorted(set(data) - _ALLOWED_KEYS)
     if unknown:

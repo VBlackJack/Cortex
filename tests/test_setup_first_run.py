@@ -358,13 +358,15 @@ def test_an_existing_configuration_says_which_folder_stays_in_use(
 
 def test_config_set_widens_a_new_file_but_never_a_rebuilt_one(tmp_path: Path) -> None:
     created = tmp_path / "new" / "config.toml"
-    write_user_config_cas(created, kb_path="kb", expected_hash=None, environ={})
+    write_user_config_cas(created, kb_path=str(tmp_path / "kb"), expected_hash=None, environ={})
     new_config = load_user_config(path=created, environ={})
 
     broken = tmp_path / "config.toml"
     broken.write_text("not = valid = toml", encoding="utf-8")
     snapshot_hash = hashlib.sha256(broken.read_bytes()).hexdigest()
-    write_user_config_cas(broken, kb_path="kb", expected_hash=snapshot_hash, environ={})
+    write_user_config_cas(
+        broken, kb_path=str(tmp_path / "kb"), expected_hash=snapshot_hash, environ={}
+    )
     rebuilt = load_user_config(path=broken, environ={})
 
     assert new_config.index_whole_folder is True
@@ -402,7 +404,8 @@ def test_a_profile_listing_sections_switches_the_dry_run_and_the_apply(
         "LOCALAPPDATA": str(tmp_path / "local"),
     }
     config_path = _config_file(tmp_path)
-    write_user_config_cas(config_path, kb_path="kb", expected_hash=None, environ={})
+    kb = str(tmp_path / "kb")
+    write_user_config_cas(config_path, kb_path=kb, expected_hash=None, environ={})
     sections = sorted(load_user_config(path=config_path, environ={}).included_sections)
     profile = tmp_path / "team.toml"
     profile.write_text(

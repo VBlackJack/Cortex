@@ -279,7 +279,8 @@ def test_init_is_atomic_and_idempotent(
     first_content = path.read_bytes()
     assert replacements and replacements[0][0].parent == path.parent
     assert replacements[0][1] == path
-    assert load_user_config(path=path, environ={}).kb_path == "first-kb"
+    recorded = load_user_config(path=path, environ={}).kb_path
+    assert recorded == os.path.abspath("first-kb")
 
     assert not setup_config.init_user_config(
         path=path,
@@ -297,7 +298,8 @@ def test_init_prompts_when_environment_is_missing(tmp_path: Path) -> None:
         environ={},
         input_fn=lambda _prompt: "interactive-kb",
     )
-    assert load_user_config(path=path, environ={}).kb_path == "interactive-kb"
+    recorded = load_user_config(path=path, environ={}).kb_path
+    assert recorded == os.path.abspath("interactive-kb")
 
 
 def test_init_sections_mode_creates_generic_or_custom_folders(tmp_path: Path) -> None:
@@ -433,7 +435,7 @@ def test_reset_failure_keeps_config_and_reports_active_client(
 
     monkeypatch.setattr(setup_config.shutil, "rmtree", fail_remove)
 
-    with pytest.raises(CortexConfigError, match="Close all AI clients"):
+    with pytest.raises(CortexConfigError, match="Close your AI tools"):
         setup_config.reset_user_state(
             config_path=config_path,
             data_home=data_home,

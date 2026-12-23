@@ -551,6 +551,10 @@ def _configuration_checks(
         return checks, config, False
 
     kb_path = Path(config.kb_path)
+    if not kb_path.is_absolute():
+        checks.extend(_relative_folder_checks(context, config.kb_path))
+        checks.extend(_section_root_checks(config))
+        return checks, config, False
     checks.append(
         _check(
             "kb.configured",
@@ -574,6 +578,25 @@ def _configuration_checks(
     if accessible:
         checks.extend(_section_folder_checks(config))
     return checks, config, accessible
+
+
+def _relative_folder_checks(
+    context: DoctorContext, folder: str
+) -> list[DiagnosticCheck]:
+    """Report a folder that each program would look for in another place."""
+    variable = context.environ.get("CORTEX_KB_PATH", "").strip().strip('"')
+    return [
+        _check(
+            "kb.configured",
+            "FAIL",
+            f"The knowledge base folder is not a full path ({folder}): each program "
+            "looks for it in another place",
+            path=folder,
+            relative=True,
+            from_environment=bool(variable),
+        ),
+        _check("kb.accessible", "SKIP", "Skipped because kb_path is not a full path"),
+    ]
 
 
 def _section_folder_checks(config: CortexUserConfig) -> list[DiagnosticCheck]:
@@ -1220,6 +1243,8 @@ def _client_checks(context: DoctorContext) -> list[DiagnosticCheck]:
                     [target.executable, "mcp", "get", "cortex"],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
+                    errors="replace",
                     timeout=10,
                     env=probe_env,
                 )
@@ -1726,6 +1751,14 @@ def _fix_client_entry(check: Mapping[str, Any]) -> str:
     return f"repair the file named above, then run: {_FIX_REGISTER}"
 
 
+def _fix_configured(check: Mapping[str, Any]) -> str:
+    if not check["details"].get("relative"):
+        return _FIX_SETUP
+    if check["details"].get("from_environment"):
+        return "give the CORTEX_KB_PATH variable the full path of the folder, or remove it"
+    return 'cortex config set --kb-path "<full path of the folder>"'
+
+
 # What to type or do for each check that can fail or warn. The keys are check ids
 # or patterns of them, the specific ones first.
 FIXES: dict[str, FixRule] = {
@@ -1735,7 +1768,7 @@ FIXES: dict[str, FixRule] = {
     "server.daemon": "close your AI tools, then run: cortex daemon stop --wait",
     "config.valid": "correct the configuration file",
     f"{SECTION_ROOTS_CHECK_ID}.*": _fix_section,
-    "kb.configured": _FIX_SETUP,
+    "kb.configured": _fix_configured,
     "kb.accessible": _FIX_FOLDER,
     f"{SECTION_FOLDER_CHECK_ID}.*": _fix_section,
     CONFLUENCE_TOKEN_CHECK_ID: "cortex confluence store-credential --expires YYYY-MM-DD",
@@ -1822,6 +1855,8 @@ def _plain_message(check: Mapping[str, Any]) -> str:
         return _lexical_message(check)
     if check["id"] == "reranker.runtime":
         return _reranker_message(check)
+    if check["id"] == "kb.configured" and check["details"].get("relative"):
+        return str(check["message"])
     if check["id"].startswith("client."):
         return f"{_client_label(check['id'])}: {check['message']}"
     template = _matching(_PLAIN_MESSAGES, check["id"])
