@@ -27,7 +27,6 @@ import argparse
 import contextlib
 import logging
 import os
-import shutil
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -37,6 +36,8 @@ import filelock
 import setup_config
 from folder_guard import (
     documents_inside,
+    is_link,
+    link_target,
     load_write_lock,
     reset_leftovers,
     reset_refusal,
@@ -100,6 +101,8 @@ _UNREADABLE_NAMES_SHOWN = 5
 _NOTHING_READ_CODE = "vault_unavailable"
 _EXAMPLE_QUESTION = "Search my documents: what do they say about <a topic you know>?"
 _WRITE_LOCK_NAME = "chroma_db.write.lock"
+# The folder of the downloaded pages below the root of the downloads.
+_INGESTION_SOURCE = "doc"
 # Setup shows this much of a remark on its last page.
 _REMARK_LENGTH = 300
 _INDEX_LEFT = "[WARN] The previous index was not deleted: "
@@ -109,6 +112,32 @@ _RESET_BLOCKED = (
     "Nothing was deleted. Close your AI tools, run: cortex daemon stop --wait, "
     "then try again."
 )
+_SETTINGS_FIXED = (
+    "The settings file cannot be changed ({path}): {reason}. Nothing was deleted. "
+    "Remove its read-only mark or close the program that holds it, then try again."
+)
+_LINKED_DATA_HOME = (
+    "Nothing was deleted. {path} is a link to {target}. Remove the link (its "
+    "content stays in {target}), then run the Cortex installer again: it puts the "
+    "search model back."
+)
+_MOUNTED_DATA_HOME = (
+    "Nothing was deleted. A volume is mounted at {path}: remove this path in Disk "
+    "Management, then run the Cortex installer again: it puts the search model back."
+)
+# How Windows names the target of a folder that a volume is mounted on.
+_VOLUME_PREFIX = "\\\\?\\Volume{"
+# Without the settings nobody knows where the documents are, so the advice never
+# leaves the folder empty.
+_LINKED_SETTINGS_FOLDER = (
+    "Nothing was deleted. {path} is a link to {target}. Put a normal folder with a "
+    "copy of its content in its place, then try again."
+)
+_DOWNLOAD_RUNNING = (
+    "Nothing was deleted. A download of Confluence pages is running: wait until it "
+    "ends, then try again."
+)
+_SETUP_UNFINISHED = "[FAIL] The setup could not finish: {error}. Run cortex setup again."
 _FOLDER_PLACEHOLDER = '"<full path of the folder>"'
 _NOT_INSTALLED_LABEL = "SKIP not installed"
 
@@ -498,14 +527,55 @@ def _default_index() -> SyncReport:
     return sync_report(section=None, verbose=True)
 
 
+def _refuse_linked_data_home(data_home: Path) -> None:
+    """A reset never goes through a linked data home, so it says how to go on."""
+    if not is_link(data_home):
+        return
+    try:
+        written = os.readlink(data_home)
+    except (OSError, ValueError):
+        written = ""
+    if written.startswith(_VOLUME_PREFIX):
+        raise CortexConfigError(_MOUNTED_DATA_HOME.format(path=data_home))
+    target = link_target(data_home) or "an unknown place"
+    raise CortexConfigError(_LINKED_DATA_HOME.format(path=data_home, target=target))
+
+
+def _refuse_fixed_settings(config_path: Path) -> None:
+    """Refuse a settings file that the reset could not read or delete."""
+    try:
+        with config_path.open("r+b"):
+            pass
+        # Changes nothing, and is refused while a program that does not share the
+        # deletion holds the file, which opening it does not show.
+        config_path.replace(config_path)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        raise CortexConfigError(
+            _SETTINGS_FIXED.format(path=config_path, reason=reason)
+        ) from exc
+
+
 def _refuse_reset(
     environ: Mapping[str, str],
     config_path: Path,
     new_config: CortexUserConfig | None = None,
 ) -> None:
+    _refuse_linked_data_home(local_data_home(environ))
+    # A file that cannot be read may name documents, so it is never taken for empty.
+    _refuse_fixed_settings(config_path)
     refusal = reset_refusal(environ, config_path, new_config=new_config)
     if refusal is not None:
         raise CortexConfigError(refusal)
+    # Said last: the other refusals name the documents, and matter more.
+    folder = config_path.parent
+    if is_link(folder):
+        target = link_target(folder) or "an unknown place"
+        raise CortexConfigError(
+            _LINKED_SETTINGS_FOLDER.format(path=folder, target=target)
+        )
 
 
 def _check_new_settings(plan: SetupPlan, python_exe: str) -> None:
@@ -541,7 +611,8 @@ def _warn_index_left(paths: Sequence[str]) -> None:
 
 def _warn_removed_links(links: Sequence[tuple[Path, str, str]]) -> None:
     for link, target, state in links:
-        if state != "absent" and not os.path.lexists(link):
+        # A tool that is open can make a plain folder where the link was.
+        if state != "absent" and not is_link(link):
             line = _LINK_LEFT if state == "present" else _LINK_UNREACHABLE
             print(_remark(line.format(target=target, link=link)))
 
@@ -550,6 +621,46 @@ def _write_locks(environ: Mapping[str, str], data_home: Path) -> list[Path]:
     """List the default write lock and the one the settings name."""
     settings = load_write_lock(environ, user_config_path(environ))
     return [data_home / _WRITE_LOCK_NAME, *([Path(settings)] if settings else [])]
+
+
+def _download_locks(environ: Mapping[str, str], data_home: Path) -> list[Path]:
+    """List the locks of the page downloads whose pages a reset would delete."""
+    # Lazy import: only a reset reads the settings of the downloads.
+    from ingestion.config import IngestionConfigError, load_ingestion_settings
+    from ingestion.constants import INGESTION_DIRECTORY_NAME, LOCK_FILE_NAME
+
+    roots = [data_home / INGESTION_DIRECTORY_NAME]
+    # Settings that cannot be read start no download.
+    with contextlib.suppress(IngestionConfigError, OSError):
+        roots.append(load_ingestion_settings(environ=environ).data_root)
+    return [
+        root / _INGESTION_SOURCE / LOCK_FILE_NAME
+        for root in roots
+        if root.is_absolute() and documents_inside(str(root), data_home) is not None
+    ]
+
+
+def _left_by_the_reset(environ: Mapping[str, str]) -> list[Path]:
+    """List again, after the deletion, what is left that Cortex did not create."""
+    try:
+        found = reset_leftovers(environ, user_config_path(environ))
+    except OSError:
+        # The data home no longer answers.
+        return []
+    return sorted((*found.foreign, *found.named))
+
+
+def _remove_service_files(directory: Path, lock: Path) -> None:
+    """Delete what the service wrote in its folder, then the folder when empty."""
+    from daemon_contract import TOKEN_FILE_NAME
+
+    temporaries = directory.glob(f".{TOKEN_FILE_NAME}.*")
+    for path in (lock, directory / TOKEN_FILE_NAME, *temporaries):
+        with contextlib.suppress(OSError):
+            path.unlink()
+    with contextlib.suppress(OSError):
+        # Fails, as wanted, while a file of the user is there.
+        directory.rmdir()
 
 
 def _stop_service_and_reset() -> ResetResult:
@@ -573,7 +684,7 @@ def _stop_service_and_reset() -> ResetResult:
     # Read while the settings are there: the reset deletes them.
     found = reset_leftovers(environ, user_config_path(environ))
     locks = _write_locks(environ, data_home)
-    if not data_home.is_dir() or setup_config._is_linked_directory(data_home):
+    if not data_home.is_dir():
         if _probe_active_locks(locks):
             raise CortexConfigError(_RESET_BLOCKED)
         _warn_index_left(found.elsewhere)
@@ -593,22 +704,42 @@ def _stop_service_and_reset() -> ResetResult:
     try:
         if _probe_active_locks(locks):
             raise CortexConfigError(_RESET_BLOCKED)
+        if _probe_active_locks(_download_locks(environ, data_home)):
+            raise CortexConfigError(_DOWNLOAD_RUNNING)
         _warn_index_left(found.elsewhere)
+        # Only a whole entry of the data home can be kept by its name.
         kept = (
             DAEMON_DIRECTORY_NAME,
-            *(path.name for path in (*found.foreign, *found.named)),
+            *(
+                path.name
+                for path in (*found.foreign, *found.named)
+                if path.parent == data_home
+            ),
         )
-        result = reset_user_state(keep=kept, also=found.entries, emptied=found.folders)
+        # The service folder is held here: its files go once the lock is free.
+        result = reset_user_state(
+            keep=kept,
+            also=[
+                path for path in found.entries if not path.is_relative_to(paths.directory)
+            ],
+            emptied=[
+                path for path in found.folders if not path.is_relative_to(paths.directory)
+            ],
+        )
+    except CortexConfigError:
+        # No later run can name them: they are gone by then.
+        _warn_removed_links(found.links)
+        raise
     finally:
         lock.release()
-    shutil.rmtree(paths.directory, ignore_errors=True)
+    _remove_service_files(paths.directory, paths.lock)
     removed = result.data_home_removed
     with contextlib.suppress(OSError):
         # Fails, as wanted, while the model payload is there.
         data_home.rmdir()
         removed = True
     _warn_removed_links(found.links)
-    left = [path for path in (*found.foreign, *found.named) if os.path.lexists(path)]
+    left = _left_by_the_reset(environ)
     if left:
         # The mark makes Setup show the line on its last page.
         print(f"[WARN] Kept (not created by Cortex): {', '.join(map(str, left))}")
@@ -904,6 +1035,8 @@ def main(
         )
     except (ClientConfigError, CortexConfigError) as exc:
         print(f"[FAIL] {exc}")
+    except OSError as exc:
+        print(_SETUP_UNFINISHED.format(error=exc))
     return 1
 
 

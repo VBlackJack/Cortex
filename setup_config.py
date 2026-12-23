@@ -47,7 +47,7 @@ from data_home import (
     move_legacy_index,
 )
 from dependencies import REQUIRED_PACKAGES
-from folder_guard import is_link
+from folder_guard import is_link, made_by_cortex
 from offline_models import MODEL_CACHE_DIRNAME
 from user_config import (
     CortexConfigError,
@@ -65,6 +65,18 @@ logger = logging.getLogger("cortex.setup")
 SCRIPT_DIR = Path(__file__).parent.resolve()
 SERVER_PY = SCRIPT_DIR / "server.py"
 CORTEX_CONFIG_PATH = user_config_path()
+# The vector index of the data home, and the file an open index keeps held.
+_INDEX_DIRNAME: Final = "chroma_db"
+_INDEX_DATABASE: Final = "chroma.sqlite3"
+_INDEX_IN_USE: Final = (
+    "Nothing of the index or the settings was deleted. A program is using the "
+    "index: close your AI tools, then try again."
+)
+_RESET_UNFINISHED: Final = (
+    "Could not finish the reset: a part of the index may already be deleted. Close "
+    "your AI tools, run: cortex daemon stop --wait, then try again. Failed path: "
+    "'{path}'."
+)
 CLIENT_NAMES = (
     "claude-desktop",
     "claude-code",
@@ -1362,6 +1374,33 @@ def _is_linked_directory(path: Path) -> bool:
     return is_link(path)
 
 
+def _delete_index_databases(
+    data_target: Path, keep: Sequence[str], also: Sequence[Path]
+) -> bool:
+    """Delete every database of a vector index before anything else.
+
+    A program that has an index open holds this file, so a refusal of the first
+    one leaves the index and the settings as they were.
+    """
+    databases = [path for path in also if path.name == _INDEX_DATABASE]
+    folder = data_target / _INDEX_DIRNAME
+    kept = os.path.normcase(_INDEX_DIRNAME) in map(os.path.normcase, keep)
+    if not (kept or _is_linked_directory(folder)):
+        databases.insert(0, folder / _INDEX_DATABASE)
+    removed = False
+    for database in databases:
+        try:
+            database.unlink()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            if removed:
+                raise CortexConfigError(_RESET_UNFINISHED.format(path=database)) from exc
+            raise CortexConfigError(_INDEX_IN_USE) from exc
+        removed = True
+    return removed
+
+
 def _reset_data_home(
     data_target: Path,
     keep: Sequence[str] = (),
@@ -1370,26 +1409,30 @@ def _reset_data_home(
 ) -> bool:
     """Remove generated state but keep the installer-owned model payload.
 
-    Returns whether anything was removed. The data home itself is removed only
-    when nothing remains in it. A link is removed, never entered.
+    Only what Cortex writes is removed, and the files and folders the caller
+    names. Returns whether anything was removed. The data home itself is removed
+    only when nothing remains in it. A link is removed, never entered.
     """
-    removed = False
+    removed = _delete_index_databases(data_target, keep, also)
     spared = {os.path.normcase(name) for name in (MODEL_CACHE_DIRNAME, *keep)}
     targets = [
         child
         for child in data_target.iterdir()
-        if os.path.normcase(child.name) not in spared
+        if made_by_cortex(child.name) and os.path.normcase(child.name) not in spared
     ]
     for child in (*targets, *also):
-        if child.is_dir() and not _is_linked_directory(child):
+        # The link test comes first: asking a target that refuses raises.
+        if _is_linked_directory(child):
+            child.unlink()
+        elif child.is_dir():
             shutil.rmtree(child)
-        elif child.exists() or _is_linked_directory(child):
+        elif child.exists():
             child.unlink()
         else:
             continue
         removed = True
     for folder in emptied:
-        if folder.is_dir() and not _is_linked_directory(folder) and not any(folder.iterdir()):
+        if not _is_linked_directory(folder) and folder.is_dir() and not any(folder.iterdir()):
             folder.rmdir()
             removed = True
     if not any(data_target.iterdir()):
@@ -1445,9 +1488,7 @@ def reset_user_state(
             config_removed = True
     except OSError as exc:
         raise CortexConfigError(
-            "Could not reset Cortex settings and index. Close your AI tools, run: "
-            "cortex daemon stop --wait, then try again. Failed path: "
-            f"'{exc.filename or 'unknown'}'."
+            _RESET_UNFINISHED.format(path=exc.filename or "unknown")
         ) from exc
     return ResetResult(
         config_removed=config_removed,
