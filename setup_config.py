@@ -74,9 +74,22 @@ _INDEX_IN_USE: Final = (
 )
 _RESET_UNFINISHED: Final = (
     "Could not finish the reset: a part of the index may already be deleted. Close "
-    "your AI tools, run: cortex daemon stop --wait, then try again. Failed path: "
-    "'{path}'."
+    "your AI tools and any program that has this file open, run: cortex daemon stop "
+    "--wait, then try again. Failed path: '{path}'."
 )
+_INDEX_REFUSED: Final = (
+    "Nothing of the index or the settings was deleted. Cannot delete '{path}': "
+    "{reason}. Give your account access to this file, then try again."
+)
+_RESET_REFUSED: Final = (
+    "Could not finish the reset: a part of the index may already be deleted. Cannot "
+    "delete '{path}': {reason}. Give your account access to it, then try again."
+)
+# The Windows errors of a file that another program holds, and of a refused access.
+_SHARING_ERRORS: Final = frozenset({32, 33})
+_ACCESS_DENIED: Final = 5
+# What a held file of these folders holds is no reason to stop a reset.
+_HELD_FILES_STAY: Final = ("logs", "metrics")
 CLIENT_NAMES = (
     "claude-desktop",
     "claude-code",
@@ -216,6 +229,8 @@ class ResetResult:
 
     config_removed: bool
     data_home_removed: bool
+    # Files of the logs or the metrics that another program held.
+    held: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1374,6 +1389,66 @@ def _is_linked_directory(path: Path) -> bool:
     return is_link(path)
 
 
+def _held_by_a_program(error: OSError) -> bool:
+    return getattr(error, "winerror", None) in _SHARING_ERRORS
+
+
+def _reason(error: OSError) -> str:
+    return str(error.strerror or error).rstrip(".")
+
+
+def _unfinished(path: object, error: OSError) -> str:
+    """Say why a reset stopped once something may already be gone."""
+    # Without a Windows error nobody knows better than to look for a program.
+    if getattr(error, "winerror", None) is None or _held_by_a_program(error):
+        return _RESET_UNFINISHED.format(path=path)
+    return _RESET_REFUSED.format(path=path, reason=_reason(error))
+
+
+def _delete(path: Path, remove: Callable[[Path], object]) -> None:
+    """Delete one entry of Cortex, clearing a read-only mark that stops it.
+
+    The mark of a link, or of what it leads to, is never touched.
+    """
+    cleared: set[str] = set()
+    while True:
+        try:
+            remove(path)
+            return
+        except OSError as exc:
+            # A folder deleted whole names the file that stopped it.
+            marked = str(exc.filename or path)
+            if (
+                getattr(exc, "winerror", None) != _ACCESS_DENIED
+                or marked in cleared
+                or _is_linked_directory(Path(marked))
+            ):
+                raise
+            cleared.add(marked)
+            with suppress(OSError):
+                Path(marked).chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+def _delete_or_leave(
+    path: Path,
+    remove: Callable[[Path], object],
+    data_target: Path,
+    held: list[Path],
+) -> bool:
+    """Delete one entry, leaving a log or a metrics file that a program holds."""
+    try:
+        _delete(path, remove)
+    except OSError as exc:
+        if not (
+            _held_by_a_program(exc)
+            and any(path.is_relative_to(data_target / name) for name in _HELD_FILES_STAY)
+        ):
+            raise
+        held.append(path)
+        return False
+    return True
+
+
 def _delete_index_databases(
     data_target: Path, keep: Sequence[str], also: Sequence[Path]
 ) -> bool:
@@ -1390,51 +1465,58 @@ def _delete_index_databases(
     removed = False
     for database in databases:
         try:
-            database.unlink()
+            _delete(database, Path.unlink)
         except (FileNotFoundError, NotADirectoryError):
             continue
         except OSError as exc:
             if removed:
-                raise CortexConfigError(_RESET_UNFINISHED.format(path=database)) from exc
-            raise CortexConfigError(_INDEX_IN_USE) from exc
+                raise CortexConfigError(_unfinished(database, exc)) from exc
+            if _held_by_a_program(exc):
+                raise CortexConfigError(_INDEX_IN_USE) from exc
+            raise CortexConfigError(
+                _INDEX_REFUSED.format(path=database, reason=_reason(exc))
+            ) from exc
         removed = True
     return removed
 
 
 def _reset_data_home(
     data_target: Path,
+    held: list[Path],
     keep: Sequence[str] = (),
     also: Sequence[Path] = (),
     emptied: Sequence[Path] = (),
 ) -> bool:
     """Remove generated state but keep the installer-owned model payload.
 
-    Only what Cortex writes is removed, and the files and folders the caller
-    names. Returns whether anything was removed. The data home itself is removed
-    only when nothing remains in it. A link is removed, never entered.
+    Only the files Cortex writes and what the caller names are removed: a folder
+    never goes because of its name. Returns whether anything was removed. The data
+    home itself is removed only when nothing remains in it. A link is removed,
+    never entered. ``held`` receives the files that a program kept.
     """
     removed = _delete_index_databases(data_target, keep, also)
     spared = {os.path.normcase(name) for name in (MODEL_CACHE_DIRNAME, *keep)}
     targets = [
         child
         for child in data_target.iterdir()
-        if made_by_cortex(child.name) and os.path.normcase(child.name) not in spared
+        if made_by_cortex(child.name)
+        and os.path.normcase(child.name) not in spared
+        and (_is_linked_directory(child) or not child.is_dir())
     ]
     for child in (*targets, *also):
         # The link test comes first: asking a target that refuses raises.
         if _is_linked_directory(child):
-            child.unlink()
+            remove: Callable[[Path], object] = Path.unlink
         elif child.is_dir():
-            shutil.rmtree(child)
+            remove = shutil.rmtree
         elif child.exists():
-            child.unlink()
+            remove = Path.unlink
         else:
             continue
-        removed = True
+        removed = _delete_or_leave(child, remove, data_target, held) or removed
     for folder in emptied:
         if not _is_linked_directory(folder) and folder.is_dir() and not any(folder.iterdir()):
-            folder.rmdir()
-            removed = True
+            removed = _delete_or_leave(folder, Path.rmdir, data_target, held) or removed
     if not any(data_target.iterdir()):
         data_target.rmdir()
         removed = True
@@ -1480,19 +1562,19 @@ def reset_user_state(
 
     data_home_removed = False
     config_removed = False
+    held: list[Path] = []
     try:
         if data_target.exists():
-            data_home_removed = _reset_data_home(data_target, keep, also, emptied)
+            data_home_removed = _reset_data_home(data_target, held, keep, also, emptied)
         if config_target.exists() or config_target.is_symlink():
             config_target.unlink()
             config_removed = True
     except OSError as exc:
-        raise CortexConfigError(
-            _RESET_UNFINISHED.format(path=exc.filename or "unknown")
-        ) from exc
+        raise CortexConfigError(_unfinished(exc.filename or "unknown", exc)) from exc
     return ResetResult(
         config_removed=config_removed,
         data_home_removed=data_home_removed,
+        held=tuple(held),
     )
 
 

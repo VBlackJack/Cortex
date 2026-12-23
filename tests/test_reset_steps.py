@@ -21,6 +21,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -74,12 +75,27 @@ def _index_files(home: _Home) -> Path:
     return segment
 
 
-def _refuse_to_delete(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+# Windows: another program holds the file, and access is refused.
+_HELD = 32
+_DENIED = 5
+_STAMP = "20260101T000000Z"
+
+
+def _refusal(path: str, winerror: int) -> PermissionError:
+    error = PermissionError(13, "refused", path)
+    # Set by hand: only Windows fills it, and the tests run elsewhere too.
+    error.winerror = winerror
+    return error
+
+
+def _refuse_to_delete(
+    monkeypatch: pytest.MonkeyPatch, name: str, winerror: int = _HELD
+) -> None:
     real: Callable[..., None] = os.unlink
 
     def unlink(path: Any, *args: Any, **kwargs: Any) -> None:
         if os.path.basename(os.fspath(path)) == name:
-            raise PermissionError(13, "in use", os.fspath(path))
+            raise _refusal(os.fspath(path), winerror)
         real(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "unlink", unlink)
@@ -156,8 +172,9 @@ def test_a_later_failure_says_that_the_index_may_be_partly_gone(
     out = capsys.readouterr().out
     assert (
         "[FAIL] Could not finish the reset: a part of the index may already be "
-        "deleted. Close your AI tools, run: cortex daemon stop --wait, then try "
-        f"again. Failed path: '{home.data_home / 'lexical.db'}'."
+        "deleted. Close your AI tools and any program that has this file open, run: "
+        "cortex daemon stop --wait, then try again. Failed path: "
+        f"'{home.data_home / 'lexical.db'}'."
     ) in out
 
 
@@ -240,7 +257,7 @@ def test_every_index_database_goes_before_anything_else(
 
     def unlink(path: Any, *args: Any, **kwargs: Any) -> None:
         if str(path) == str(other):
-            raise PermissionError(13, "in use", str(path))
+            raise _refusal(str(path), _HELD)
         real(path, *args, **kwargs)
 
     monkeypatch.setattr(os, "unlink", unlink)
@@ -517,4 +534,248 @@ def test_a_system_error_ends_in_one_failure_line(
     assert "[FAIL] The setup could not finish: " in out
     assert "Permission denied" in out
     assert "Run cortex setup again." in out
+    assert home.index.exists()
+
+
+def _explicit_reset(tmp_path: Path, **lists: Any) -> setup_config.ResetResult:
+    return setup_config.reset_user_state(
+        config_path=tmp_path / "roaming" / "Cortex" / "config.toml",
+        data_home=tmp_path / "local" / "Cortex",
+        **lists,
+    )
+
+
+def _written(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("x", encoding="utf-8")
+    return path
+
+
+def test_no_folder_goes_because_of_its_name(tmp_path: Path) -> None:
+    data_home = tmp_path / "local" / "Cortex"
+    mine = [
+        _written(data_home / name / "mine.docx")
+        for name in (
+            "models.retired-2026",
+            f"chroma_db.pre-restore-{_STAMP}",
+            "chroma_db.write.lock",
+        )
+    ]
+    copy = _written(data_home / f"lexical.db.pre-restore-{_STAMP}")
+
+    _explicit_reset(tmp_path)
+
+    assert all(path.exists() for path in mine)
+    assert not copy.exists()
+
+
+def test_a_folder_of_cortex_goes_through_the_lists(tmp_path: Path) -> None:
+    folder = tmp_path / "local" / "Cortex" / "models.retired-2026"
+    _written(folder / "models--x" / "weights")
+
+    _explicit_reset(tmp_path, also=(folder / "models--x",), emptied=(folder,))
+
+    assert not (tmp_path / "local" / "Cortex").exists()
+
+
+def test_a_read_only_mark_on_a_file_of_cortex_does_not_stop_a_reset(
+    home: _Home, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home.write(home.settings(home.outside))
+    words = _written(home.data_home / "lexical.db")
+    for path in (home.index, words):
+        path.chmod(stat.S_IREAD)
+
+    assert _set_up_again(home) == 0, capsys.readouterr().out
+
+    assert not home.index.exists() and not words.exists()
+
+
+def test_read_only_marks_are_cleared_in_a_folder_and_on_it(tmp_path: Path) -> None:
+    data_home = tmp_path / "local" / "Cortex"
+    whole = data_home / "whole"
+    for name in ("one", "two"):
+        _written(whole / name).chmod(stat.S_IREAD)
+    bare = data_home / "bare"
+    bare.mkdir()
+    bare.chmod(stat.S_IREAD | stat.S_IEXEC)
+
+    _explicit_reset(tmp_path, also=(whole,), emptied=(bare,))
+
+    assert not data_home.exists()
+
+
+def test_the_mark_of_a_link_is_never_touched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    data_home = tmp_path / "local" / "Cortex"
+    data_home.mkdir(parents=True)
+    make_link(data_home / "link", target)
+    changed: list[str] = []
+    monkeypatch.setattr(Path, "chmod", lambda path, mode: changed.append(str(path)))
+    _refuse_to_delete(monkeypatch, "link", _DENIED)
+
+    with pytest.raises(CortexConfigError):
+        _explicit_reset(tmp_path, also=(data_home / "link",))
+
+    assert changed == []
+
+
+def test_an_index_that_refuses_access_is_not_blamed_on_a_program(
+    home: _Home, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home.write(home.settings(home.outside))
+    _refuse_to_delete(monkeypatch, "chroma.sqlite3", _DENIED)
+
+    assert _set_up_again(home) == 1
+
+    assert (
+        "[FAIL] Nothing of the index or the settings was deleted. Cannot delete "
+        f"'{home.index}': refused. Give your account access to this file, then try "
+        "again."
+    ) in capsys.readouterr().out
+
+
+def test_a_later_refused_access_names_the_file_and_the_reason(
+    home: _Home, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home.write(home.settings(home.outside))
+    words = _written(home.data_home / "lexical.db")
+    _refuse_to_delete(monkeypatch, "lexical.db", _DENIED)
+
+    assert _set_up_again(home) == 1
+
+    out = capsys.readouterr().out
+    assert f"already be deleted. Cannot delete '{words}': refused." in out
+    assert "Close your AI tools" not in out
+
+
+@pytest.mark.parametrize("folder", ["logs", "metrics"])
+def test_a_held_log_or_metrics_file_is_named_and_the_reset_goes_on(
+    home: _Home,
+    folder: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home.write(home.settings(home.outside))
+    held = _written(home.data_home / folder / "held.txt")
+    real = setup_wizard.reset_leftovers
+
+    def listed(*args: Any) -> Any:
+        found = real(*args)
+        return replace(found, entries=(held,), folders=(held.parent,), foreign=(), named=())
+
+    monkeypatch.setattr(setup_wizard, "reset_leftovers", listed)
+    _refuse_to_delete(monkeypatch, "held.txt")
+
+    assert _set_up_again(home) == 0
+
+    assert f"[WARN] In use, not deleted: {held}"[:200] in capsys.readouterr().out
+    assert held.exists()
+    assert not home.index.exists()
+
+
+def test_a_log_folder_that_a_program_stands_in_does_not_stop_a_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logs = tmp_path / "local" / "Cortex" / "logs"
+    logs.mkdir(parents=True)
+    real = Path.rmdir
+
+    def refuse(path: Path) -> None:
+        if path == logs:
+            raise _refusal(str(path), _HELD)
+        real(path)
+
+    monkeypatch.setattr(Path, "rmdir", refuse)
+
+    result = _explicit_reset(tmp_path, emptied=(logs,))
+
+    assert result.held == (logs,)
+
+
+@pytest.mark.parametrize(("folder", "winerror"), [("logs", _DENIED), ("other", _HELD)])
+def test_only_a_held_log_or_metrics_file_is_left(
+    tmp_path: Path, folder: str, winerror: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    held = _written(tmp_path / "local" / "Cortex" / folder / "held.txt")
+    _refuse_to_delete(monkeypatch, "held.txt", winerror)
+
+    with pytest.raises(CortexConfigError, match="Could not finish the reset"):
+        _explicit_reset(tmp_path, also=(held,))
+
+
+@pytest.mark.parametrize("pages", [True, False])
+def test_a_reset_that_deletes_downloaded_pages_says_so(
+    home: _Home,
+    pages: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home.write(home.settings(home.outside))
+    real = setup_wizard.reset_leftovers
+    listings: list[object] = []
+
+    def listed(*args: Any) -> Any:
+        # Only the listing made before the deletion can still see the pages.
+        listings.append(args)
+        return replace(real(*args), pages=pages and len(listings) == 1)
+
+    monkeypatch.setattr(setup_wizard, "reset_leftovers", listed)
+
+    assert _set_up_again(home) == 0
+
+    line = (
+        "[WARN] The downloaded Confluence pages were deleted. To download them "
+        "again: cortex confluence sync"
+    )
+    assert (line in capsys.readouterr().out.splitlines()) is pages
+
+
+def test_each_place_of_a_previous_index_has_its_own_line(
+    home: _Home, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home.write(home.settings(home.outside))
+    texts = (
+        "first folder (only these are Cortex's: chroma.sqlite3)",
+        "second folder (only these are Cortex's: " + "segment, " * 60 + "lexical.db)",
+    )
+    real = setup_wizard.reset_leftovers
+    monkeypatch.setattr(
+        setup_wizard,
+        "reset_leftovers",
+        lambda *args: replace(real(*args), elsewhere=texts),
+    )
+
+    assert _set_up_again(home) == 0
+
+    lines = [
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("[WARN] The previous index was not deleted: ")
+    ]
+    assert lines[0].endswith(texts[0])
+    assert "second folder (only these" in lines[1] and lines[1].endswith("...")
+    assert len(lines) == 2 and len(lines[1]) < 300
+
+
+@pytest.mark.parametrize("unusable", ["folder", "lock"])
+def test_a_service_folder_that_cannot_be_locked_says_why(
+    home: _Home, unusable: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home.write(home.settings(home.outside))
+    folder = home.data_home / "daemon"
+    if unusable == "folder":
+        place = _written(folder)
+    else:
+        place = folder / "daemon.lock"
+        place.mkdir(parents=True)
+
+    assert _set_up_again(home) == 1
+
+    out = capsys.readouterr().out
+    assert f"[FAIL] Nothing was deleted. The Cortex service cannot be locked ({place}): " in out
+    assert "Close your AI tools" not in out
     assert home.index.exists()

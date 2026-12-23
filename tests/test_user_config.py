@@ -444,6 +444,7 @@ def test_reset_failure_keeps_config_and_reports_active_client(
         setup_config.reset_user_state(
             config_path=config_path,
             data_home=data_home,
+            also=(data_home / "models.retired",),
         )
 
     assert config_path.exists()

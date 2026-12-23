@@ -133,6 +133,16 @@ _LINKED_SETTINGS_FOLDER = (
     "Nothing was deleted. {path} is a link to {target}. Put a normal folder with a "
     "copy of its content in its place, then try again."
 )
+_SERVICE_FOLDER_UNUSABLE = (
+    "Nothing was deleted. The Cortex service cannot be locked ({path}): {reason}. "
+    "Move what is at this path elsewhere, or give your account access to it, then "
+    "try again."
+)
+_PAGES_DELETED = (
+    "[WARN] The downloaded Confluence pages were deleted. To download them again: "
+    "cortex confluence sync"
+)
+_HELD_LEFT = "[WARN] In use, not deleted: "
 _DOWNLOAD_RUNNING = (
     "Nothing was deleted. A download of Confluence pages is running: wait until it "
     "ends, then try again."
@@ -599,14 +609,10 @@ def _remark(line: str) -> str:
     return line if len(line) < _REMARK_LENGTH else line[: _REMARK_LENGTH - 4] + "..."
 
 
-def _warn_index_left(paths: Sequence[str]) -> None:
-    """Name the previous index before anything is deleted."""
-    if not paths:
-        return
-    line = _INDEX_LEFT + ", ".join(paths)
-    if len(line) >= _REMARK_LENGTH:
-        line = _INDEX_LEFT + paths[0]
-    print(_remark(line))
+def _warn_index_left(texts: Sequence[str]) -> None:
+    """Name the previous index before anything is deleted, one line per place."""
+    for text in texts:
+        print(_remark(_INDEX_LEFT + text))
 
 
 def _warn_removed_links(links: Sequence[tuple[Path, str, str]]) -> None:
@@ -696,11 +702,20 @@ def _stop_service_and_reset() -> ResetResult:
             raise CortexConfigError(_RESET_BLOCKED)
         paths.directory.unlink()
     lock = filelock.FileLock(paths.lock, timeout=0)
+    place = paths.directory
     try:
         paths.directory.mkdir(parents=True, exist_ok=True)
+        place = paths.lock
         lock.acquire(timeout=0)
-    except (OSError, filelock.Timeout) as exc:
+    except filelock.Timeout as exc:
+        # Also an OSError, so it is told apart first: only this one is a held lock.
         raise CortexConfigError(_RESET_BLOCKED) from exc
+    except OSError as exc:
+        raise CortexConfigError(
+            _SERVICE_FOLDER_UNUSABLE.format(
+                path=place, reason=str(exc.strerror or exc).rstrip(".")
+            )
+        ) from exc
     try:
         if _probe_active_locks(locks):
             raise CortexConfigError(_RESET_BLOCKED)
@@ -739,6 +754,10 @@ def _stop_service_and_reset() -> ResetResult:
         data_home.rmdir()
         removed = True
     _warn_removed_links(found.links)
+    if found.pages:
+        print(_PAGES_DELETED)
+    if result.held:
+        print(_remark(_HELD_LEFT + ", ".join(map(str, result.held))))
     left = _left_by_the_reset(environ)
     if left:
         # The mark makes Setup show the line on its last page.
