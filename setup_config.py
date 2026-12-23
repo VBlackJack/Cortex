@@ -185,9 +185,10 @@ _SETUP_PROMPT_EXPLANATIONS: Final[dict[_SetupPrompt, _SetupPromptExplanation]] =
         option="Remove the current Cortex configuration and generated data before setup.",
         default="no, which preserves the current configuration, index, models, and logs.",
         consequence=(
-            "Choosing yes removes Cortex state under %APPDATA%\\Cortex and "
-            "%LOCALAPPDATA%\\Cortex, but keeps the installed model payload in "
-            "%LOCALAPPDATA%\\Cortex\\models and never deletes knowledge-base documents."
+            "Choosing yes deletes config.toml and, in %LOCALAPPDATA%\\Cortex, what "
+            "Cortex recognizes as its own: the index, the logs, the usage figures and "
+            "the downloaded Confluence pages. It keeps the installed model payload, "
+            "the Confluence settings, your documents and any other file."
         ),
     ),
 }

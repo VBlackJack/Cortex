@@ -779,3 +779,80 @@ def test_a_service_folder_that_cannot_be_locked_says_why(
     assert f"[FAIL] Nothing was deleted. The Cortex service cannot be locked ({place}): " in out
     assert "Close your AI tools" not in out
     assert home.index.exists()
+
+
+_PAGES_LINE = (
+    "[WARN] The downloaded Confluence pages were deleted. To download them again: "
+    "cortex confluence sync"
+)
+
+
+@pytest.mark.parametrize(
+    ("stopped_by", "said"),
+    [
+        # The settings go last, so the pages are gone by then.
+        ("config.toml", True),
+        # The generation loses its page, and its folder stays.
+        ("g1", True),
+        # Stopped after something was deleted, and before the pages.
+        ("lexical.db", False),
+        # Refused before anything was deleted.
+        ("chroma.sqlite3", False),
+    ],
+)
+def test_a_failed_reset_says_that_the_pages_are_gone_only_when_they_are(
+    home: _Home,
+    stopped_by: str,
+    said: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home.write(home.settings(home.outside))
+    _written(home.data_home / "lexical.db")
+    generation = home.data_home / "ingestion" / "doc" / "generations" / "g1"
+    page = _written(generation / "documents" / "page.md")
+    real = setup_wizard.reset_leftovers
+    monkeypatch.setattr(
+        setup_wizard,
+        "reset_leftovers",
+        lambda *args: replace(real(*args), entries=(generation,), folders=(), pages=True),
+    )
+    if stopped_by == "g1":
+        real_rmdir = os.rmdir
+
+        def rmdir(path: Any, *args: Any, **kwargs: Any) -> None:
+            if os.path.basename(os.fspath(path)) == "g1":
+                raise _refusal(os.fspath(path), _HELD)
+            real_rmdir(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "rmdir", rmdir)
+    else:
+        _refuse_to_delete(monkeypatch, stopped_by)
+
+    assert _set_up_again(home) == 1
+
+    assert (_PAGES_LINE in capsys.readouterr().out.splitlines()) is said
+    assert page.exists() is not said
+
+
+def test_the_question_and_the_help_of_a_reset_name_what_goes_and_what_stays(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    asked: list[str] = []
+    setup_config._explain(setup_config._SetupPrompt.RESET, output_fn=asked.append)
+    with pytest.raises(SystemExit):
+        setup_wizard.main(["--help"])
+    # The help is wrapped to the width of the terminal.
+    shown = " ".join(capsys.readouterr().out.split())
+
+    for text in (" ".join(asked), shown):
+        for part in (
+            "config.toml",
+            "%LOCALAPPDATA%\\Cortex",
+            "downloaded Confluence pages",
+            "usage figures",
+            "Confluence settings",
+            "documents",
+            "any other file",
+        ):
+            assert part in text

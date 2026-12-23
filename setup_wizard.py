@@ -35,6 +35,8 @@ import filelock
 
 import setup_config
 from folder_guard import (
+    ResetLeftovers,
+    _is_page_entry,
     documents_inside,
     is_link,
     link_target,
@@ -646,6 +648,29 @@ def _download_locks(environ: Mapping[str, str], data_home: Path) -> list[Path]:
     ]
 
 
+def _page_files(found: ResetLeftovers) -> list[str]:
+    """List the files of the downloaded pages that a reset is about to delete."""
+    files: list[str] = []
+    for entry in filter(_is_page_entry, found.entries):
+        if entry.is_dir() and not is_link(entry):
+            for folder, _folders, names in os.walk(entry):
+                files.extend(os.path.join(folder, name) for name in names)
+        else:
+            files.append(str(entry))
+    return files
+
+
+def _is_gone(path: str) -> bool:
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        # Nobody knows, so nothing is said.
+        return False
+    return False
+
+
 def _left_by_the_reset(environ: Mapping[str, str]) -> list[Path]:
     """List again, after the deletion, what is left that Cortex did not create."""
     try:
@@ -701,6 +726,8 @@ def _stop_service_and_reset() -> ResetResult:
         if _probe_active_locks([paths.lock]):
             raise CortexConfigError(_RESET_BLOCKED)
         paths.directory.unlink()
+    # Listed before the deletion: afterwards nobody can tell what was there.
+    pages = _page_files(found) if found.pages else []
     lock = filelock.FileLock(paths.lock, timeout=0)
     place = paths.directory
     try:
@@ -744,6 +771,9 @@ def _stop_service_and_reset() -> ResetResult:
     except CortexConfigError:
         # No later run can name them: they are gone by then.
         _warn_removed_links(found.links)
+        # A folder can lose its pages and stay, so the files are looked at.
+        if any(map(_is_gone, pages)):
+            print(_PAGES_DELETED)
         raise
     finally:
         lock.release()
@@ -1037,7 +1067,13 @@ def main(
     parser.add_argument(
         "--reset",
         action="store_true",
-        help="Delete the existing Cortex config and generated index before setup",
+        # argparse reads a single percent sign as a format mark.
+        help=(
+            "Before setup, delete config.toml and what Cortex recognizes as its own "
+            "in %%LOCALAPPDATA%%\\Cortex: the index, the logs, the usage figures and "
+            "the downloaded Confluence pages. Keeps the Confluence settings, the "
+            "installed models, your documents and any other file."
+        ),
     )
     parser.add_argument(
         "--python",
