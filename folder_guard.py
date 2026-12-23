@@ -11,12 +11,14 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Compare folders, and keep a reset away from the user's documents.
+"""Name what Cortex writes, and keep a reset away from the user's documents.
 
 A reset deletes what the Cortex data home holds. It is refused when the
 documents folder or a section folder is the data home or lies inside it, and,
 when the settings cannot name those folders, when the data home holds something
-Cortex did not create. Such content is never deleted, by a reset or by a purge.
+Cortex did not create. Such content is never deleted, by a reset or by a purge:
+in a folder the settings name, only the entries listed here are Cortex's. A place
+that does not answer is never taken for a place that is not there.
 Imports stay light: `cortex config` uses this module.
 """
 
@@ -24,10 +26,13 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 import tomllib
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from daemon_contract import DAEMON_DIRECTORY_NAME, SOCKET_FALLBACK_DIRECTORY_NAME
 from user_config import (
@@ -36,17 +41,31 @@ from user_config import (
     CortexUserConfig,
     load_user_config,
     local_data_home,
+    user_config_path,
 )
 
 __all__ = [
     "CORTEX_DATA_ENTRIES",
+    "Place",
+    "PlaceState",
+    "cortex_entries",
     "documents_inside",
+    "emptied",
     "foreign_entries",
-    "own_paths",
+    "is_link",
+    "link_target",
+    "made_by_cortex",
+    "named_folders",
+    "own_places",
+    "place_key",
+    "place_state",
     "reset_leftovers",
     "reset_refusal",
     "same_folder",
 ]
+
+PlaceState = Literal["absent", "present", "unreachable"]
+PlaceKind = Literal["index", "beside", "ingestion", "lock", "runtime"]
 
 # Everything Cortex and its installer create directly in the data home. A test
 # compares these names with the constants of the modules that write them.
@@ -90,6 +109,45 @@ _INGESTION_CONFIG_NAME: Final = "ingestion.toml"
 _LEXICAL_NAMES: Final = tuple(
     sorted(name for name in CORTEX_DATA_ENTRIES if name.startswith("lexical.db"))
 )
+# What `scripts/migrate_metadata_v2.py --restore` leaves beside a live index.
+_RESTORE_COPY_SUFFIX: Final = r"\.pre-restore-\d{8}T\d{6}Z"
+_RESTORE_COPIED_NAMES: Final = ("lexical.db", "lexical.db-wal", "lexical.db-shm")
+_DEFAULT_INDEX_NAME: Final = "chroma_db"
+# What Chroma writes in the folder of a vector index.
+_CHROMA_FILES: Final = frozenset(
+    {
+        "chroma.sqlite3",
+        "chroma.sqlite3-journal",
+        "chroma.sqlite3-shm",
+        "chroma.sqlite3-wal",
+    }
+)
+_CHROMA_SEGMENT_FILES: Final = frozenset(
+    {
+        "data_level0.bin",
+        "header.bin",
+        "index_metadata.pickle",
+        "length.bin",
+        "link_lists.bin",
+    }
+)
+_CHROMA_SEGMENT_NAME: Final = re.compile(
+    r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE
+)
+# What `ingestion.storage` writes below the root of the downloaded pages; a test
+# compares these names with its constants.
+_INGESTION_SOURCE_NAME: Final = "doc"
+_INGESTION_FOLDERS: Final = frozenset({"generations"})
+_INGESTION_FILES: Final = frozenset({"current.json", "source-health.json", "sync.lock"})
+_INGESTION_TEMPORARY: Final = re.compile(r"\.(current|source-health)\.json\..*\.tmp")
+# The reparse tags that redirect a path; other reparse points are plain entries.
+_LINK_TAGS: Final = frozenset({0xA000000C, 0xA0000003})
+_MAXIMUM_LINK_HOPS: Final = 40
+_EXTENDED_UNC_PREFIX: Final = "\\\\?\\UNC\\"
+_EXTENDED_PREFIX: Final = "\\\\?\\"
+_SALVAGED_KEYS: Final = frozenset(
+    {"kb_path", "chroma_path", "write_lock_path", "data_root"}
+)
 _UTF16_MARKS: Final = (b"\xff\xfe", b"\xfe\xff")
 _TABLE_LINE: Final = re.compile(r"^\s*\[\s*([^\]]*?)\s*\]")
 _QUOTED_ASSIGNMENT: Final = re.compile(
@@ -113,6 +171,93 @@ def _real(path: str) -> str:
         # it lies in the local data folder.
         real = os.path.abspath(path)
     return os.path.normcase(real)
+
+
+def place_key(path: str | os.PathLike[str]) -> str:
+    """Name one entry for comparisons, without following it when it is a link."""
+    absolute = os.path.abspath(path)
+    parent, name = os.path.split(absolute)
+    if not name:
+        return os.path.normcase(absolute)
+    return os.path.normcase(os.path.join(_real(parent), name))
+
+
+def _is_link_status(status: os.stat_result) -> bool:
+    return stat.S_ISLNK(status.st_mode) or getattr(status, "st_reparse_tag", 0) in _LINK_TAGS
+
+
+def is_link(path: str | os.PathLike[str]) -> bool:
+    """Tell whether an entry is a symbolic link or a junction."""
+    try:
+        return _is_link_status(os.lstat(path))
+    except OSError:
+        return False
+
+
+def _read_link(path: str) -> str:
+    target = os.readlink(path)
+    if target.startswith(_EXTENDED_UNC_PREFIX):
+        target = "\\\\" + target[len(_EXTENDED_UNC_PREFIX) :]
+    target = target.removeprefix(_EXTENDED_PREFIX)
+    return os.path.normpath(os.path.join(os.path.dirname(path), target))
+
+
+def link_target(path: str | os.PathLike[str]) -> str | None:
+    """Return where a link points, or None when it is no link or cannot be read."""
+    if not is_link(path):
+        return None
+    try:
+        return _read_link(os.fspath(path))
+    except (OSError, ValueError):
+        return None
+
+
+def _through_a_parent_link(path: str) -> str | None:
+    """Return the path a linked parent stands for, or None when no parent is a link."""
+    parent = os.path.dirname(path)
+    while parent != os.path.dirname(parent):
+        try:
+            status = os.lstat(parent)
+        except (FileNotFoundError, NotADirectoryError):
+            parent = os.path.dirname(parent)
+            continue
+        if not _is_link_status(status):
+            return None
+        return os.path.join(_read_link(parent), os.path.relpath(path, parent))
+    return None
+
+
+def _root_answers(path: str) -> bool:
+    try:
+        os.stat(Path(path).anchor)
+    except OSError:
+        return False
+    return True
+
+
+def place_state(path: str | os.PathLike[str]) -> PlaceState:
+    """Say whether something is at an absolute path, following links.
+
+    A place is absent only when the system says so and its drive or share
+    answers. Every other failure means that nobody knows what is there.
+    """
+    current = os.path.abspath(path)
+    for _hop in range(_MAXIMUM_LINK_HOPS):
+        try:
+            try:
+                status = os.lstat(current)
+            except (FileNotFoundError, NotADirectoryError):
+                redirected = _through_a_parent_link(current)
+                if redirected is None:
+                    return "absent" if _root_answers(current) else "unreachable"
+                current = redirected
+                continue
+            if not _is_link_status(status):
+                return "present"
+            current = _read_link(current)
+        except (OSError, ValueError):
+            return "unreachable"
+    return "unreachable"
 
 
 def documents_inside(folder: str, data_home: Path) -> str | None:
@@ -146,7 +291,7 @@ def _salvage(text: str) -> dict[str, Any]:
         value = literal if basic is None else basic.replace("\\\\", "\\")
         if table == "section_roots":
             roots[key] = value
-        elif not table and key == "kb_path":
+        elif not table and key in _SALVAGED_KEYS:
             values[key] = value
     values["section_roots"] = roots
     return values
@@ -190,12 +335,24 @@ def _section_folders(folder: str, settings: Mapping[str, Any]) -> list[str]:
     return [os.path.join(folder, name) for name in sorted(map(str, sections))]
 
 
-def _named_folders(
+def _is_gone_from_the_data_home(folder: str, data_home: Path) -> bool:
+    return (
+        Path(folder).is_absolute()
+        and documents_inside(folder, data_home) is not None
+        and place_state(folder) == "absent"
+    )
+
+
+def named_folders(
     config_path: Path,
     environ: Mapping[str, str],
-    new_config: CortexUserConfig | None,
+    new_config: CortexUserConfig | None = None,
 ) -> list[str]:
-    """List the documents and section folders of the present and new settings."""
+    """List the documents and section folders of the present and new settings.
+
+    A present folder that lay in the data home and is no longer there holds no
+    document, so it protects nothing. A folder of the new settings always counts.
+    """
     settings = _read_leniently(config_path)
     documents = [settings.get("kb_path"), environ.get(_KB_PATH_VARIABLE, "").strip().strip('"')]
     folders: list[str] = []
@@ -205,6 +362,10 @@ def _named_folders(
     roots = settings.get("section_roots")
     if isinstance(roots, dict):
         folders.extend(root for root in roots.values() if isinstance(root, str) and root)
+    data_home = local_data_home(environ)
+    folders = [
+        folder for folder in folders if not _is_gone_from_the_data_home(folder, data_home)
+    ]
     if new_config is not None and new_config.kb_path:
         chosen = {
             "index_whole_folder": new_config.index_whole_folder,
@@ -215,41 +376,189 @@ def _named_folders(
     return folders
 
 
-def _made_by_cortex(name: str) -> bool:
+def made_by_cortex(name: str) -> bool:
+    """Tell whether an entry of the data home is Cortex's as a whole."""
     folded = os.path.normcase(name)
-    return folded.startswith(_RETIRED_MODELS_PREFIX) or folded in map(
-        os.path.normcase, CORTEX_DATA_ENTRIES
+    if folded.startswith(_RETIRED_MODELS_PREFIX):
+        return True
+    if folded in map(os.path.normcase, CORTEX_DATA_ENTRIES):
+        return True
+    return _is_restore_copy(name, _DEFAULT_INDEX_NAME)
+
+
+def _is_restore_copy(name: str, index_name: str) -> bool:
+    copied = "|".join(
+        re.escape(os.path.normcase(item))
+        for item in (index_name, *_RESTORE_COPIED_NAMES)
+        if item
     )
+    pattern = f"(?:{copied}){os.path.normcase(_RESTORE_COPY_SUFFIX)}"
+    return re.fullmatch(pattern, os.path.normcase(name), re.IGNORECASE) is not None
 
 
 def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def own_paths(
+@dataclass(frozen=True)
+class Place:
+    """A place the settings give Cortex for some of its files.
+
+    Attributes:
+        path: The folder, or the file of a write lock, as the settings write it.
+        kind: Which entries in it are Cortex's.
+        setting: What to remove so that Cortex forgets the place.
+        index_name: For the folder beside an index, the name of that index.
+    """
+
+    path: str
+    kind: PlaceKind
+    setting: str
+    index_name: str = ""
+
+    @property
+    def relative(self) -> bool:
+        """A relative place is another one for each program that reads it."""
+        return not Path(self.path).is_absolute()
+
+
+def own_places(
     environ: Mapping[str, str],
     settings: Mapping[str, Any],
     ingestion: Mapping[str, Any],
-) -> list[str]:
+) -> list[Place]:
     """List the places the settings give Cortex for its own files."""
+    config_path = user_config_path(environ)
+    places: list[Place] = []
     chroma = _text(settings.get("chroma_path"))
-    lock = environ.get(_WRITE_LOCK_VARIABLE, "").strip().strip('"')
-    root = environ.get(_INGESTION_ROOT_VARIABLE, "").strip()
-    paths = [
-        chroma,
-        lock or _text(settings.get("write_lock_path")),
-        root or _text(ingestion.get("data_root")),
-    ]
     if chroma:
-        paths.extend(os.path.join(os.path.dirname(chroma), name) for name in _LEXICAL_NAMES)
-    return [path for path in paths if path]
+        named = f"the setting chroma_path from {config_path}"
+        places.append(Place(chroma, "index", named))
+        if Path(chroma).is_absolute():
+            index = Path(chroma)
+            places.append(Place(str(index.parent), "beside", named, index.name))
+    lock = environ.get(_WRITE_LOCK_VARIABLE, "").strip().strip('"')
+    if lock:
+        places.append(Place(lock, "lock", f"the variable {_WRITE_LOCK_VARIABLE}"))
+    elif _text(settings.get("write_lock_path")):
+        named = f"the setting write_lock_path from {config_path}"
+        places.append(Place(_text(settings.get("write_lock_path")), "lock", named))
+    root = environ.get(_INGESTION_ROOT_VARIABLE, "").strip()
+    if root:
+        places.append(Place(root, "ingestion", f"the variable {_INGESTION_ROOT_VARIABLE}"))
+    elif _text(ingestion.get("data_root")):
+        override = environ.get(_INGESTION_CONFIG_VARIABLE, "").strip()
+        source = Path(override) if override else config_path.with_name(_INGESTION_CONFIG_NAME)
+        named = f"the setting data_root from {source}"
+        places.append(Place(_text(ingestion.get("data_root")), "ingestion", named))
+    return places
+
+
+def _listing(folder: str) -> list[os.DirEntry[str]]:
+    """List a folder; empty when there is none, OSError when it does not answer."""
+    try:
+        with os.scandir(folder) as entries:
+            return sorted(entries, key=lambda entry: entry.name)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def _is_folder(entry: os.DirEntry[str]) -> bool:
+    status = entry.stat(follow_symlinks=False)
+    return stat.S_ISDIR(status.st_mode) and not _is_link_status(status)
+
+
+def _is_chroma_segment(entry: os.DirEntry[str]) -> bool:
+    if _CHROMA_SEGMENT_NAME.fullmatch(entry.name) is None or not _is_folder(entry):
+        return False
+    return all(
+        os.path.normcase(child.name) in _CHROMA_SEGMENT_FILES and not _is_folder(child)
+        for child in _listing(entry.path)
+    )
+
+
+def _index_entries(folder: str) -> list[str]:
+    return [
+        entry.path
+        for entry in _listing(folder)
+        if (os.path.normcase(entry.name) in _CHROMA_FILES and not _is_folder(entry))
+        or _is_chroma_segment(entry)
+    ]
+
+
+def _beside_entries(folder: str, index_name: str) -> list[str]:
+    names = {os.path.normcase(name) for name in _LEXICAL_NAMES}
+    return [
+        entry.path
+        for entry in _listing(folder)
+        if (os.path.normcase(entry.name) in names and not _is_folder(entry))
+        or _is_restore_copy(entry.name, index_name)
+    ]
+
+
+def _ingestion_entries(folder: str) -> list[str]:
+    source = os.path.join(folder, _INGESTION_SOURCE_NAME)
+    if is_link(source):
+        return []
+    found: list[str] = []
+    for entry in _listing(source):
+        name = os.path.normcase(entry.name)
+        if _is_folder(entry):
+            if name in _INGESTION_FOLDERS:
+                found.append(entry.path)
+        elif name in _INGESTION_FILES or _INGESTION_TEMPORARY.fullmatch(name):
+            found.append(entry.path)
+    return found
+
+
+def cortex_entries(place: Place) -> list[str]:
+    """List what is Cortex's in one absolute place.
+
+    Raises:
+        OSError: A folder cannot be listed, so nobody knows what is in it.
+    """
+    if place.kind == "index":
+        return _index_entries(place.path)
+    if place.kind == "beside":
+        return _beside_entries(place.path, place.index_name)
+    if place.kind == "ingestion":
+        return _ingestion_entries(place.path)
+    try:
+        status = os.lstat(place.path)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    if place.kind == "lock" and not stat.S_ISREG(status.st_mode):
+        return []
+    return [place.path]
+
+
+def emptied(folder: str | os.PathLike[str], gone: AbstractSet[str]) -> bool:
+    """Tell whether a folder is empty once the entries keyed in ``gone`` are deleted."""
+    if is_link(folder):
+        return False
+    try:
+        with os.scandir(folder) as entries:
+            return all(place_key(entry.path) in gone for entry in entries)
+    except OSError:
+        return False
+
+
+def _own_files(places: Sequence[Place]) -> list[str]:
+    """List the paths a reset takes for Cortex's."""
+    paths: list[str] = []
+    for place in places:
+        if place.kind == "beside":
+            paths.extend(os.path.join(place.path, name) for name in _LEXICAL_NAMES)
+        else:
+            paths.append(place.path)
+    return paths
 
 
 def foreign_entries(data_home: Path, own: Sequence[str]) -> tuple[list[Path], list[Path]]:
     """Return what Cortex did not create in the data home, and its files below that.
 
-    The first list is what a reset or a purge keeps. The second holds the places
-    of ``own`` that lie inside a kept entry: they are Cortex's and can go.
+    The first list is what a reset keeps. The second holds the places of ``own``
+    that lie inside a kept entry: they are Cortex's and can go.
     """
     foreign: list[Path] = []
     below: list[Path] = []
@@ -257,14 +566,13 @@ def foreign_entries(data_home: Path, own: Sequence[str]) -> tuple[list[Path], li
         return foreign, below
     places = [(path, _real(path)) for path in own]
     for child in sorted(data_home.iterdir()):
-        if _made_by_cortex(child.name):
+        if made_by_cortex(child.name):
             continue
         real = _real(str(child))
         if any(place == real for _path, place in places):
             continue
         foreign.append(child)
-        is_junction = getattr(child, "is_junction", lambda: False)
-        if not (child.is_symlink() or is_junction()):
+        if not is_link(child):
             below.extend(
                 Path(os.path.abspath(path))
                 for path, place in places
@@ -279,7 +587,8 @@ def reset_leftovers(
     """Answer `foreign_entries` for the present settings, however damaged."""
     override = environ.get(_INGESTION_CONFIG_VARIABLE, "").strip()
     ingestion = Path(override) if override else config_path.with_name(_INGESTION_CONFIG_NAME)
-    own = own_paths(environ, _read_leniently(config_path), _read_leniently(ingestion))
+    places = own_places(environ, _read_leniently(config_path), _read_leniently(ingestion))
+    own = _own_files(places)
     return foreign_entries(local_data_home(environ), own)
 
 
@@ -294,7 +603,7 @@ def reset_refusal(
     ``new_config`` is what the setup would write after the reset.
     """
     data_home = local_data_home(environ)
-    for folder in _named_folders(config_path, environ, new_config):
+    for folder in named_folders(config_path, environ, new_config):
         refusal = documents_inside(folder, data_home)
         if refusal is not None:
             return refusal

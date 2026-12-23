@@ -272,6 +272,8 @@ def test_purge_refuses_kb_overlap_and_ancestor_or_symlink_targets(
     bad_chroma = paths["kb_path"] / "inside_kb"
     bad_chroma.mkdir()
     (bad_chroma / "secret.txt").write_text("keep me", encoding="utf-8")
+    # A file purge takes for its own, so only the documents folder keeps it.
+    (bad_chroma / "chroma.sqlite3").write_bytes(b"sqlite")
     (paths["cfg_dir"] / "config.toml").write_text(
         f'schema_version = 1\nkb_path = "{paths["kb_path"].as_posix()}"\n'
         f'chroma_path = "{bad_chroma.as_posix()}"\n',
@@ -291,6 +293,7 @@ def test_purge_refuses_kb_overlap_and_ancestor_or_symlink_targets(
     assert report.verified_clean is False
     assert str(bad_chroma) in report.skipped_paths
     assert (bad_chroma / "secret.txt").is_file()
+    assert (bad_chroma / "chroma.sqlite3").is_file()
 
     # Also prove _is_safe_removable_path blocks ancestor-of-kb_path and reparse points.
     assert (
@@ -713,8 +716,9 @@ def test_purge_holds_the_service_lock_while_it_deletes(
         "chroma_db": True,
         "logs": True,
         "models": True,
-        # The configuration folder, not the data home.
-        "Cortex": True,
+        # The settings, file by file.
+        "confluence.toml": True,
+        "config.toml": True,
         "daemon": False,
     }
     assert not paths["data_home"].exists()
