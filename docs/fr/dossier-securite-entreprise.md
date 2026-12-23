@@ -78,14 +78,11 @@ non fiables :
     personnalisés, config, identifiants) sans rien modifier.
   - `cortex purge --yes --json` arrête proprement le démon partagé, contrôle les
     verrous actifs en échec fermé (`EXIT_LOCKED = 2`), supprime les index,
-    journaux, captures Confluence, PAT Windows et fichiers de réglages écrits par
-    Cortex
+    journaux, captures Confluence, PAT Windows et fichiers de réglages que Cortex reconnaît comme siens
     (tout en préservant `kb_path`, `[section_roots]`, et par défaut `models/`
     sauf `--include-models`), puis émet un rapport JSON avec `verified_clean`.
   - Sans `--yes`, `cortex purge` liste ce qu'il supprimerait et garderait, puis
-    demande une confirmation ; avec `--json`, il refuse. Dans les
-    dossiers que les réglages nomment, seuls les fichiers que Cortex écrit sont
-    supprimés ; les autres sont gardés et listés. Un emplacement injoignable est
+    demande une confirmation ; avec `--json`, il refuse. Dans ses propres dossiers et dans ceux que les réglages nomment, seuls les fichiers que Cortex reconnaît sont supprimés ; les autres sont gardés et listés. Un emplacement injoignable est
     listé dans `failed_paths` et l'exécution sort avec `1`. Un dossier de données
     qui contient un dossier de documents est gardé en entier, avec les réglages.
   - L'état de Cortex Companion et les tâches planifiées Windows associées sont

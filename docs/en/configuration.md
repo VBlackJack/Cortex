@@ -161,14 +161,19 @@ $env:CORTEX_INDEX_MODE = "whole"
 cortex setup --reset --yes
 ```
 
-Reset first checks the new choices and stops the shared service, then removes `config.toml` and what Cortex wrote in its data folder (model files
-stay) before rebuilding the index. It never deletes `kb_path`. Files that Cortex
-did not create are kept and listed. A link is removed without entering it, and the
-reset says where its content is. An index kept outside the data folder is not
-deleted: the reset names it. Reset is refused when a documents folder is inside
-the Cortex data folder, when the settings cannot be read and that folder holds
-something unknown, or while an update holds the write lock. Without `--reset`, an existing configuration remains untouched. The full
-procedure is in
+Reset first checks the new choices and stops the shared service, then removes
+`config.toml` and what Cortex recognizes as its own in its data folder (model
+files stay) before rebuilding the index. It never deletes `kb_path`. Everything
+else is kept and named (`Kept (not created by Cortex)`). A link is removed
+without entering it, and the reset says where its content is. An index kept
+outside the data folder is not deleted: the reset names it. Reset is refused
+when a documents folder is inside the Cortex data folder, when the settings
+cannot be read and that folder holds something unknown, or while an update holds
+the write lock. It also refuses, before deleting anything, when `config.toml`
+cannot be changed, when the data folder or the settings folder is a link or a
+mounted volume, while pages are being downloaded and while a program has the
+index open. Without `--reset`, an existing configuration remains untouched. The
+full procedure is in
 [Reinstall and reset](windows-install.md#reinstall-and-reset).
 
 Indexable sections are defined by `included_sections` in `config.toml`. A

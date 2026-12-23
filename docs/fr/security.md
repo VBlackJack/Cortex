@@ -146,23 +146,29 @@ il refuse avec le code `6` et ne supprime rien.
 
 - Arrête proprement un éventuel démon partagé actif, ferme les fichiers journaux
   Cortex et échoue proprement (code `2`) si un verrou d'écriture, d'ingestion ou
-  de mutation est tenu.
+  de mutation est tenu ; chaque dossier qui peut contenir des pages téléchargées
+  est contrôlé.
 - Garde le service partagé arrêté pendant la suppression. Un outil d'IA resté
   ouvert le relance ensuite et recrée le dossier de données : fermez d'abord vos
   outils d'IA. Un fichier de réglages illisible (`config.toml`, `confluence.toml`
   ou `ingestion.toml`) arrête la commande avant toute suppression (code `6`).
   Quand un outil d'IA recrée le dossier de données pendant la suppression, le
   rapport le dit : fermez cet outil, puis relancez la commande.
-- Ne supprime que ce que Cortex écrit. Dans `%LOCALAPPDATA%\Cortex`, ce sont ses
-  propres fichiers et dossiers (`models` est gardé par défaut, pour préserver les
-  installations Windows hors ligne ; `--include-models` le supprime aussi). Dans un
-  dossier d'index personnalisé, dans une racine personnalisée des pages
-  téléchargées et dans `%APPDATA%\Cortex` (supprimé en dernier, `--keep-config` le
-  conserve), seuls les fichiers que Cortex écrit sont supprimés, puis les dossiers
-  restés vides.
+- Ne supprime que ce que Cortex reconnaît comme sien. Dans
+  `%LOCALAPPDATA%\Cortex`, les fichiers de l'index lexical, le verrou d'écriture,
+  les copies laissées par une restauration et les modèles retirés sont supprimés
+  en entier (`models` est gardé par défaut, pour préserver les installations
+  Windows hors ligne ; `--include-models` le supprime aussi). Dans `chroma_db`,
+  `chroma_db_rebuild`, `chroma_probe`, `ingestion`, `logs`, `metrics`, `daemon`,
+  `run` et `migration-backups`, dans un dossier d'index personnalisé, dans une
+  racine personnalisée des pages téléchargées et dans `%APPDATA%\Cortex` (supprimé
+  en dernier, `--keep-config` le conserve), seuls les fichiers que Cortex
+  reconnaît sont supprimés, puis les dossiers restés vides.
+- Garde le fichier que `CORTEX_INGESTION_CONFIG_PATH` désigne hors du dossier de
+  réglages, parce que c'est vous qui l'avez écrit.
 - Retire les jetons Confluence du Gestionnaire d'identifiants Windows
   (`--keep-credentials` les conserve).
-- Garde tout autre fichier et le liste. Un tel fichier dans le dossier de données
+- Garde tout autre fichier et le nomme. Un tel fichier dans le dossier de données
   ou dans le dossier de réglages fait dire à l'exécution que tout n'a pas été
   supprimé (code `1`) ; dans un dossier que vous avez nommé dans les réglages, non.
   Quand un dossier de documents est à l'intérieur du dossier de données, ce dernier

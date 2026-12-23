@@ -140,22 +140,27 @@ nothing.
 
 - Stops any running shared daemon cleanly, closes Cortex file log handlers, and
   fails closed with exit code `2` if an active write, ingestion, or config lock
-  is held.
+  is held; every folder that can hold downloaded pages is checked.
 - Keeps the shared service stopped while it deletes. An AI tool left open starts
   it again afterwards and recreates the data folder, so close your AI tools first.
   A settings file that cannot be read (`config.toml`, `confluence.toml` or
   `ingestion.toml`) stops the command before anything is deleted (exit code `6`).
   When an AI tool creates the data folder again during the deletion, the report
   says so: close the tool, then run the command again.
-- Deletes only what Cortex writes. In `%LOCALAPPDATA%\Cortex` these are its own
-  files and folders (`models` is kept by default, so that offline Windows installs
-  stay intact; `--include-models` deletes it too). In a custom index folder, in a
-  custom root of downloaded pages and in `%APPDATA%\Cortex` (deleted last,
-  `--keep-config` keeps it), only the files Cortex writes are deleted, then the
-  folders left empty.
+- Deletes only what Cortex recognizes as its own. In `%LOCALAPPDATA%\Cortex`,
+  the lexical index files, the write lock, the copies left by a restore and
+  retired models are deleted whole (`models` is kept by default, so that offline
+  Windows installs stay intact; `--include-models` deletes it too). In
+  `chroma_db`, `chroma_db_rebuild`, `chroma_probe`, `ingestion`, `logs`,
+  `metrics`, `daemon`, `run` and `migration-backups`, in a custom index folder, in
+  a custom root of downloaded pages and in `%APPDATA%\Cortex` (deleted last,
+  `--keep-config` keeps it), only the files Cortex recognizes are deleted, then
+  the folders left empty.
+- Keeps the file that `CORTEX_INGESTION_CONFIG_PATH` names outside the settings
+  folder, because you wrote it.
 - Removes Confluence token entries from Windows Credential Manager
   (`--keep-credentials` keeps them).
-- Keeps every other file and lists it. Such a file in the data folder or in the
+- Keeps every other file and names it. Such a file in the data folder or in the
   settings folder makes the run report that not everything was deleted (exit code
   `1`); in a folder that you named in the settings, it does not. When a documents
   folder is inside the data folder, the data folder is kept as a whole.

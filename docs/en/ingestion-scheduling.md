@@ -27,11 +27,12 @@ Scheduler must only start the installed Cortex CLI on the desired timetable.
 Use `cortex ingestion due SOURCE_KIND` at session startup. Exit code `0` means
 the configured interval has elapsed and the source command should run. Exit code
 `3` means the interval has not elapsed. It does not look at the selected pages:
-after a change of selection, run `cortex confluence sync`, which then downloads at
-once. Use `cortex ingestion status SOURCE_KIND` to
-read the latest atomic health snapshot. Configuration or storage errors return
-exit code `1`. `status` also returns `1` when no attempt is recorded yet or when
-the last attempt ended in error.
+after a change of selection, run `cortex confluence sync`, which then downloads
+at once. Use `cortex ingestion status SOURCE_KIND` to read the latest atomic
+health snapshot. Configuration or storage errors return exit code `1`. `status`
+also returns `1` when no attempt is recorded yet or when the last attempt ended
+in error. When the Cortex settings file cannot be read, both commands say so in
+one line and exit with `6`.
 For Confluence, the user-facing `confluence` name and canonical `doc` name read
 the same snapshot; every other value is rejected before storage access.
 

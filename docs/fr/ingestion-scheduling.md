@@ -33,8 +33,10 @@ changement de sélection, lancer `cortex confluence sync`, qui télécharge alor
 tout de suite.
 Utiliser `cortex ingestion status SOURCE_KIND` pour lire le dernier snapshot de
 santé atomique. Une erreur de configuration ou de stockage renvoie le code `1`.
-`status` renvoie aussi `1` quand aucune tentative n'est encore enregistrée ou quand
-la dernière a fini en erreur.
+`status` renvoie aussi `1` quand aucune tentative n'est encore enregistrée ou
+quand la dernière a fini en erreur. Quand le fichier de réglages de Cortex est
+illisible, les deux commandes le disent en une ligne et sortent avec le code
+`6`.
 Pour Confluence, le nom convivial `confluence` et le nom canonique `doc`
 consultent le même snapshot ; toute autre valeur est refusée avant l'accès au
 stockage.

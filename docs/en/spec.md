@@ -282,7 +282,7 @@ avoid a Gemini false positive.
 
 | Data | Default location | Contract |
 |---|---|---|
-| Knowledge base | Path selected as `kb_path` | User source, never deleted by setup, reset or purge; reset and purge also keep the files that Cortex did not create |
+| Knowledge base | Path selected as `kb_path` | User source, never deleted by setup, reset or purge; reset and purge delete only what Cortex recognizes as its own |
 | Mounted sections | Optional `[section_roots]` table: section name to absolute folder | Sections mode only, keys from `included_sections`, no environment override |
 | Configuration | Windows: `%APPDATA%\Cortex\config.toml`; others: `~/.config/Cortex/config.toml` | Strict TOML, `schema_version = 1`, unknown keys rejected |
 | Data home | Windows: `%LOCALAPPDATA%\Cortex`; others: `$XDG_DATA_HOME/Cortex` or `~/.local/share/Cortex` | Root for generated machine-local data |
