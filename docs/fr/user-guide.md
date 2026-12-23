@@ -135,8 +135,8 @@ peut être montrée sans risque, l'intertitre et le début du texte :
 `--top-k` rend 10 résultats au plus. Les noms de section sont acceptés quelle que soit
 la casse. Une recherche sans résultat le dit, nomme le filtre à retirer s'il y en a un,
 et se termine par `0` ; un index jamais rempli est signalé à part. Ce qu'il faut savoir
-sur l'index s'affiche au-dessus des résultats : il est ancien, le dossier d'une section
-manque, la recherche par mots-clés ou le classement fin n'était pas disponible. Une
+sur l'index s'affiche au-dessus des résultats : le dossier des documents est
+inaccessible, l'index est ancien, le dossier d'une section manque, la recherche par mots-clés ou le classement fin n'était pas disponible. Une
 section inconnue se termine par `6`, un index verrouillé par `2`, tout autre échec par
 `1`, chacun avec une phrase sur stderr. `cortex sync --search` affiche la même chose et
 rend les mêmes codes. Rien de cela ne concerne `--json`.

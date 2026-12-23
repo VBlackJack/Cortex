@@ -34,7 +34,7 @@ from data_home import CortexDataHomeError
 from embedding_fingerprint import EmbeddingFingerprintMismatchError
 from index_record import IndexRecord
 from search_command import TOP_K_LIMIT, build_parser
-from search_state import Notice
+from search_state import Notice, SourceLayout
 from sync_command import build_parser as build_sync_parser
 from write_lock import CortexWriteLockedError
 
@@ -388,6 +388,8 @@ def test_each_notice_is_said_once_before_the_results(
     _code, out, _err = _run(capsys, "vpn", "--retrieval-mode", "rerank")
 
     assert out.startswith(
+        "The documents folder cannot be reached: the search uses the last update, which "
+        "may be out of date.\n"
         "The index was last updated on 2026-12-01: newer documents may be missing. "
         "Run: cortex sync\n"
         "The folder of the section procedures is missing: what was indexed from it may be "
@@ -432,6 +434,49 @@ def test_the_age_of_the_index_comes_from_its_record(
     _code, out, _err = _run(capsys, "vpn")
 
     assert out.split("\n")[0] == notice
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["results", "nothing"])
+@pytest.mark.parametrize("folder", ["gone", "there", None], ids=["gone", "there", "unset"])
+def test_a_folder_that_cannot_be_reached_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    folder: str | None,
+    found: bool,
+) -> None:
+    (tmp_path / "there").mkdir()
+    layout = SourceLayout(
+        kb_path=None if folder is None else str(tmp_path / folder),
+        index_whole_folder=True,
+        included_sections=frozenset(),
+        section_roots={},
+    )
+    hits = [_hit("a.md")] if found else []
+    results = indexer.SearchResults(hits, mode="hybrid")
+    monkeypatch.setattr(indexer, "search", lambda *_args, **_kwargs: results)
+    monkeypatch.setattr(indexer, "source_layout", lambda: layout)
+    monkeypatch.setattr(indexer, "DEFAULT_LEXICAL_PATH", tmp_path / "lexical.db")
+    monkeypatch.setattr(usage_metrics, "record_search_event", lambda **_event: None)
+
+    _code, out, _err = _run(capsys, "vpn")
+
+    notice = (
+        "The documents folder cannot be reached: the search uses the last update, which "
+        "may be out of date."
+    )
+    assert out.count(notice) == (1 if folder == "gone" else 0)
+    assert out.startswith(notice) is (folder == "gone")
+
+
+def test_no_control_character_of_a_document_reaches_the_console() -> None:
+    hit = _hit("a.md", title="Red \x9b31malert", text="first\x85second \x9d0;x\x9c end")
+
+    shown = render_search(SearchAsked("q", None, None, 5), [hit], SearchFacts(), width=80).text
+
+    assert not [character for character in shown if 0x80 <= ord(character) < 0xA0]
+    assert "1. Red 31malert\n" in shown
+    assert shown.endswith("\n   first second 0;x end")
 
 
 def _isolated_cli(tmp_path: Path, *arguments: str) -> subprocess.CompletedProcess[str]:

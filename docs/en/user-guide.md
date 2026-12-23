@@ -127,8 +127,8 @@ to show, the heading, and the start of the text:
 `--top-k` returns 10 results at most. Section names are accepted whatever their case.
 A search that finds nothing says so, names the filter to remove when there is one, and
 exits `0`; an index that was never filled is told apart. What a person needs to know
-about the index is printed above the results: it is old, the folder of a section is
-missing, keyword search or the finer ranking was not available. An unknown section
+about the index is printed above the results: the documents folder cannot be reached,
+the index is old, the folder of a section is missing, keyword search or the finer ranking was not available. An unknown section
 exits `6`, a locked index `2`, any other failure `1`, each with one sentence on stderr.
 `cortex sync --search` prints the same and returns the same codes. None of this applies
 to `--json`.

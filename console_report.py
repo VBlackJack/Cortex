@@ -355,6 +355,10 @@ _FALLBACK_SIZE = (80, 24)
 _MINIMUM_WIDTH = 20
 _MARKDOWN_HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
 _NOTHING_INDEXED = "Nothing has been indexed yet. Run: cortex sync"
+_FOLDER_UNREACHABLE = (
+    "The documents folder cannot be reached: the search uses the last update, which may be "
+    "out of date."
+)
 _NEWER_MAY_BE_MISSING = "Newer documents may be missing. Run: cortex sync"
 _KEYWORDS_NOT_AVAILABLE = (
     "Keyword search is not available: these results are only the nearest in meaning. "
@@ -453,7 +457,9 @@ def _result_lines(rank: int, hit: Mapping[str, Any], width: int) -> list[str]:
 
 
 def _search_notice(notice: Notice, asked: SearchAsked, updated_on: str) -> str | None:
-    """Word one notice for a person; None for one the console does not show."""
+    """Word one notice for a person; None for a code without words here."""
+    if notice.code == "folder_unreachable":
+        return _FOLDER_UNREACHABLE
     if notice.code == "index_old":
         return (
             f"The index was last updated on {updated_on}: newer documents may be missing. "

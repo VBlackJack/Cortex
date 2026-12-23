@@ -37,7 +37,13 @@ from typing import Any, ClassVar, Literal, TextIO
 
 from document_view import first_passage_id, heading_title, needs_heading_title
 from index_metadata import CHROMA_SQLITE_NAME
-from search_state import Notice, SourceLayout, last_update_time, search_notices
+from search_state import (
+    Notice,
+    SourceLayout,
+    folder_unreachable,
+    last_update_time,
+    search_notices,
+)
 from section_policy import ServingPolicy
 
 log = logging.getLogger("cortex.indexer")
@@ -1593,10 +1599,11 @@ def _cli_index_empty(hits: Sequence[dict[str, Any]]) -> bool:
 def _cli_search_notices(
     hits: Sequence[dict[str, Any]], section: str | None
 ) -> tuple[list[Notice], str]:
-    """What the record of the index has to add, and the day of its last update."""
+    """What the state of the index has to add, and the day of its last update."""
+    layout = source_layout()
     notices = search_notices(
         record_path=DEFAULT_LEXICAL_PATH,
-        layout=source_layout(),
+        layout=layout,
         collected_section=INGESTION_DOCUMENT_SECTION,
         section=section,
         mode=getattr(hits, "mode", "vector-only"),
@@ -1605,6 +1612,10 @@ def _cli_search_notices(
         has_hits=bool(hits),
         now=datetime.now(UTC),
     )
+    # The shared rule speaks of excerpts, so it is silent when there are none; a
+    # person who finds nothing must know about the folder too.
+    if not hits and folder_unreachable(layout):
+        notices.insert(0, Notice("folder_unreachable"))
     updated = last_update_time(load_record(DEFAULT_LEXICAL_PATH), section)
     return notices, updated.date().isoformat() if updated else ""
 

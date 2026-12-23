@@ -64,8 +64,14 @@ _DEFAULT_KIND = "note"
 
 
 def shown_path(path: str) -> str:
-    """One safe line that can be given back: spaces are kept as they are."""
-    return escape_tag_breakouts(strip_stealth_controls(path, preserve_newlines=False))
+    """One safe line that can be given back: spaces are kept as they are.
+
+    The C1 range is kept too: ``cortex_read`` matches the stored path exactly, and a
+    file name mangled by an archive or a wrong encoding can hold such a character.
+    """
+    return escape_tag_breakouts(
+        strip_stealth_controls(path, preserve_newlines=False, keep_c1=True)
+    )
 
 
 def _filters_in_use(filters: Mapping[str, Any]) -> str:
