@@ -130,6 +130,10 @@ Pour nettoyer un poste ou lors du départ d'un collaborateur, exécuter
 - Arrête proprement un éventuel démon partagé actif, ferme les fichiers journaux
   Cortex et échoue proprement (code `2`) si un verrou d'écriture, d'ingestion ou
   de mutation est tenu.
+- Garde le service partagé arrêté pendant la suppression. Un outil d'IA resté
+  ouvert le relance ensuite et recrée le dossier de données : fermez d'abord vos
+  outils d'IA. Un fichier de réglages illisible arrête la commande avant toute
+  suppression (code `6`).
 - Supprime `%LOCALAPPDATA%\Cortex` (tout en conservant `%LOCALAPPDATA%\Cortex\models`
   par défaut afin de préserver les installations Windows hors ligne ; passer
   `--include-models` pour supprimer aussi les poids ONNX), les emplacements

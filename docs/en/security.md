@@ -126,6 +126,10 @@ auditable report):
 - Stops any running shared daemon cleanly, closes Cortex file log handlers, and
   fails closed with exit code `2` if an active write, ingestion, or config lock
   is held.
+- Keeps the shared service stopped while it deletes. An AI tool left open starts
+  it again afterwards and recreates the data folder, so close your AI tools first.
+  A settings file that cannot be read stops the command before anything is
+  deleted (exit code `6`).
 - Deletes `%LOCALAPPDATA%\Cortex` (preserving `%LOCALAPPDATA%\Cortex\models` by
   default so offline Windows installs stay intact; pass `--include-models` to
   wipe cached ONNX weights as well), validated custom `chroma_path` /

@@ -148,6 +148,15 @@ def _oversized_reply(message: Any) -> bytes | None:
     return json.dumps(error).encode("utf-8") + b"\n"
 
 
+def _warm_up_readers(indexer: ModuleType) -> None:
+    """Load the model, and the index when there is one; never create a database."""
+    collection = indexer.open_index()
+    if collection is None:
+        indexer.get_embedding_function()(["warmup"])
+        return
+    collection.query(query_texts=["warmup"], n_results=1)
+
+
 def _desktop_request_key(request_id: Any) -> str | None:
     if request_id is None or isinstance(request_id, (bool, list, dict)):
         return None
@@ -226,6 +235,7 @@ class DaemonRuntime:
         self.environment = environment_fingerprint(environ)
         self.configuration = configuration_fingerprint(environ)
         self._warm_up: Callable[[], None] = lambda: None
+        self._close_readers: Callable[[], None] = lambda: None
         self._warmed = False
         self.started_at = datetime.now(UTC)
         self._started = time.monotonic()
@@ -355,11 +365,12 @@ class DaemonRuntime:
         server.mcp._mcp_server.lifespan = self._session_lifespan
         install(server.mcp, self._tools)
 
-        def warm_up() -> None:
-            collection = indexer.get_collection()
-            collection.query(query_texts=["warmup"], n_results=1)
+        def close_readers() -> None:
+            lexical.close()
+            index.close()
 
-        self._warm_up = warm_up
+        self._warm_up = functools.partial(_warm_up_readers, indexer)
+        self._close_readers = close_readers
         return server
 
     async def _warm_up_holding_read_slot(self) -> None:
@@ -752,6 +763,19 @@ class DaemonRuntime:
         if pending:
             await asyncio.wait(pending, timeout=HANDSHAKE_TIMEOUT_SECONDS)
 
+    async def _release_index_files(self) -> None:
+        """Close the index before the lock is released: purge and reset delete it next.
+
+        A tool call still running after the drain keeps its readers; its process
+        holds the files until it ends.
+        """
+        if self.in_flight > 0:
+            return
+        try:
+            await anyio.to_thread.run_sync(self._close_readers)
+        except Exception as exc:  # noqa: BLE001 -- the process ends next in any case.
+            _LOG.warning("daemon_index_close_failed error=%s", type(exc).__name__)
+
     def _check_monitor_tick(self, last_tick: float) -> float:
         """Detect host sleep/wake jumps, trigger config check, and drain when idle."""
         now = time.monotonic()
@@ -797,6 +821,7 @@ class DaemonRuntime:
             # The interpreter cannot interrupt an import in a thread; let it end.
             with contextlib.suppress(Exception):
                 await preparation
+        await self._release_index_files()
         _LOG.info("daemon_stopped reason=%s", self.stop_reason)
         return EXIT_OK
 

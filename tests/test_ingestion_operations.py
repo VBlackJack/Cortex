@@ -582,3 +582,19 @@ def test_startup_catch_up_detects_missed_window() -> None:
         now=_NOW,
         interval_seconds=60.0,
     )
+
+
+def test_ingestion_settings_that_are_not_utf_8_are_a_configuration_error(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "ingestion.toml"
+    path.write_bytes("# donn\u00e9es\nschema_version = 1\n".encode("cp1252"))
+    with pytest.raises(IngestionConfigError, match="ingestion.toml"):
+        load_ingestion_settings(path=path, environ={"LOCALAPPDATA": str(tmp_path)})
+
+
+def test_ingestion_settings_accept_a_byte_order_mark(tmp_path: Path) -> None:
+    path = tmp_path / "ingestion.toml"
+    path.write_text("retry_attempts = 7\n", encoding="utf-8-sig")
+    settings = load_ingestion_settings(path=path, environ={"LOCALAPPDATA": str(tmp_path)})
+    assert settings.retry_attempts == 7

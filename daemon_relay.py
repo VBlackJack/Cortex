@@ -283,7 +283,8 @@ class Relay:
         try:
             connection, _reply = await open_daemon(FRAME_KIND_DRAIN, self._environ)
         except (EndpointUnavailableError, EndpointForeignError, DaemonRejectedError,
-                DaemonFrameError):
+                DaemonFrameError, OSError):
+            # A connection reset here is an OSError: the caller tries again.
             return
         await connection.close()
 

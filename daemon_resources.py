@@ -143,6 +143,11 @@ class SharedIndex:
         # Drop every cached system so the next client loads the segments from disk.
         SharedSystemClient.clear_system_cache()
 
+    def close(self) -> None:
+        """Release the database files; the next client() would open them again."""
+        with self._reading, self._guard:
+            self._close()
+
     def client(self) -> Any:
         """Return the shared client, reopened first when another process wrote."""
         with self._guard:

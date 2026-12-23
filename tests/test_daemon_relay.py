@@ -1188,3 +1188,24 @@ def test_the_doctor_probe_neither_joins_the_service_nor_writes_a_log(
 
     assert completed.stdout.strip() == str(relayed)
     assert any(path.is_file() for path in (tmp_path / "l").rglob("*")) is relayed
+
+
+async def test_a_connection_reset_while_asking_to_drain_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = _relay(tmp_path)
+    kinds: list[str] = []
+    replies = [
+        _reply(configuration="another", product_version="1.0.0"),
+        _reply(configuration=configuration_fingerprint(relay._environ)),
+    ]
+
+    async def fake_open(kind: str, *_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        kinds.append(kind)
+        if kind == "drain":
+            raise ConnectionResetError("pipe closed")
+        return _Connection(), replies.pop(0)
+
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+    assert await relay.connect() is not None
+    assert kinds == ["session", "drain", "session"]

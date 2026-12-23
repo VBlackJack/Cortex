@@ -39,8 +39,20 @@ from confluence_writer.constants import (
     EXIT_LOCKED,
     EXIT_OK,
 )
-from daemon_client import DaemonPaths, DaemonRejectedError, open_daemon, wait_for_daemon_exit
-from daemon_contract import FRAME_KIND_STOP, STOP_WAIT_TIMEOUT_SECONDS, DaemonFrameError
+from daemon_client import (
+    PROCESS_EXIT_WAIT_SECONDS,
+    DaemonPaths,
+    DaemonRejectedError,
+    open_daemon,
+    wait_for_daemon_exit,
+    wait_for_process_exit,
+)
+from daemon_contract import (
+    DAEMON_DIRECTORY_NAME,
+    FRAME_KIND_STOP,
+    STOP_WAIT_TIMEOUT_SECONDS,
+    DaemonFrameError,
+)
 from daemon_transport import EndpointForeignError, EndpointUnavailableError
 from ingestion.credentials import (
     CORTEX_CREDENTIAL_USER_NAME,
@@ -59,6 +71,23 @@ _REPARSE_POINT_FLAG = 0x400
 _CRED_STATUS_FOREIGN_OWNER = "skipped_foreign_owner"
 _CRED_STATUS_OWNER_UNVERIFIED = "skipped_owner_unverified"
 _CONFIRM_TOKEN = "purge"
+# A relay probes the service lock for an instant; only a running service keeps it.
+_SERVICE_LOCK_WAIT_SECONDS = 1.0
+_UNREADABLE_SETTINGS = (
+    "Cortex purge stopped: the settings file {path} cannot be read ({reason}).\n"
+    "Nothing was deleted: without it, purge cannot tell what to delete and what holds "
+    "your documents.\n"
+    "Repair the file, then run purge again.\n"
+)
+_REBUILD_SETTINGS_HINT = (
+    "`cortex config set --kb-path <folder>` also rewrites it, but keeps only that folder: "
+    "section folders and a custom index location written in it are then unknown to purge.\n"
+)
+_CLOSE_TOOLS_NOTICE = (
+    "A Cortex service was running. Close your AI tools: an open one starts Cortex again "
+    "and recreates its folder.\n"
+)
+_CAME_BACK_LABEL = "Created again by an open AI tool (close it, then run purge again):"
 _CRED_STATUS_TEXTS = {
     "deleted": "deleted",
     "absent": "none stored",
@@ -94,6 +123,15 @@ class PurgeReport(BaseModel):  # type: ignore[misc]
     unregistered_clients: list[str]
     remaining: list[str]
     out_of_scope: list[str]
+
+
+class _UnreadableSettingsError(RuntimeError):
+    """A settings file is there and its content cannot be known."""
+
+    def __init__(self, path: Path, reason: Exception) -> None:
+        super().__init__(f"{path}: {reason}")
+        self.path = path
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -199,14 +237,17 @@ def _has_reparse_ancestor(path: Path) -> bool:
 
 
 def _read_toml_mapping(path: Path) -> dict[str, Any]:
-    if not path.is_file():
-        return {}
+    """Return the settings of `path`, empty when there is no such file.
+
+    A file that is there and cannot be read is never taken for an empty one: it
+    names folders that purge must delete, and folders that it must keep.
+    """
     try:
-        with path.open("rb") as handle:
-            loaded = tomllib.load(handle)
-    except (OSError, tomllib.TOMLDecodeError):
+        return tomllib.loads(path.read_bytes().decode("utf-8-sig"))
+    except (FileNotFoundError, NotADirectoryError):
         return {}
-    return loaded if isinstance(loaded, dict) else {}
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise _UnreadableSettingsError(path, exc) from exc
 
 
 def _confluence_config_file(environ: Mapping[str, str]) -> Path:
@@ -478,21 +519,21 @@ def _clean_data_home(
     if not _is_safe_removable_path(data_home, system_guards, kb_guards):
         skipped.append(str(data_home))
         return
-    if _is_reparse_or_symlink(data_home) or include_models or not (
-        (data_home / _MODEL_CACHE_DIRNAME).exists()
-        or _is_reparse_or_symlink(data_home / _MODEL_CACHE_DIRNAME)
-    ):
-        status, _reason = _safe_delete_path(data_home, system_guards, kb_guards)
-        if status == "removed":
-            removed.append(str(data_home))
-        elif status == "skipped":
-            skipped.append(str(data_home))
-        elif status == "failed":
-            failed.append(str(data_home))
-        return
-
+    delete_models = _deletes_whole_data_home(data_home, include_models=include_models)
     for child in sorted(data_home.iterdir()):
-        if child.name == _MODEL_CACHE_DIRNAME:
+        # The folder of the service lock goes last, once the lock is released.
+        if child.name == DAEMON_DIRECTORY_NAME:
+            continue
+        if child.name == _MODEL_CACHE_DIRNAME and not delete_models:
+            continue
+        if delete_models and _is_reparse_or_symlink(child):
+            # The whole folder goes: the link is removed, its target is not entered.
+            try:
+                _unlink_reparse_target(child)
+            except OSError:
+                failed.append(str(child))
+            else:
+                removed.append(str(child))
             continue
         status, _reason = _safe_delete_path(child, system_guards, kb_guards)
         if status == "removed":
@@ -501,33 +542,78 @@ def _clean_data_home(
             skipped.append(str(child))
         elif status == "failed":
             failed.append(str(child))
+
+
+def _deletes_whole_data_home(data_home: Path, *, include_models: bool) -> bool:
+    models = data_home / _MODEL_CACHE_DIRNAME
+    return include_models or not (models.exists() or _is_reparse_or_symlink(models))
+
+
+def _remove_service_folder(
+    data_home: Path,
+    *,
+    existed: bool,
+    include_models: bool,
+    system_guards: Sequence[Path],
+    kb_guards: Sequence[Path],
+    removed: list[str],
+    skipped: list[str],
+    failed: list[str],
+) -> None:
+    """Delete the folder of the released lock, then the data home once it is empty."""
+    whole = _deletes_whole_data_home(data_home, include_models=include_models)
+    folder = data_home / DAEMON_DIRECTORY_NAME
+    status, _reason = _safe_delete_path(folder, system_guards, kb_guards)
+    # A folder made only to hold the lock is not something the user had.
+    if existed and status == "removed":
+        removed.append(str(folder))
+    elif status == "skipped":
+        skipped.append(str(folder))
+    elif status == "failed":
+        failed.append(str(folder))
     try:
         if data_home.exists() and not any(data_home.iterdir()):
             data_home.rmdir()
+            if whole:
+                removed[:] = [item for item in removed if Path(item).parent != data_home]
             removed.append(str(data_home))
     except OSError:
         failed.append(str(data_home))
 
 
-def _default_stop_daemon(environ: Mapping[str, str]) -> str:
-    async def _request_stop() -> str:
-        try:
-            connection, _reply = await open_daemon(FRAME_KIND_STOP, environ)
-        except EndpointUnavailableError:
-            return "not_running"
-        except (EndpointForeignError, DaemonRejectedError, DaemonFrameError, OSError):
-            return "unavailable"
-        await connection.close()
-        return "stopping"
+def _can_hold_service_lock(plan: _PurgePlan) -> bool:
+    """True when the data home is there and purge is about to delete its content."""
+    return (
+        plan.data_home.name.casefold() == "cortex"
+        and plan.data_home.is_dir()
+        and _is_safe_removable_path(plan.data_home, plan.system_guards, plan.kb_guards)
+    )
 
-    outcome = asyncio.run(_request_stop())
+
+def _default_stop_daemon(environ: Mapping[str, str]) -> str:
+    async def _request_stop() -> tuple[str, object]:
+        try:
+            connection, reply = await open_daemon(FRAME_KIND_STOP, environ)
+        except EndpointUnavailableError:
+            return "not_running", None
+        except (EndpointForeignError, DaemonRejectedError, DaemonFrameError, OSError):
+            return "unavailable", None
+        await connection.close()
+        return "stopping", reply.get("pid")
+
+    outcome, process_id = asyncio.run(_request_stop())
     if outcome != "stopping":
         return outcome
     stopped = wait_for_daemon_exit(
         DaemonPaths.from_environ(environ),
         STOP_WAIT_TIMEOUT_SECONDS,
     )
-    return "stopped" if stopped else "unavailable"
+    if not stopped:
+        return "unavailable"
+    # The lock is free before the process ends, and it holds files until then.
+    if isinstance(process_id, int):
+        wait_for_process_exit(process_id, PROCESS_EXIT_WAIT_SECONDS)
+    return "stopped"
 
 
 def _close_cortex_log_handlers() -> None:
@@ -746,6 +832,7 @@ def _remaining_targets(plan: _PurgePlan, *, include_models: bool) -> list[str]:
 
 def _render_text_report(report: PurgeReport) -> None:
     kept = list(report.skipped_paths)
+    came_back: list[str] = []
     could_not = list(report.failed_paths)
     if report.dry_run:
         lines = ["Cortex purge, dry run: nothing was deleted."]
@@ -755,11 +842,20 @@ def _render_text_report(report: PurgeReport) -> None:
         lines = [f"Cortex purge: {done}"]
         deleted_label = "Deleted:"
         # What is still there without having failed was held back on purpose.
+        came_back = [
+            path
+            for path in report.remaining
+            if path not in could_not
+            and any(_is_relative_to(Path(path), Path(gone)) for gone in report.removed_paths)
+        ]
         kept.extend(
-            path for path in report.remaining if path not in kept and path not in could_not
+            path
+            for path in report.remaining
+            if path not in kept and path not in could_not and path not in came_back
         )
     for label, entries in (
         (deleted_label, report.removed_paths),
+        (_CAME_BACK_LABEL, came_back),
         ("Kept:", kept),
         ("Could not delete:", could_not),
     ):
@@ -796,11 +892,17 @@ def run_purge(
     if not _can_ask(namespace):
         return EXIT_INVALID_INPUT, None
 
-    plan = _build_purge_plan(
-        values,
-        keep_config=namespace.keep_config,
-        include_models=namespace.include_models,
-    )
+    try:
+        plan = _build_purge_plan(
+            values,
+            keep_config=namespace.keep_config,
+            include_models=namespace.include_models,
+        )
+    except _UnreadableSettingsError as exc:
+        sys.stderr.write(_UNREADABLE_SETTINGS.format(path=exc.path, reason=exc.reason))
+        if exc.path == user_config_path(values):
+            sys.stderr.write(_REBUILD_SETTINGS_HINT)
+        return EXIT_INVALID_INPUT, None
     if namespace.dry_run or _is_interactive_run(namespace):
         preview = _dry_run_report(
             plan,
@@ -816,53 +918,50 @@ def run_purge(
             return EXIT_INVALID_INPUT, None
 
     daemon_status = stop_daemon_fn(values)
+    if daemon_status == "stopped":
+        sys.stderr.write(_CLOSE_TOOLS_NOTICE)
     _close_cortex_log_handlers()
-    held_locks = _probe_active_locks(plan.lock_files)
-    if held_locks:
-        sys.stderr.write(
-            f"Cortex purge blocked by active lock(s): {', '.join(held_locks)}\n"
-        )
-        return EXIT_LOCKED, None
+
+    # An open AI tool starts a new service as soon as its lock is free, so the
+    # lock is held from here until everything else is deleted.
+    service = DaemonPaths.from_environ(values)
+    holds_lock = _can_hold_service_lock(plan)
+    folder_existed = service.directory.is_dir()
+    service_lock = filelock.FileLock(str(service.lock), timeout=0)
+    if holds_lock:
+        try:
+            service.directory.mkdir(parents=True, exist_ok=True)
+            service_lock.acquire(timeout=_SERVICE_LOCK_WAIT_SECONDS)
+        except (OSError, filelock.Timeout):
+            sys.stderr.write(
+                f"Cortex purge blocked by active lock(s): {service.lock}\n"
+                "Close your AI tools, then try again.\n"
+            )
+            return EXIT_LOCKED, None
 
     removed: list[str] = []
     skipped: list[str] = []
     failed: list[str] = []
-    _clean_data_home(
-        plan.data_home,
-        include_models=namespace.include_models,
-        system_guards=plan.system_guards,
-        kb_guards=plan.kb_guards,
-        removed=removed,
-        skipped=skipped,
-        failed=failed,
-    )
-    for target in plan.extra_data_paths:
-        status, _reason = _safe_delete_path(target, plan.system_guards, plan.kb_guards)
-        if status == "removed":
-            removed.append(str(target))
-        elif status == "skipped":
-            skipped.append(str(target))
-        elif status == "failed":
-            failed.append(str(target))
+    try:
+        held_locks = _probe_active_locks(
+            [path for path in plan.lock_files if not (holds_lock and path == service.lock)]
+        )
+        if held_locks:
+            sys.stderr.write(
+                f"Cortex purge blocked by active lock(s): {', '.join(held_locks)}\n"
+            )
+            return EXIT_LOCKED, None
 
-    creds, cred_failed = _delete_credentials(
-        plan.credential_targets,
-        keep_credentials=namespace.keep_credentials,
-        dry_run=False,
-        deleter=deleter,
-        owner_reader=owner_reader,
-    )
-
-    unregistered: list[str] = []
-    unregister_failed = False
-    if namespace.unregister:
-        run_unreg = unregister_fn or _run_unregister_quietly
-        unregistered = run_unreg(values, namespace.json)
-        unregister_failed = any(entry.endswith(":FAIL") for entry in unregistered)
-
-    # Delete config directory last so failed data purges preserve config for retry.
-    if not failed and not cred_failed:
-        for target in plan.extra_config_paths:
+        _clean_data_home(
+            plan.data_home,
+            include_models=namespace.include_models,
+            system_guards=plan.system_guards,
+            kb_guards=plan.kb_guards,
+            removed=removed,
+            skipped=skipped,
+            failed=failed,
+        )
+        for target in plan.extra_data_paths:
             status, _reason = _safe_delete_path(target, plan.system_guards, plan.kb_guards)
             if status == "removed":
                 removed.append(str(target))
@@ -870,16 +969,57 @@ def run_purge(
                 skipped.append(str(target))
             elif status == "failed":
                 failed.append(str(target))
-        if plan.config_dir is not None:
-            status, _reason = _safe_delete_path(
-                plan.config_dir, plan.system_guards, plan.kb_guards
-            )
-            if status == "removed":
-                removed.append(str(plan.config_dir))
-            elif status == "skipped":
-                skipped.append(str(plan.config_dir))
-            elif status == "failed":
-                failed.append(str(plan.config_dir))
+
+        creds, cred_failed = _delete_credentials(
+            plan.credential_targets,
+            keep_credentials=namespace.keep_credentials,
+            dry_run=False,
+            deleter=deleter,
+            owner_reader=owner_reader,
+        )
+
+        unregistered: list[str] = []
+        unregister_failed = False
+        if namespace.unregister:
+            run_unreg = unregister_fn or _run_unregister_quietly
+            unregistered = run_unreg(values, namespace.json)
+            unregister_failed = any(entry.endswith(":FAIL") for entry in unregistered)
+
+        # Delete config directory last so failed data purges preserve config for retry.
+        if not failed and not cred_failed:
+            for target in plan.extra_config_paths:
+                status, _reason = _safe_delete_path(target, plan.system_guards, plan.kb_guards)
+                if status == "removed":
+                    removed.append(str(target))
+                elif status == "skipped":
+                    skipped.append(str(target))
+                elif status == "failed":
+                    failed.append(str(target))
+            if plan.config_dir is not None:
+                status, _reason = _safe_delete_path(
+                    plan.config_dir, plan.system_guards, plan.kb_guards
+                )
+                if status == "removed":
+                    removed.append(str(plan.config_dir))
+                elif status == "skipped":
+                    skipped.append(str(plan.config_dir))
+                elif status == "failed":
+                    failed.append(str(plan.config_dir))
+    finally:
+        if holds_lock:
+            service_lock.release()
+
+    if holds_lock:
+        _remove_service_folder(
+            plan.data_home,
+            existed=folder_existed,
+            include_models=namespace.include_models,
+            system_guards=plan.system_guards,
+            kb_guards=plan.kb_guards,
+            removed=removed,
+            skipped=skipped,
+            failed=failed,
+        )
 
     remaining = _remaining_targets(plan, include_models=namespace.include_models)
     verified_clean = not (failed or cred_failed or unregister_failed or remaining)

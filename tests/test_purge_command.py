@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -25,6 +26,7 @@ import pytest
 
 import purge_command
 from confluence_writer.constants import EXIT_ERROR, EXIT_INVALID_INPUT, EXIT_LOCKED, EXIT_OK
+from daemon_client import DaemonPaths, daemon_lock_held
 from ingestion.credentials import (
     CORTEX_CREDENTIAL_USER_NAME,
     CredentialDeleteError,
@@ -321,12 +323,11 @@ def test_purge_blocks_on_held_write_lock_without_deleting(tmp_path: Path) -> Non
     assert (paths["cfg_dir"] / "config.toml").is_file()
 
 
-def test_purge_handles_corrupt_toml_and_retains_config_on_credential_failure(
+def test_purge_retains_config_on_credential_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     environ, paths = _seed_environment(tmp_path)
-    (paths["cfg_dir"] / "config.toml").write_text("not valid toml = [", encoding="utf-8")
     monkeypatch.setattr(purge_command, "_is_windows", lambda: True)
     deleter = _RecordingDeleter(failing_targets={"cortex-prod-pat"})
 
@@ -623,3 +624,175 @@ def test_confirmed_interactive_purge_reports_in_words(
     assert f"  {paths['data_home'] / 'chroma_db'}" in lines[lines.index("Deleted:") :]
     assert "Stored Confluence token cortex-prod-pat: deleted" in lines
     assert not any("verified_clean" in line or "=" in line for line in lines)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"not valid toml = [", 'kb_path = "G:/donn\u00e9es"\n'.encode("cp1252")],
+    ids=["toml-mistake", "not-utf-8"],
+)
+@pytest.mark.parametrize("mode", ["--yes", "--dry-run"])
+@pytest.mark.parametrize("file_name", ["config.toml", "confluence.toml", "ingestion.toml"])
+def test_purge_refuses_an_unreadable_settings_file_before_anything(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    content: bytes,
+    mode: str,
+    file_name: str,
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    (paths["cfg_dir"] / file_name).write_bytes(content)
+    stops: list[str] = []
+    deleter = _RecordingDeleter()
+
+    code, report = purge_command.run_purge(
+        [mode, "--json"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: stops.append("stop") or "stopped",
+        credential_deleter=deleter,
+    )
+
+    assert code == EXIT_INVALID_INPUT
+    assert report is None
+    assert stops == []
+    assert deleter.calls == []
+    assert (paths["data_home"] / "logs" / "cortex.log").is_file()
+    assert (paths["cfg_dir"] / file_name).read_bytes() == content
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert str(paths["cfg_dir"] / file_name) in output.err
+    assert ("cortex config set --kb-path" in output.err) is (file_name == "config.toml")
+
+
+def test_purge_reads_settings_that_start_with_a_byte_order_mark(tmp_path: Path) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    documents = paths["data_home"] / "documents"
+    documents.mkdir()
+    (documents / "note.md").write_text("mine", encoding="utf-8")
+    (paths["cfg_dir"] / "config.toml").write_text(
+        f'schema_version = 1\nkb_path = "{documents.as_posix()}"\n', encoding="utf-8-sig"
+    )
+
+    code, _report = purge_command.run_purge(
+        ["--yes"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "not_running",
+        credential_deleter=_RecordingDeleter(),
+    )
+
+    assert code != EXIT_INVALID_INPUT
+    assert (documents / "note.md").is_file()
+
+
+def test_purge_holds_the_service_lock_while_it_deletes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    service = DaemonPaths.from_environ(environ)
+    held: dict[str, bool] = {}
+    delete = purge_command._safe_delete_path
+
+    def observed(target: Path, *guards: object) -> tuple[str, str | None]:
+        held[target.name] = daemon_lock_held(service)
+        return delete(target, *guards)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(purge_command, "_safe_delete_path", observed)
+    code, report = purge_command.run_purge(
+        ["--yes", "--include-models"],
+        environ=environ,
+        stop_daemon_fn=lambda _env: "stopped",
+        credential_deleter=_RecordingDeleter(),
+    )
+
+    assert code == EXIT_OK
+    assert report is not None
+    # Only the folder of the lock goes after the release.
+    assert held == {
+        "chroma_db": True,
+        "logs": True,
+        "models": True,
+        # The configuration folder, not the data home.
+        "Cortex": True,
+        "daemon": False,
+    }
+    assert not paths["data_home"].exists()
+    assert str(paths["data_home"]) in report.removed_paths
+    assert not any(Path(item).parent == paths["data_home"] for item in report.removed_paths)
+    assert "Close your AI tools" in capsys.readouterr().err
+
+
+def test_purge_stops_when_a_new_service_takes_the_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    service = DaemonPaths.from_environ(environ)
+    service.directory.mkdir()
+    monkeypatch.setattr(purge_command, "_SERVICE_LOCK_WAIT_SECONDS", 0.1)
+
+    with filelock.FileLock(str(service.lock)):
+        code, report = purge_command.run_purge(
+            ["--yes"],
+            environ=environ,
+            stop_daemon_fn=lambda _env: "stopped",
+            credential_deleter=_RecordingDeleter(),
+        )
+
+    assert code == EXIT_LOCKED
+    assert report is None
+    assert (paths["data_home"] / "chroma_db" / "chroma.sqlite3").is_file()
+    error = capsys.readouterr().err
+    assert "daemon.lock" in error
+    assert "Close your AI tools, then try again." in error
+
+
+def test_a_path_that_came_back_is_not_reported_as_kept(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    home = str(tmp_path / "Cortex")
+    settings = str(tmp_path / "settings")
+    purge_command._render_text_report(
+        purge_command.PurgeReport(
+            dry_run=False,
+            verified_clean=False,
+            models_preserved=False,
+            daemon_status="stopped",
+            removed_paths=[home],
+            skipped_paths=[],
+            failed_paths=[],
+            credentials=[],
+            unregistered_clients=[],
+            remaining=[home, settings],
+            out_of_scope=[],
+        )
+    )
+
+    text = capsys.readouterr().out
+    came_back = text.split("Created again by an open AI tool")[1]
+    assert came_back.splitlines()[1].strip() == home
+    assert text.split("Kept:")[1].split()[0] == settings
+    assert text.split("Kept:")[1].count(home) == 0
+
+
+def test_stop_waits_for_the_service_process_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Connection:
+        async def close(self) -> None:
+            return None
+
+    service = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(1.5)"])
+
+    async def _accept(_kind: object, _env: object) -> tuple[object, object]:
+        return _Connection(), {"pid": service.pid}
+
+    monkeypatch.setattr(purge_command, "open_daemon", _accept)
+    environ, _paths = _seed_environment(tmp_path)
+    try:
+        assert purge_command._default_stop_daemon(environ) == "stopped"
+        assert service.poll() is not None
+    finally:
+        service.wait(30)

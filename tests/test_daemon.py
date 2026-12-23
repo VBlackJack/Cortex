@@ -854,3 +854,57 @@ def test_a_removed_file_drains_the_runtime(tmp_path: Path) -> None:
     runtime.runtime._check_config()
 
     assert runtime.runtime.stop_reason == "config_changed"
+
+
+# -- Index files ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("indexed", [False, True], ids=["no-index", "index"])
+def test_warm_up_never_creates_an_index(indexed: bool) -> None:
+    calls: list[str] = []
+    collection = SimpleNamespace(query=lambda **_kwargs: calls.append("query"))
+
+    def created() -> object:
+        calls.append("create")
+        return collection
+
+    indexer = SimpleNamespace(
+        open_index=lambda: collection if indexed else None,
+        get_collection=created,
+        get_embedding_function=lambda: lambda _texts: calls.append("model"),
+    )
+    daemon_server._warm_up_readers(indexer)  # type: ignore[arg-type]
+    assert calls == (["query"] if indexed else ["model"])
+
+
+async def test_a_drain_closes_the_index_before_the_runtime_ends(tmp_path: Path) -> None:
+    closed: list[int] = []
+    runtime = _Runtime(tmp_path)
+    runtime.runtime._close_readers = lambda: closed.append(runtime.runtime.in_flight)
+    async with runtime:
+        assert closed == []
+    assert closed == [0]
+
+
+async def test_a_drain_leaves_the_index_open_under_a_running_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(daemon_server, "DRAIN_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(daemon_server, "SYNC_DRAIN_TIMEOUT_SECONDS", 0.1)
+    closed: list[str] = []
+    runtime = _Runtime(tmp_path)
+    runtime.runtime._close_readers = lambda: closed.append("closed")
+    async with runtime:
+        request = tool_runtime.UpdateRequest(None, None, "all sections")
+        runtime.runtime._tools._run = tool_runtime._Run(request)
+    runtime.runtime._tools._run = None
+    assert closed == []
+
+
+def test_a_closed_shared_index_releases_its_client(tmp_path: Path) -> None:
+    index = SharedIndex(
+        chroma_path=tmp_path, write_lock_path=str(tmp_path / "write.lock"), factory=_Client
+    )
+    client = index.client()
+    index.close()
+    assert client.closed

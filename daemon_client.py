@@ -78,6 +78,10 @@ from user_config import (
 _DETACHED_PROCESS = 0x00000008
 _CREATE_NEW_PROCESS_GROUP = 0x00000200
 _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+# How long a stop waits for the process itself, once its lock is free.
+PROCESS_EXIT_WAIT_SECONDS = 10.0
+_SYNCHRONIZE_ACCESS = 0x00100000
+_MILLISECONDS_PER_SECOND = 1000
 
 
 class DaemonRejectedError(RuntimeError):
@@ -304,7 +308,40 @@ def wait_for_daemon_exit(paths: DaemonPaths, timeout: float) -> bool:
     return True
 
 
+def wait_for_process_exit(process_id: int, timeout: float) -> bool:
+    """Wait until process `process_id` has ended; False on timeout.
+
+    The answer is True when there is no such process, or none that can be watched.
+    """
+    if process_id <= 0 or process_id == os.getpid():
+        return True
+    if sys.platform == "win32":
+        import _winapi
+
+        try:
+            handle = _winapi.OpenProcess(_SYNCHRONIZE_ACCESS, False, process_id)
+        except OSError:
+            return True
+        try:
+            waited = _winapi.WaitForSingleObject(
+                handle, int(timeout * _MILLISECONDS_PER_SECOND)
+            )
+        finally:
+            _winapi.CloseHandle(handle)
+        return waited != _winapi.WAIT_TIMEOUT
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            os.kill(process_id, 0)
+        except OSError:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(DAEMON_EXIT_POLL_SECONDS)
+
+
 __all__ = [
+    "PROCESS_EXIT_WAIT_SECONDS",
     "DaemonPaths",
     "DaemonRejectedError",
     "configuration_fingerprint",
@@ -317,5 +354,6 @@ __all__ = [
     "read_token",
     "spawn_detached_daemon",
     "wait_for_daemon_exit",
+    "wait_for_process_exit",
     "write_token",
 ]
