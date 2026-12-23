@@ -305,6 +305,7 @@ def test_v2_pages_rejects_duplicate_ids_within_one_space(tmp_path: Path) -> None
 
 
 def test_store_credential_accepts_secret_only_from_getpass_and_redacts_output(
+    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -312,7 +313,9 @@ def test_store_credential_accepts_secret_only_from_getpass_and_redacts_output(
     monkeypatch.setattr(confluence_cli.getpass, "getpass", lambda _prompt: _FAKE_SECRET)
     monkeypatch.setattr(confluence_cli, "WindowsCredentialWriter", lambda: writer)
 
-    exit_code = confluence_cli.main(["store-credential"])
+    # The settings of the computer would make the command ask for an expiry date.
+    absent = tmp_path / "confluence.toml"
+    exit_code = confluence_cli.main(["--config", str(absent), "store-credential"])
     captured = capsys.readouterr()
 
     assert exit_code == 0

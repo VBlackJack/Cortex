@@ -44,6 +44,7 @@ from document_reader import join_passages
 from index_metadata import MetadataCollection
 from index_record import IndexRecord
 from indexer import SearchResults
+from ingestion.config import IngestionSettings
 from search_command import present_hit
 from search_state import (
     Notice,
@@ -75,6 +76,9 @@ def isolated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(indexer, "EXCLUDE_FILES", frozenset())
     monkeypatch.setattr(indexer, "warmup_reranker", lambda: None)
     monkeypatch.setattr(server, "_search_notices", lambda _hits, _section: [])
+    # The downloaded pages of the computer would be reported beside the test's rows.
+    downloaded = IngestionSettings(data_root=tmp_path / "ingestion")
+    monkeypatch.setattr(server, "load_ingestion_settings", lambda: downloaded)
 
 
 def _matches(metadata: dict[str, Any], where: dict[str, Any] | None) -> bool:
