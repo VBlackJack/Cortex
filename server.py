@@ -81,7 +81,7 @@ from indexer import (
 from ingestion.config import IngestionConfigError, load_ingestion_settings
 from ingestion.freshness import augment_freshness_report
 from lexical_index import DEFAULT_LEXICAL_PATH
-from search_state import Notice, missing_sections, search_notices
+from search_state import Notice, in_missing_section, missing_sections, search_notices
 from sync_contract import (
     SYNC_ERROR_TEXTS,
     UNKNOWN_SYNC_ERROR_TEXT,
@@ -285,6 +285,19 @@ def _search_notices(hits: Any, section: str | None) -> list[Notice]:
     )
 
 
+def _compare_reachable(hits: Any, notices: list[Notice]) -> None:
+    """Compare with the files only where a folder answers: a dead share takes 20 s."""
+    unreachable = any(notice.code == "folder_unreachable" for notice in notices)
+    compared = []
+    for hit in hits:
+        path = str((hit.get("metadata") or {}).get("path") or "")
+        if unreachable or in_missing_section(path, notices):
+            hit["freshness"] = "unavailable"
+        else:
+            compared.append(hit)
+    annotate_search_hits(compared)
+
+
 def _word_search(query: str, hits: Any, section: str | None, filters: dict[str, Any]) -> str:
     index_empty = bool(getattr(hits, "index_empty", False))
     notices = [] if index_empty and not hits else _search_notices(hits, section)
@@ -295,7 +308,7 @@ def _word_search(query: str, hits: Any, section: str | None, filters: dict[str, 
             index_empty=index_empty,
             hidden=bool(getattr(hits, "hidden", False)),
         )
-    annotate_search_hits(hits)
+    _compare_reachable(hits, notices)
     return mcp_answers.search_answer(query, hits, notices, filters)
 
 

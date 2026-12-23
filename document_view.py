@@ -28,6 +28,7 @@ from untrusted_content import is_safe_markdown_uri
 
 TITLE_MAX_CHARS = 200
 DATE_CHARS = 10
+URL_MAX_CHARS = 500
 _MARKDOWN_SUFFIX = ".md"
 _FIRST_LEVEL_MARK = "# "
 _HEADER_SEPARATOR = " | "
@@ -37,8 +38,8 @@ FreshnessNote = Literal["changed", "gone", "not_compared"]
 
 
 def stored_title(metadata: Mapping[str, Any]) -> str:
-    """The title of the index, or the path of a passage without one."""
-    return str(metadata.get("title") or metadata.get("path") or "")
+    """The title of the index, or the path of a passage without one, cut when long."""
+    return str(metadata.get("title") or metadata.get("path") or "")[:TITLE_MAX_CHARS]
 
 
 def needs_heading_title(metadata: Mapping[str, Any]) -> bool:
@@ -61,6 +62,12 @@ def heading_title(first_passage: str) -> str | None:
     return None
 
 
+def starts_with_heading(passage: str, header: object) -> bool:
+    """True when a passage opens on the first heading of its group."""
+    first = str(header or "").split(_HEADER_SEPARATOR)[0].rstrip()
+    return bool(first) and passage.partition("\n")[0].rstrip() == first
+
+
 def modified_date(metadata: Mapping[str, Any]) -> str:
     """The stored UTC date, without a conversion that could move the day."""
     stored = metadata.get("updated_at") or metadata.get("file_modified_at")
@@ -68,8 +75,13 @@ def modified_date(metadata: Mapping[str, Any]) -> str:
 
 
 def page_url(metadata: Mapping[str, Any]) -> str:
-    """The address of a collected page, only when it is safe to show."""
+    """The address of a collected page, only when it is safe to show.
+
+    It stands outside the frame: free text after the host, or no end, is not shown.
+    """
     uri = str(metadata.get("canonical_uri") or "")
+    if len(uri) > URL_MAX_CHARS or any(character.isspace() for character in uri):
+        return ""
     return uri if uri and is_safe_markdown_uri(uri) else ""
 
 
@@ -112,6 +124,7 @@ __all__ = [
     "DATE_CHARS",
     "FreshnessNote",
     "TITLE_MAX_CHARS",
+    "URL_MAX_CHARS",
     "first_passage_id",
     "freshness_note",
     "heading_line",
@@ -121,5 +134,6 @@ __all__ = [
     "page_url",
     "part_numbers",
     "pdf_page",
+    "starts_with_heading",
     "stored_title",
 ]

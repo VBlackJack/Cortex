@@ -472,7 +472,7 @@ def _search_notice(notice: Notice, asked: SearchAsked, updated_on: str) -> str |
         one = len(notice.sections) == 1
         folders = "folder of the section" if one else "folders of the sections"
         return (
-            f"The {folders} {names} {'is' if one else 'are'} missing: what was indexed from "
+            f"The {folders} {names} cannot be found: what was indexed from "
             f"{'it' if one else 'them'} may be old. Run: cortex sections"
         )
     if notice.code == "keyword_search_unavailable":

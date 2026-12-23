@@ -54,22 +54,20 @@ _STEALTH_CODE_POINTS: Final[frozenset[int]] = frozenset(
 )
 
 
-def strip_stealth_controls(value: str, *, preserve_newlines: bool, keep_c1: bool = False) -> str:
+def strip_stealth_controls(value: str, *, preserve_newlines: bool) -> str:
     """Remove C0 and C1 control characters, bidi overrides, and Unicode tag characters.
 
     Line ends, NEL (U+0085) included, become a line break when ``preserve_newlines``
-    is set and a space otherwise, as a tab does. ``keep_c1`` leaves the C1 range as it
-    is, for a text that must be given back unchanged and never reaches a terminal.
+    is set and a space otherwise, as a tab does.
     """
     normalized = value.replace("\r\n", "\n").replace("\r", "\n")
-    if not keep_c1:
-        normalized = normalized.replace(_NEXT_LINE, "\n")
+    normalized = normalized.replace(_NEXT_LINE, "\n")
     out: list[str] = []
     for ch in normalized:
         code = ord(ch)
         if code in _STEALTH_CODE_POINTS:
             continue
-        if code == 0x7F or (not keep_c1 and code in _C1_CONTROLS):
+        if code == 0x7F or code in _C1_CONTROLS:
             continue
         if code < 0x20:
             if preserve_newlines and ch in ("\n", "\t"):

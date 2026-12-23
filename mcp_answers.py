@@ -29,7 +29,7 @@ from document_view import (
     pdf_page,
     stored_title,
 )
-from search_state import Notice
+from search_state import Notice, in_missing_section
 from untrusted_content import (
     escape_tag_breakouts,
     frame_compact_excerpt,
@@ -61,17 +61,41 @@ _FRESHNESS_LINES = {
     "not_compared": "not compared with the file on disk",
 }
 _DEFAULT_KIND = "note"
+# Some programs end a line at these; strip_stealth_controls leaves them in place.
+_LINE_SEPARATORS = "\u2028\u2029"
+
+
+def _is_hidden(character: str) -> bool:
+    """True for a character that an answer cannot show as it is."""
+    if character in _LINE_SEPARATORS:
+        return True
+    return strip_stealth_controls(character, preserve_newlines=False) != character
+
+
+def _unicode_escape(character: str) -> str:
+    units = character.encode("utf-16-be", errors="surrogatepass")
+    return "".join(f"\\u{units[at : at + 2].hex()}" for at in range(0, len(units), 2))
 
 
 def shown_path(path: str) -> str:
     """One safe line that can be given back: spaces are kept as they are.
 
-    The C1 range is kept too: ``cortex_read`` matches the stored path exactly, and a
-    file name mangled by an archive or a wrong encoding can hold such a character.
+    A path with a hidden character or a line separator is shown as a JSON string
+    with these characters escaped, which ``cortex_read`` accepts.
     """
-    return escape_tag_breakouts(
-        strip_stealth_controls(path, preserve_newlines=False, keep_c1=True)
-    )
+    if any(map(_is_hidden, path)):
+        quoted = json.dumps(path, ensure_ascii=False)
+        path = "".join(
+            _unicode_escape(character) if _is_hidden(character) else character
+            for character in quoted
+        )
+    return escape_tag_breakouts(path)
+
+
+def _path_argument(path: str) -> str:
+    """The path as the argument of a call: never encoded twice."""
+    shown = shown_path(path)
+    return shown if any(map(_is_hidden, path)) else json.dumps(shown, ensure_ascii=False)
 
 
 def _filters_in_use(filters: Mapping[str, Any]) -> str:
@@ -100,8 +124,8 @@ def notice_line(notice: Notice, filters: Mapping[str, Any]) -> str:
     if notice.code == "sections_missing":
         names = ", ".join(sanitize_inline_metadata(name) for name in notice.sections)
         return (
-            f"These sections have no folder any more: {names}. Results from them may be out "
-            "of date."
+            f"The folder of these sections cannot be found: {names}. Results from them may "
+            "be out of date."
         )
     if notice.code == "keyword_search_unavailable":
         return (
@@ -159,9 +183,11 @@ def search_answer(
     noun = "excerpt" if len(hits) == 1 else "excerpts"
     lines.append(f'{len(hits)} {noun} for "{shown}"')
     lines.append(f"{_DATA_NOT_INSTRUCTIONS} {_READ_MORE}")
-    say_freshness = all(notice.code != "folder_unreachable" for notice in notices)
+    reachable = all(notice.code != "folder_unreachable" for notice in notices)
     for rank, hit in enumerate(hits, 1):
         lines.append("")
+        path = str((hit.get("metadata") or {}).get("path") or "")
+        say_freshness = reachable and not in_missing_section(path, notices)
         lines.extend(_hit_lines(rank, hit, say_freshness=say_freshness))
     return "\n".join(lines)
 
@@ -213,15 +239,24 @@ def read_answer(outcome: DocumentPages | ReadProblem, path: str) -> str:
         lines.append(f"url: {sanitize_inline_metadata(outcome.url)}")
     lines.append(_DATA_NOT_INSTRUCTIONS)
     lines.append(frame_compact_excerpt(outcome.text))
-    if outcome.next_part is None:
+    if outcome.next_part is None and outcome.present_parts is not None:
+        lines.append(_incomplete_line(outcome.present_parts, outcome.total))
+    elif outcome.next_part is None:
         lines.append("End of document.")
     else:
-        arguments = [json.dumps(shown, ensure_ascii=False), f"part={outcome.next_part}"]
+        arguments = [_path_argument(outcome.path), f"part={outcome.next_part}"]
         call = f"path={', '.join(arguments)}"
         if outcome.shared_path_kind is not None:
             call += f', source_kind="{sanitize_inline_metadata(outcome.shared_path_kind)}"'
         lines.append(f"Continue: cortex_read({call})")
     return "\n".join(lines)
+
+
+def _incomplete_line(present: int, total: int) -> str:
+    return (
+        f"Only {present} of {total} parts {'is' if present == 1 else 'are'} in the index: "
+        "an update is running or did not finish."
+    )
 
 
 def _read_problem(problem: ReadProblem, path: str) -> str:
@@ -230,6 +265,8 @@ def _read_problem(problem: ReadProblem, path: str) -> str:
             f'source_kind="{sanitize_inline_metadata(kind)}"' for kind in problem.kinds
         )
         return f"Two documents have this path. Pass {choices}."
+    if problem.code == "part_absent":
+        return _incomplete_line(problem.present_parts, problem.total)
     if problem.code == "part_out_of_range":
         noun = "part" if problem.total == 1 else "parts"
         return f"This document has {problem.total} {noun}: use a part from 1 to {problem.total}."

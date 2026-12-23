@@ -127,4 +127,4 @@ def test_the_c1_controls_are_removed_and_nel_ends_a_line(preserve_newlines: bool
 
 
 def test_a_path_to_give_back_keeps_its_c1_characters() -> None:
-    assert shown_path("notes/l\x92index\x1b.md") == "notes/l\x92index.md"
+    assert shown_path("notes/l\x92index\x1b.md") == '"notes/l\\u0092index\\u001b.md"'

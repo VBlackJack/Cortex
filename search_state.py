@@ -14,22 +14,31 @@
 """The state of the index that a search answer has to mention, as data.
 
 Reading it costs no walk of the documents folder: the record of the last update,
-and one look at each configured section folder. No wording lives here, and
+and one look at each configured section folder, which is given up after a short
+wait when a network server does not answer. No wording lives here, and
 nothing imports the server or the MCP library.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import threading
+import time
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from index_record import IndexRecord, load_record, parse_time
+from config import INGESTION_DOCUMENT_SECTION
+from index_record import IndexRecord, is_usable, load_record, parse_time
 from section_roots import section_root
 
 INDEX_AGE_NOTICE_DAYS = 7
+FOLDER_CHECK_TIMEOUT_SECONDS = 2.0
+UNANSWERED_FOLDER_MEMORY_SECONDS = 60.0
+
+# Folders that did not answer in time, and until when they are not asked again.
+_unanswered: dict[str, float] = {}
 
 NoticeCode = Literal[
     "folder_unreachable",
@@ -62,14 +71,43 @@ class SourceLayout:
 
 def folder_unreachable(layout: SourceLayout) -> bool:
     """True when a documents folder is set and cannot be reached."""
-    return bool(layout.kb_path) and not _is_folder(Path(str(layout.kb_path)))
+    return bool(layout.kb_path) and not _are_folders([Path(str(layout.kb_path))])[0]
 
 
-def _is_folder(path: Path) -> bool:
+def _look(path: Path, found: list[bool]) -> None:
     try:
-        return path.is_dir()
+        answer = path.is_dir()
     except OSError:
-        return False
+        answer = False
+    if answer:
+        _unanswered.pop(str(path), None)
+    found.append(answer)
+
+
+def _are_folders(paths: Sequence[Path]) -> list[bool]:
+    """Look at several folders at once, and wait for all of them only so long.
+
+    Windows can take 20 seconds to give up on a server, and a search holds the
+    only read slot of the shared service. A helper thread that is left behind is
+    a daemon, so it does not keep the program running.
+    """
+    asked: list[tuple[Path, threading.Thread | None, list[bool]]] = []
+    for path in paths:
+        found: list[bool] = []
+        thread = None
+        if time.monotonic() >= _unanswered.get(str(path), 0.0):
+            thread = threading.Thread(target=_look, args=(path, found), daemon=True)
+            thread.start()
+        asked.append((path, thread, found))
+    deadline = time.monotonic() + FOLDER_CHECK_TIMEOUT_SECONDS
+    answers = []
+    for path, thread, found in asked:
+        if thread is not None:
+            thread.join(max(0.0, deadline - time.monotonic()))
+            if thread.is_alive():
+                _unanswered[str(path)] = time.monotonic() + UNANSWERED_FOLDER_MEMORY_SECONDS
+        answers.append(bool(found) and found[0])
+    return answers
 
 
 def missing_sections(layout: SourceLayout) -> tuple[str, ...]:
@@ -77,24 +115,59 @@ def missing_sections(layout: SourceLayout) -> tuple[str, ...]:
     if layout.index_whole_folder or not layout.kb_path:
         return ()
     documents = Path(layout.kb_path)
-    return tuple(
-        name
-        for name in sorted(layout.included_sections)
-        if not _is_folder(section_root(documents, name, layout.section_roots))
+    names = sorted(layout.included_sections)
+    found = _are_folders(
+        [section_root(documents, name, layout.section_roots) for name in names]
+    )
+    return tuple(name for name, there in zip(names, found, strict=True) if not there)
+
+
+def in_missing_section(path: str, notices: Sequence[Notice]) -> bool:
+    """True when the document is in a section whose folder a notice says is gone.
+
+    The path is compared, not the stored section, which a change of mode leaves behind.
+    """
+    return any(
+        path.startswith(f"{name}/")
+        for notice in notices
+        if notice.code == "sections_missing"
+        for name in notice.sections
     )
 
 
-def last_update_time(record: IndexRecord, section: str | None) -> datetime | None:
+def _collected_times(record: IndexRecord) -> Iterable[object]:
+    """The collected pages often have no folder, so no run stamps their section."""
+    last = record.last_update or {}
+    if not last.get("ingestion_generation"):
+        return []
+    if record.sections:
+        return record.sections.values()
+    if is_usable(last.get("result"), last.get("recommendation")):
+        return [last.get("completed_at")]
+    return []
+
+
+def last_update_time(
+    record: IndexRecord,
+    section: str | None,
+    collected_section: str = INGESTION_DOCUMENT_SECTION,
+) -> datetime | None:
     """When the searched part of the index was last updated, if that was recorded."""
-    recorded: Iterable[object] = (
-        record.sections.values() if section is None else [record.sections.get(section)]
-    )
-    times = [time for time in map(parse_time, recorded) if time is not None]
+    recorded: Iterable[object]
+    if section is None:
+        recorded = record.sections.values()
+    elif section == collected_section and section not in record.sections:
+        recorded = _collected_times(record)
+    else:
+        recorded = [record.sections.get(section)]
+    times = [when for when in map(parse_time, recorded) if when is not None]
     return max(times) if times else None
 
 
-def _age_notice(record: IndexRecord, section: str | None, now: datetime) -> Notice | None:
-    updated = last_update_time(record, section)
+def _age_notice(
+    record: IndexRecord, section: str | None, collected_section: str, now: datetime
+) -> Notice | None:
+    updated = last_update_time(record, section, collected_section)
     if updated is None:
         return Notice("index_date_unknown")
     age = now - updated
@@ -130,7 +203,7 @@ def search_notices(
     unreachable = folder_unreachable(layout)
     notices: list[Notice | None] = [
         Notice("folder_unreachable") if unreachable and has_hits else None,
-        _age_notice(record, section, now),
+        _age_notice(record, section, collected_section, now),
         None if unreachable else _missing_notice(record, layout, collected_section),
         # A failure of the reranker leaves the mode hybrid: keyword search did run.
         Notice("keyword_search_unavailable")
@@ -142,11 +215,14 @@ def search_notices(
 
 
 __all__ = [
+    "FOLDER_CHECK_TIMEOUT_SECONDS",
     "INDEX_AGE_NOTICE_DAYS",
     "Notice",
     "NoticeCode",
     "SourceLayout",
+    "UNANSWERED_FOLDER_MEMORY_SECONDS",
     "folder_unreachable",
+    "in_missing_section",
     "last_update_time",
     "missing_sections",
     "search_notices",

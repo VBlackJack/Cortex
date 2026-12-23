@@ -392,7 +392,7 @@ def test_each_notice_is_said_once_before_the_results(
         "may be out of date.\n"
         "The index was last updated on 2026-12-01: newer documents may be missing. "
         "Run: cortex sync\n"
-        "The folder of the section procedures is missing: what was indexed from it may be "
+        "The folder of the section procedures cannot be found: what was indexed from it may be "
         "old. Run: cortex sections\n"
         "Keyword search is not available: these results are only the nearest in meaning. "
         "Run: cortex sync\n"
