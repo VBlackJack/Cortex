@@ -69,8 +69,10 @@ class EmbeddingFingerprintMismatchError(RuntimeError):
             "are incompatible. Rebuild procedure, as in the section "
             f"'{REBUILD_GUIDE_SECTION}' of the user guide: stop Cortex and any connected "
             "MCP clients (and the shared service: 'cortex daemon stop --wait'), delete "
-            f"the folder '{CHROMA_PATH}' and the file '{DEFAULT_LEXICAL_PATH}' (with "
-            f"its '-wal' and '-shm' files if they are there), then run 'cortex sync' "
+            f"from the folder '{CHROMA_PATH}' only 'chroma.sqlite3' (with its "
+            "'-journal', '-wal', '-shm' files) and the folders of index files named "
+            "like '79280c2f-4bc7-46cc-86ad-1ab3869dd1b9', delete the file "
+            f"'{DEFAULT_LEXICAL_PATH}' (with '-wal' and '-shm'), then run 'cortex sync' "
             "(or synchronize in Cortex Companion)."
         )
 

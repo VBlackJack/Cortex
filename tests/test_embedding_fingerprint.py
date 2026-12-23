@@ -23,6 +23,7 @@ import pytest
 from chromadb.errors import NotFoundError
 
 import embedding_fingerprint
+import folder_guard
 import indexer
 import server
 from config import CHROMA_PATH
@@ -257,3 +258,37 @@ def test_mismatch_sends_to_the_guide_and_names_both_indexes() -> None:
     assert REBUILD_GUIDE_SECTION in message
     for name in (Path(CHROMA_PATH).name, DEFAULT_LEXICAL_PATH.name):
         assert name in section.split("\n### ")[0]
+
+
+def test_mismatch_asks_to_delete_the_index_entries_and_never_their_folder(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    index = tmp_path / "documents"
+    segment = index / "79280c2f-4bc7-46cc-86ad-1ab3869dd1b9"
+    segment.mkdir(parents=True)
+    for name in folder_guard._CHROMA_SEGMENT_FILES:
+        (segment / name).touch()
+    for name in folder_guard._CHROMA_FILES:
+        (index / name).touch()
+    (index / "my-notes.md").touch()
+    monkeypatch.setattr(embedding_fingerprint, "CHROMA_PATH", str(index))
+    metadata: dict[str, Any] = current_embedding_fingerprint()
+    metadata["pooling"] = "cls"
+
+    with pytest.raises(EmbeddingFingerprintMismatchError) as raised:
+        get_validated_collection(Client(Collection(metadata)), embedding_function=object())
+
+    message = str(raised.value)
+    assert f"delete from the folder '{index}' only " in message
+    assert message.count(f"'{index}'") == 1
+    accepted = [Path(entry) for entry in folder_guard._index_entries(str(index))]
+    assert len(accepted) == len(folder_guard._CHROMA_FILES) + 1
+    main_file = "chroma.sqlite3"
+    for entry in accepted:
+        if entry.is_dir():
+            assert f"folders of index files named like '{entry.name}'" in message
+        else:
+            assert f"'{main_file}'" in message
+            suffix = entry.name.removeprefix(main_file)
+            assert entry.name.startswith(main_file) and f"'{suffix or main_file}'" in message

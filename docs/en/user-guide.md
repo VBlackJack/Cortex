@@ -119,16 +119,20 @@ and the downloaded Confluence pages stay.
 1. Quit all AI tools connected to Cortex, and Companion.
 2. If the shared service is enabled, stop it so it releases the index:
    `cortex daemon stop --wait`.
-3. Open `%LOCALAPPDATA%\Cortex`. If you set `chroma_path`, open the folder that
-   contains it, and in step 4 delete the folder that `chroma_path` names.
-4. Delete the `chroma_db` folder.
-5. Delete `lexical.db`, and `lexical.db-wal` and `lexical.db-shm` if they are
+3. Open the index folder: `%LOCALAPPDATA%\Cortex\chroma_db`, or the folder
+   that `chroma_path` names if you set it.
+4. In it, delete `chroma.sqlite3`, and `chroma.sqlite3-journal`,
+   `chroma.sqlite3-wal` and `chroma.sqlite3-shm` if they are there.
+5. In it, delete the folders named like `79280c2f-4bc7-46cc-86ad-1ab3869dd1b9`
+   that hold only `.bin` and `.pickle` files. Leave everything else there.
+6. Go up to the folder that contains the index folder.
+7. Delete `lexical.db`, and `lexical.db-wal` and `lexical.db-shm` if they are
    there.
-6. Run `cortex sync`, or open Companion and click `Update my documents`.
-7. Open your AI tools again.
+8. Run `cortex sync`, or open Companion and click `Update my documents`.
+9. Open your AI tools again.
 
-Until step 6, `cortex status` answers that nothing has been indexed. Soon after
-step 6 starts, it answers that documents are to update and that an update is in
+Until step 8, `cortex status` answers that nothing has been indexed. Soon after
+step 8 starts, it answers that documents are to update and that an update is in
 progress.
 
 ## Is the index up to date?

@@ -124,18 +124,22 @@ documents et les pages Confluence téléchargées restent.
 1. Quittez tous les outils d'IA connectés à Cortex, et Companion.
 2. Si le service partagé est activé, arrêtez-le pour qu'il libère l'index :
    `cortex daemon stop --wait`.
-3. Ouvrez `%LOCALAPPDATA%\Cortex`. Si vous avez réglé `chroma_path`, ouvrez le
-   dossier qui le contient et, à l'étape 4, supprimez le dossier que
-   `chroma_path` nomme.
-4. Supprimez le dossier `chroma_db`.
-5. Supprimez `lexical.db`, ainsi que `lexical.db-wal` et `lexical.db-shm` s'ils
+3. Ouvrez le dossier de l'index : `%LOCALAPPDATA%\Cortex\chroma_db`, ou le
+   dossier que `chroma_path` nomme si vous l'avez réglé.
+4. Dedans, supprimez `chroma.sqlite3`, ainsi que `chroma.sqlite3-journal`,
+   `chroma.sqlite3-wal` et `chroma.sqlite3-shm` s'ils sont là.
+5. Dedans, supprimez les dossiers nommés comme
+   `79280c2f-4bc7-46cc-86ad-1ab3869dd1b9` qui ne contiennent que des fichiers
+   `.bin` et `.pickle`. Laissez tout le reste en place.
+6. Remontez au dossier qui contient le dossier de l'index.
+7. Supprimez `lexical.db`, ainsi que `lexical.db-wal` et `lexical.db-shm` s'ils
    sont là.
-6. Lancez `cortex sync`, ou ouvrez Companion et cliquez sur
+8. Lancez `cortex sync`, ou ouvrez Companion et cliquez sur
    `Mettre à jour mes documents`.
-7. Rouvrez vos outils d'IA.
+9. Rouvrez vos outils d'IA.
 
-Jusqu'à l'étape 6, `cortex status` répond que rien n'a été indexé. Peu après le
-début de l'étape 6, il répond que des documents sont à mettre à jour et qu'une
+Jusqu'à l'étape 8, `cortex status` répond que rien n'a été indexé. Peu après le
+début de l'étape 8, il répond que des documents sont à mettre à jour et qu'une
 mise à jour est en cours.
 
 ## L'index est-il à jour ?
