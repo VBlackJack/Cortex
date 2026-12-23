@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import runtime_env as runtime_env
 
+import warnings
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -27,6 +28,16 @@ from chromadb.config import Settings
 # Implementation that runs Chroma inside this process. Every other value of
 # `chroma_api_impl` can send the documents to a server.
 _EMBEDDED_API_IMPL = "chromadb.api.rust.RustBindingsAPI"
+
+# Chroma cannot rebuild the Cortex embedding function from a stored collection and
+# says so each time it reads one. Cortex always passes the function itself.
+# Registering it instead would let Chroma load the model a collection names, which
+# is not always the model Cortex is set to use.
+warnings.filterwarnings(
+    "ignore",
+    message=r"Could not reconstruct embedding function cortex-fastembed:",
+    category=UserWarning,
+)
 
 
 def create_persistent_client(path: str | Path) -> chromadb.PersistentClient:
