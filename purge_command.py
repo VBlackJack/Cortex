@@ -1066,6 +1066,8 @@ def _can_hold_service_lock(plan: _PurgePlan) -> bool:
     return (
         plan.data_home.name.casefold() == "cortex"
         and not is_link(plan.data_home)
+        # A linked service folder is judged like every link; no lock goes there.
+        and not is_link(plan.data_home / DAEMON_DIRECTORY_NAME)
         and place_state(plan.data_home) == "present"
         and plan.data_home.is_dir()
         and _is_removable(plan, plan.data_home)

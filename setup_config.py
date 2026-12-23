@@ -47,6 +47,7 @@ from data_home import (
     move_legacy_index,
 )
 from dependencies import REQUIRED_PACKAGES
+from folder_guard import is_link
 from offline_models import MODEL_CACHE_DIRNAME
 from user_config import (
     CortexConfigError,
@@ -1358,32 +1359,39 @@ def _guard_reset_paths(config_path: Path, data_home: Path) -> tuple[Path, Path]:
 
 
 def _is_linked_directory(path: Path) -> bool:
-    is_junction = getattr(path, "is_junction", lambda: False)
-    return path.is_symlink() or is_junction()
+    return is_link(path)
 
 
 def _reset_data_home(
-    data_target: Path, keep: Sequence[str] = (), also: Sequence[Path] = ()
+    data_target: Path,
+    keep: Sequence[str] = (),
+    also: Sequence[Path] = (),
+    emptied: Sequence[Path] = (),
 ) -> bool:
     """Remove generated state but keep the installer-owned model payload.
 
     Returns whether anything was removed. The data home itself is removed only
-    when nothing remains in it.
+    when nothing remains in it. A link is removed, never entered.
     """
     removed = False
+    spared = {os.path.normcase(name) for name in (MODEL_CACHE_DIRNAME, *keep)}
     targets = [
         child
         for child in data_target.iterdir()
-        if child.name != MODEL_CACHE_DIRNAME and child.name not in keep
+        if os.path.normcase(child.name) not in spared
     ]
     for child in (*targets, *also):
         if child.is_dir() and not _is_linked_directory(child):
             shutil.rmtree(child)
-        elif child.exists() or child.is_symlink():
+        elif child.exists() or _is_linked_directory(child):
             child.unlink()
         else:
             continue
         removed = True
+    for folder in emptied:
+        if folder.is_dir() and not _is_linked_directory(folder) and not any(folder.iterdir()):
+            folder.rmdir()
+            removed = True
     if not any(data_target.iterdir()):
         data_target.rmdir()
         removed = True
@@ -1397,11 +1405,13 @@ def reset_user_state(
     environ: Mapping[str, str] | None = None,
     keep: Sequence[str] = (),
     also: Sequence[Path] = (),
+    emptied: Sequence[Path] = (),
 ) -> ResetResult:
     """Delete only Cortex's generated state, never the knowledge-base folder.
 
-    ``keep`` names further entries of the data home to leave in place, and
-    ``also`` lists files of Cortex that lie inside one of them.
+    ``keep`` names further entries of the data home to leave in place, ``also``
+    lists files of Cortex that lie inside one of them, and ``emptied`` the folders
+    to remove when nothing is left in them.
     """
     values = dict(os.environ if environ is None else environ)
     config_target, data_target = _guard_reset_paths(
@@ -1429,7 +1439,7 @@ def reset_user_state(
     config_removed = False
     try:
         if data_target.exists():
-            data_home_removed = _reset_data_home(data_target, keep, also)
+            data_home_removed = _reset_data_home(data_target, keep, also, emptied)
         if config_target.exists() or config_target.is_symlink():
             config_target.unlink()
             config_removed = True

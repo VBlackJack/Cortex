@@ -37,6 +37,7 @@ import filelock
 import setup_config
 from folder_guard import (
     documents_inside,
+    load_write_lock,
     reset_leftovers,
     reset_refusal,
     same_folder,
@@ -99,6 +100,11 @@ _UNREADABLE_NAMES_SHOWN = 5
 _NOTHING_READ_CODE = "vault_unavailable"
 _EXAMPLE_QUESTION = "Search my documents: what do they say about <a topic you know>?"
 _WRITE_LOCK_NAME = "chroma_db.write.lock"
+# Setup shows this much of a remark on its last page.
+_REMARK_LENGTH = 300
+_INDEX_LEFT = "[WARN] The previous index was not deleted: "
+_LINK_LEFT = "[WARN] A link was removed, its content is still in {target}: {link}"
+_LINK_UNREACHABLE = "[WARN] A link was removed, {target} cannot be reached: {link}"
 _RESET_BLOCKED = (
     "Nothing was deleted. Close your AI tools, run: cortex daemon stop --wait, "
     "then try again."
@@ -519,6 +525,33 @@ def _check_new_settings(plan: SetupPlan, python_exe: str) -> None:
         create_section_folders(config, values)
 
 
+def _remark(line: str) -> str:
+    return line if len(line) < _REMARK_LENGTH else line[: _REMARK_LENGTH - 4] + "..."
+
+
+def _warn_index_left(paths: Sequence[str]) -> None:
+    """Name the previous index before anything is deleted."""
+    if not paths:
+        return
+    line = _INDEX_LEFT + ", ".join(paths)
+    if len(line) >= _REMARK_LENGTH:
+        line = _INDEX_LEFT + paths[0]
+    print(_remark(line))
+
+
+def _warn_removed_links(links: Sequence[tuple[Path, str, str]]) -> None:
+    for link, target, state in links:
+        if state != "absent" and not os.path.lexists(link):
+            line = _LINK_LEFT if state == "present" else _LINK_UNREACHABLE
+            print(_remark(line.format(target=target, link=link)))
+
+
+def _write_locks(environ: Mapping[str, str], data_home: Path) -> list[Path]:
+    """List the default write lock and the one the settings name."""
+    settings = load_write_lock(environ, user_config_path(environ))
+    return [data_home / _WRITE_LOCK_NAME, *([Path(settings)] if settings else [])]
+
+
 def _stop_service_and_reset() -> ResetResult:
     """Stop the shared service, keep it stopped, then delete the Cortex state.
 
@@ -537,11 +570,20 @@ def _stop_service_and_reset() -> ResetResult:
     # The answer is not trusted: only the locks say whether anything still runs.
     _default_stop_daemon(environ)
     data_home = local_data_home(environ)
+    # Read while the settings are there: the reset deletes them.
+    found = reset_leftovers(environ, user_config_path(environ))
+    locks = _write_locks(environ, data_home)
     if not data_home.is_dir() or setup_config._is_linked_directory(data_home):
+        if _probe_active_locks(locks):
+            raise CortexConfigError(_RESET_BLOCKED)
+        _warn_index_left(found.elsewhere)
         return reset_user_state()
     paths = DaemonPaths.from_environ(environ)
-    # Read while the settings are there: the reset deletes them.
-    foreign, below = reset_leftovers(environ, user_config_path(environ))
+    if setup_config._is_linked_directory(paths.directory):
+        # The link goes, once its target shows that no service runs there.
+        if _probe_active_locks([paths.lock]):
+            raise CortexConfigError(_RESET_BLOCKED)
+        paths.directory.unlink()
     lock = filelock.FileLock(paths.lock, timeout=0)
     try:
         paths.directory.mkdir(parents=True, exist_ok=True)
@@ -549,10 +591,14 @@ def _stop_service_and_reset() -> ResetResult:
     except (OSError, filelock.Timeout) as exc:
         raise CortexConfigError(_RESET_BLOCKED) from exc
     try:
-        if _probe_active_locks([data_home / _WRITE_LOCK_NAME]):
+        if _probe_active_locks(locks):
             raise CortexConfigError(_RESET_BLOCKED)
-        kept = (DAEMON_DIRECTORY_NAME, *(path.name for path in foreign))
-        result = reset_user_state(keep=kept, also=below)
+        _warn_index_left(found.elsewhere)
+        kept = (
+            DAEMON_DIRECTORY_NAME,
+            *(path.name for path in (*found.foreign, *found.named)),
+        )
+        result = reset_user_state(keep=kept, also=found.entries, emptied=found.folders)
     finally:
         lock.release()
     shutil.rmtree(paths.directory, ignore_errors=True)
@@ -561,9 +607,11 @@ def _stop_service_and_reset() -> ResetResult:
         # Fails, as wanted, while the model payload is there.
         data_home.rmdir()
         removed = True
-    if foreign:
+    _warn_removed_links(found.links)
+    left = [path for path in (*found.foreign, *found.named) if os.path.lexists(path)]
+    if left:
         # The mark makes Setup show the line on its last page.
-        print(f"[WARN] Kept (not created by Cortex): {', '.join(map(str, foreign))}")
+        print(f"[WARN] Kept (not created by Cortex): {', '.join(map(str, left))}")
     return replace(result, data_home_removed=removed)
 
 

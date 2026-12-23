@@ -48,12 +48,13 @@ __all__ = [
     "CORTEX_DATA_ENTRIES",
     "Place",
     "PlaceState",
+    "ResetLeftovers",
     "cortex_entries",
     "documents_inside",
     "emptied",
-    "foreign_entries",
     "is_link",
     "link_target",
+    "load_write_lock",
     "made_by_cortex",
     "named_folders",
     "own_places",
@@ -543,53 +544,129 @@ def emptied(folder: str | os.PathLike[str], gone: AbstractSet[str]) -> bool:
         return False
 
 
-def _own_files(places: Sequence[Place]) -> list[str]:
-    """List the paths a reset takes for Cortex's."""
-    paths: list[str] = []
-    for place in places:
-        if place.kind == "beside":
-            paths.extend(os.path.join(place.path, name) for name in _LEXICAL_NAMES)
-        else:
-            paths.append(place.path)
-    return paths
+def load_write_lock(environ: Mapping[str, str], config_path: Path) -> str:
+    """Return the write lock that the variable or the settings name, if any."""
+    places = own_places(environ, _read_leniently(config_path), {})
+    return next(
+        (place.path for place in places if place.kind == "lock" and not place.relative), ""
+    )
 
 
-def foreign_entries(data_home: Path, own: Sequence[str]) -> tuple[list[Path], list[Path]]:
-    """Return what Cortex did not create in the data home, and its files below that.
+@dataclass(frozen=True)
+class ResetLeftovers:
+    """What a reset meets in the data home, and what it leaves elsewhere.
 
-    The first list is what a reset keeps. The second holds the places of ``own``
-    that lie inside a kept entry: they are Cortex's and can go.
+    Attributes:
+        foreign: Entries Cortex did not create and no setting names.
+        named: Entries Cortex did not create that a setting names or lies in.
+        entries: Files of Cortex inside those, or beside them.
+        folders: Folders to remove once nothing is left in them, deepest first.
+        links: Links under a name of Cortex: each with its target and its state.
+        elsewhere: The previous index where the reset does not go.
     """
-    foreign: list[Path] = []
-    below: list[Path] = []
-    if not data_home.is_dir():
-        return foreign, below
-    places = [(path, _real(path)) for path in own]
-    for child in sorted(data_home.iterdir()):
-        if made_by_cortex(child.name):
-            continue
-        real = _real(str(child))
-        if any(place == real for _path, place in places):
-            continue
-        foreign.append(child)
-        if not is_link(child):
-            below.extend(
-                Path(os.path.abspath(path))
-                for path, place in places
-                if place.startswith(real + os.sep)
-            )
-    return foreign, below
+
+    foreign: tuple[Path, ...] = ()
+    named: tuple[Path, ...] = ()
+    entries: tuple[Path, ...] = ()
+    folders: tuple[Path, ...] = ()
+    links: tuple[tuple[Path, str, PlaceState], ...] = ()
+    elsewhere: tuple[str, ...] = ()
 
 
-def reset_leftovers(
-    environ: Mapping[str, str], config_path: Path
-) -> tuple[list[Path], list[Path]]:
-    """Answer `foreign_entries` for the present settings, however damaged."""
+def _steps_below(path: str | os.PathLike[str], folder: Path) -> list[str] | None:
+    """Return the names leading from `folder` to `path`, or None when outside it."""
+    key = place_key(path)
+    root = place_key(folder)
+    if key == root:
+        return []
+    root = root.rstrip(os.sep) + os.sep
+    return key[len(root) :].split(os.sep) if key.startswith(root) else None
+
+
+def _index_elsewhere(data_home: Path, places: Sequence[Place]) -> list[str]:
+    """Name the index the settings put where a reset deletes nothing."""
+    found: list[str] = []
+    for place in places:
+        if place.kind != "index":
+            continue
+        if place.relative:
+            found.append(place.path)
+            continue
+        for path in (place.path, str(Path(place.path).parent / "lexical.db")):
+            below = _steps_below(path, data_home)
+            reached = below is not None and below[:1] != [os.path.normcase("models")]
+            if not reached and place_state(path) != "absent":
+                found.append(path)
+    return found
+
+
+def _described_link(path: Path) -> tuple[Path, str, PlaceState]:
+    return path, link_target(path) or "an unknown place", place_state(path)
+
+
+def _named_places(data_home: Path, places: Sequence[Place]) -> list[tuple[Place, list[str]]]:
+    """List the places below the data home that no entry of Cortex covers."""
+    found = []
+    for place in places:
+        below = None if place.relative else _steps_below(place.path, data_home)
+        if below is not None and not (below and made_by_cortex(below[0])):
+            found.append((place, below))
+    return found
+
+
+def reset_leftovers(environ: Mapping[str, str], config_path: Path) -> ResetLeftovers:
+    """Sort the data home for a reset from the present settings, however damaged."""
     override = environ.get(_INGESTION_CONFIG_VARIABLE, "").strip()
     ingestion = Path(override) if override else config_path.with_name(_INGESTION_CONFIG_NAME)
     places = own_places(environ, _read_leniently(config_path), _read_leniently(ingestion))
-    own = _own_files(places)
-    return foreign_entries(local_data_home(environ), own)
+    data_home = local_data_home(environ)
+    elsewhere = tuple(_index_elsewhere(data_home, places))
+    if not data_home.is_dir():
+        return ResetLeftovers(elsewhere=elsewhere)
+    entries: dict[str, Path] = {}
+    folders: dict[str, Path] = {}
+    links: dict[str, Path] = {}
+    named: set[str] = set()
+    for place, below in _named_places(data_home, places):
+        named.update(below[:1])
+        folder = Path(place.path)
+        # Nothing is deleted through a link; the link itself can go.
+        if any(is_link(parent) for parent in list(folder.parents)[: max(len(below) - 1, 0)]):
+            continue
+        if below and is_link(folder):
+            links[place_key(folder)] = entries[place_key(folder)] = folder
+            continue
+        try:
+            found = [Path(entry) for entry in cortex_entries(place)]
+        except OSError:
+            found = []
+        for entry in found:
+            steps = _steps_below(entry, data_home)
+            if not (steps and made_by_cortex(steps[0])):
+                entries[place_key(entry)] = entry
+        current = folder.parent if place.kind == "lock" else folder
+        while _steps_below(current, data_home):
+            folders[place_key(current)] = current
+            current = current.parent
+        if place.kind == "ingestion":
+            source = folder / _INGESTION_SOURCE_NAME
+            folders[place_key(source)] = source
+    foreign: list[Path] = []
+    held: list[Path] = []
+    for child in sorted(data_home.iterdir()):
+        if made_by_cortex(child.name):
+            if is_link(child) and os.path.normcase(child.name) != "models":
+                links[place_key(child)] = child
+        elif place_key(child) not in entries:
+            (held if os.path.normcase(child.name) in named else foreign).append(child)
+    return ResetLeftovers(
+        foreign=tuple(foreign),
+        named=tuple(held),
+        entries=tuple(entries.values()),
+        folders=tuple(folders[key] for key in sorted(folders, key=lambda k: -k.count(os.sep))),
+        links=tuple(_described_link(link) for link in links.values()),
+        elsewhere=elsewhere,
+    )
 
 
 def reset_refusal(
@@ -609,6 +686,6 @@ def reset_refusal(
             return refusal
     if _settings_are_valid(config_path, environ) or not data_home.is_dir():
         return None
-    for child in reset_leftovers(environ, config_path)[0]:
+    for child in reset_leftovers(environ, config_path).foreign:
         return _UNKNOWN_CONTENT_REFUSAL.format(path=child)
     return None

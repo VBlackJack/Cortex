@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 
+import filelock
 import pytest
 
 import config_command
@@ -31,6 +32,7 @@ import usage_metrics
 from folder_guard import CORTEX_DATA_ENTRIES, reset_refusal
 from ingestion.config import INGESTION_DIRECTORY_NAME
 from tests.test_setup_safety import _isolated_variables
+from tests.tree_tools import dead_drive, make_link, snapshot
 from user_config import CortexConfigError, load_user_config
 
 _NOTE = "my own words"
@@ -344,7 +346,8 @@ def test_a_reset_keeps_and_names_what_cortex_did_not_create(
     [line] = [line for line in out.splitlines() if "Kept (not created by Cortex)" in line]
     assert line.startswith("[WARN] ")
     assert str(note.parent) in line
-    assert (str(home.data_home / "indexes") in line) is nested
+    assert str(home.data_home / "indexes") not in line
+    assert not (home.data_home / "indexes").exists()
     assert str(home.data_home / "vectors") not in line
 
 
@@ -370,3 +373,200 @@ def test_a_folder_that_does_not_answer_does_not_stop_a_reset(
     home.write(home.settings(old))
     assert _reset(home, "--kb-path", str(home.outside)) == 0
     assert not home.index.exists()
+
+
+def _warnings(capsys: pytest.CaptureFixture[str]) -> list[str]:
+    return [line for line in capsys.readouterr().out.splitlines() if "[WARN]" in line]
+
+
+@pytest.mark.parametrize("data_home", ["present", "absent"])
+@pytest.mark.parametrize("index", ["present", "unreachable"])
+def test_a_reset_names_the_index_it_leaves_elsewhere(
+    home: _Home,
+    index: str,
+    data_home: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    if index == "unreachable" and os.name != "nt":
+        pytest.skip("only Windows has drive letters")
+    if data_home == "absent":
+        home.index.unlink()
+        home.index.parent.rmdir()
+        home.data_home.rmdir()
+    if index == "present":
+        chroma = home.root / "elsewhere" / "vectors"
+        chroma.mkdir(parents=True)
+        (chroma / "chroma.sqlite3").write_text("index", encoding="utf-8")
+        words = chroma.parent / "lexical.db"
+        words.write_text("words", encoding="utf-8")
+        named = [str(chroma), str(words)]
+    else:
+        named = [dead_drive() + "vectors"]
+    home.write(home.settings(home.outside, f"chroma_path = {json.dumps(named[0])}\n"))
+
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+
+    [line] = [line for line in _warnings(capsys) if "previous index" in line]
+    assert line.startswith("[WARN] The previous index was not deleted: ")
+    assert len(line) < 300
+    assert named[0][:40] in line
+    if index == "present":
+        assert Path(named[0], "chroma.sqlite3").is_file()
+        assert Path(named[1]).is_file()
+
+
+@pytest.mark.parametrize("target", ["live", "gone", "unreachable"])
+def test_a_reset_removes_a_link_and_says_where_the_content_is(
+    home: _Home, target: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if target == "unreachable" and os.name != "nt":
+        pytest.skip("only Windows has drive letters")
+    link = home.data_home / "chroma_db"
+    home.index.unlink()
+    link.rmdir()
+    elsewhere = home.root / "elsewhere"
+    elsewhere.mkdir()
+    if target == "unreachable":
+        elsewhere = Path(dead_drive() + "vectors")
+    make_link(link, elsewhere)
+    if target == "gone":
+        elsewhere.rmdir()
+    elif target == "live":
+        (elsewhere / "chroma.sqlite3").write_text("index", encoding="utf-8")
+    home.write(home.settings(home.outside))
+
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+
+    assert not os.path.lexists(link)
+    lines = [line for line in _warnings(capsys) if "link was removed" in line]
+    if target == "gone":
+        assert lines == []
+    else:
+        [line] = lines
+        assert str(elsewhere)[:40] in line and len(line) < 300
+        assert ("cannot be reached" in line) is (target == "unreachable")
+    if target == "live":
+        assert (elsewhere / "chroma.sqlite3").is_file()
+
+
+@pytest.mark.parametrize("setting", ["chroma_path", "data_root"])
+def test_a_reset_deletes_only_its_files_in_a_folder_the_settings_name(
+    home: _Home, setting: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = home.data_home / "mine"
+    ours = folder / ("chroma.sqlite3" if setting == "chroma_path" else "doc/current.json")
+    ours.parent.mkdir(parents=True)
+    ours.write_text("cortex", encoding="utf-8")
+    note = home.note(ours.parent)
+    value = json.dumps(str(folder))
+    if setting == "chroma_path":
+        home.write(home.settings(home.outside, f"chroma_path = {value}\n"))
+    else:
+        home.write(home.settings(home.outside))
+        home.config.with_name("ingestion.toml").write_text(
+            f"data_root = {value}\n", encoding="utf-8"
+        )
+
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+
+    assert not ours.exists()
+    assert note.read_text(encoding="utf-8") == _NOTE
+    [line] = [line for line in _warnings(capsys) if "Kept (not created by Cortex)" in line]
+    assert str(folder) in line
+
+
+def test_a_reset_deletes_an_index_that_is_the_data_home(
+    home: _Home, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (home.data_home / "chroma.sqlite3").write_text("index", encoding="utf-8")
+    home.write(home.settings(home.outside, f"chroma_path = {json.dumps(str(home.data_home))}\n"))
+
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+
+    assert not (home.data_home / "chroma.sqlite3").exists()
+    assert not any("Kept (not created" in line for line in _warnings(capsys))
+
+
+@pytest.mark.parametrize("source", ["setting", "variable"])
+def test_a_held_configured_write_lock_stops_a_reset(
+    home: _Home, source: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lock = home.root / "locks" / "w.lock"
+    lock.parent.mkdir()
+    extra = ""
+    if source == "setting":
+        extra = f"write_lock_path = {json.dumps(str(lock))}\n"
+    else:
+        monkeypatch.setenv("CORTEX_WRITE_LOCK_PATH", str(lock))
+    settings = home.write(home.settings(home.outside, extra))
+
+    with filelock.FileLock(str(lock)):
+        assert _reset(home, "--kb-path", str(home.outside)) == 1
+
+    assert home.index.exists()
+    assert home.config.read_bytes() == settings
+
+
+def test_a_documents_folder_that_is_gone_does_not_refuse_a_reset(home: _Home) -> None:
+    home.write(home.settings(home.data_home / "my-notes"))
+
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+
+    assert not home.index.exists()
+
+
+def test_a_new_folder_that_does_not_exist_yet_still_refuses_a_reset(home: _Home) -> None:
+    home.write(home.settings(home.outside))
+    new = load_user_config(
+        path=home.config,
+        environ={**os.environ, "CORTEX_KB_PATH": str(home.data_home / "new-notes")},
+    )
+
+    refusal = reset_refusal(os.environ, home.config, new_config=new)
+
+    assert refusal is not None and "new-notes" in refusal
+
+
+def test_damaged_settings_still_name_the_index_in_the_data_home(home: _Home) -> None:
+    vectors = home.data_home / "vectors"
+    vectors.mkdir()
+    (vectors / "chroma.sqlite3").write_text("index", encoding="utf-8")
+    home.write(
+        f'kb_path = "\\Notes\\q"\nchroma_path = "{vectors}"\nnot = valid = toml\n'
+    )
+
+    assert reset_refusal(os.environ, home.config) is None
+
+
+def test_a_reset_keeps_the_models_whatever_the_case_of_their_name(home: _Home) -> None:
+    if os.name != "nt":
+        pytest.skip("folder names differ by case on this system")
+    weights = home.note(home.data_home / "Models")
+    home.write(home.settings(home.outside))
+
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+
+    assert weights.is_file()
+
+
+def test_a_dead_service_folder_link_stops_neither_reset_nor_purge(home: _Home) -> None:
+    target = home.root / "gone"
+    target.mkdir()
+    make_link(home.data_home / "daemon", target)
+    target.rmdir()
+    home.write(home.settings(home.outside))
+
+    code, _report = purge_command.run_purge(
+        ["--yes", "--keep-config", "--keep-credentials"],
+        environ=dict(os.environ),
+        stop_daemon_fn=lambda _env: "not_running",
+    )
+    assert code == 0
+    assert not os.path.lexists(home.data_home / "daemon")
+
+    home.index.parent.mkdir(parents=True)
+    target.mkdir()
+    make_link(home.data_home / "daemon", target)
+    target.rmdir()
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+    assert not any(path.name == "daemon" for path in snapshot(home.root))
