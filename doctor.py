@@ -59,6 +59,7 @@ from index_metadata import (
     read_collection_metadata,
     read_passage_metadata,
 )
+from index_record import is_under
 from user_config import (
     CortexConfigError,
     CortexUserConfig,
@@ -81,13 +82,21 @@ MINIMUM_PYTHON_VERSION = (3, 11)
 SECTION_ROOTS_CHECK_ID = "config.section_roots"
 SECTION_FOLDER_CHECK_ID = "kb.section"
 CONFLUENCE_TOKEN_CHECK_ID = "confluence.token"
+UNREADABLE_CHECK_ID = "index.unreadable"
 _CLIENT_ENTRY_MISSING = "Cortex MCP entry is missing"
 _CLAUDE_ENTRY_MISSING = "User-scope Cortex entry is missing or unreadable"
 _CLAUDE_PROBE_COMMAND = "claude mcp get cortex"
 # How long a probe that ran out of time gets to hand over its pipes once killed.
 _PROBE_STOP_SECONDS = 2.0
 # The status notices that each get a check of their own.
-_STATUS_NOTICE_CHECKS = frozenset({"private_config_copy", "environment_override"})
+_STATUS_NOTICE_CHECKS = frozenset(
+    {
+        "private_config_copy",
+        "environment_override",
+        "confluence_settings_unreadable",
+        "confluence_pages_unreadable",
+    }
+)
 # The client probes and the MCP handshake, which run concurrently.
 _SUBPROCESS_PROBE_WORKERS = 2
 # Sort groups for log files, oldest content first.
@@ -650,22 +659,31 @@ def _section_folder_checks(config: CortexUserConfig) -> list[DiagnosticCheck]:
 
 def _confluence_token_checks(context: DoctorContext) -> list[DiagnosticCheck]:
     """Say when the declared Confluence token expires; the token is never read."""
+    path: Path | None = None
     try:
-        from confluence_writer.config import confluence_config_path, load_confluence_settings
+        from confluence_writer.config import (
+            confluence_config_path,
+            load_confluence_settings,
+            publishes_no_source,
+        )
 
         path = confluence_config_path(context.environ)
         if not path.is_file():
             return []
-        expires_at = load_confluence_settings(path=path, environ=context.environ).auth_expires_at
-        if expires_at is None:
+        settings = load_confluence_settings(path=path, environ=context.environ)
+        expires_at = settings.auth_expires_at
+        # Without any source, nothing uses the token.
+        if expires_at is None or publishes_no_source(settings):
             return []
         warning_days = _expiry_warning_days(context.environ)
     except Exception as exc:  # noqa: BLE001 -- report a failed diagnostic, never crash.
         return [
             _check(
                 CONFLUENCE_TOKEN_CHECK_ID,
-                "UNKNOWN",
+                "WARN",
                 f"The Confluence token date could not be read: {exc}",
+                unreadable=True,
+                path=str(path),
             )
         ]
     now = context.now()
@@ -747,14 +765,6 @@ def _data_home_check(context: DoctorContext, config: CortexUserConfig) -> Diagno
         legacy_path=str(legacy),
         target_path=str(target),
     )
-
-
-def _open_lexical_read_only(sqlite_path: Path) -> sqlite3.Connection:
-    """Open read-only while allowing SQLite to observe an existing WAL file."""
-    uri = sqlite_path.resolve().as_uri() + "?mode=ro"
-    connection = sqlite3.connect(uri, uri=True)
-    connection.execute("PRAGMA query_only = ON")
-    return connection
 
 
 def _inspect_index(
@@ -890,6 +900,8 @@ def _inspect_index(
     return checks, metadatas
 
 
+# The freshness statuses of a document that the index no longer matches.
+_DIFFERING_STATUSES = frozenset({"stale", "missing", "error"})
 # What each freshness status means, in the order they are reported.
 _FRESHNESS_WORDS = {
     "fresh": "up to date",
@@ -918,12 +930,18 @@ def _freshness_words(summary: Mapping[str, Any]) -> str:
 def _freshness_check(
     config: CortexUserConfig,
     metadatas: Sequence[dict[str, Any]],
+    unreachable: Sequence[str] = (),
 ) -> DiagnosticCheck:
+    """Compare the sources with the index.
+
+    ``unreachable`` holds what the status says cannot be read or is missing: when
+    every difference lies there, an update clears none of them.
+    """
     import freshness
 
     report = freshness.cortex_freshness_report(
         MetadataCollection(metadatas),
-        include_entries=False,
+        include_entries=True,
         emit_log=False,
         scope=freshness.FreshnessScope(
             kb_path=config.kb_path,
@@ -935,15 +953,20 @@ def _freshness_check(
         ),
     )
     summary = report.get("summary", {})
-    bad = sum(int(summary.get(key, 0)) for key in ("stale", "missing", "error"))
-    status = "WARN" if bad else "OK"
+    differing = [
+        entry["path"]
+        for entry in report.get("entries", [])
+        if entry["status"] in _DIFFERING_STATUSES
+    ]
+    explained = bool(differing) and all(is_under(path, unreachable) for path in differing)
     return _check(
         "freshness.summary",
-        status,
+        "WARN" if differing else "OK",
         _freshness_words(summary),
         summary=summary,
         entries_included=False,
         read_only=True,
+        **({"explained": True} if explained else {}),
     )
 
 
@@ -965,7 +988,7 @@ def _inspect_lexical_index(
             )
         ]
     try:
-        with closing(_open_lexical_read_only(path)) as connection:
+        with closing(open_read_only(path)) as connection:
             metadata = dict(connection.execute("SELECT key, value FROM meta"))
             count = int(connection.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
     except (OSError, sqlite3.Error) as exc:
@@ -1518,43 +1541,77 @@ def _section(section_id: str, title: str, checks: Sequence[DiagnosticCheck]) -> 
     }
 
 
-def _status_checks(context: DoctorContext) -> list[DiagnosticCheck]:
-    """Say whether the index is up to date, as ``cortex status`` does."""
+def _status_checks(context: DoctorContext) -> tuple[list[DiagnosticCheck], list[str]]:
+    """Say whether the index is up to date, as ``cortex status`` does.
+
+    Also return what cannot be read or is missing, for the freshness check.
+    """
     from index_status import (
+        COLLECTED_NOTICES,
         build_status,
-        folder_emptied,
         headline,
         notice_sentence,
-        walk_was_cut,
+        unknown_cause,
     )
 
+    unreadable_paths: list[str] = []
     try:
         report = build_status(
             context.environ,
             config_path=context.config_path,
             lock_probe=context.lock_probe,
+            unreadable_paths=unreadable_paths,
         )
     except Exception as exc:  # noqa: BLE001 -- report a failed diagnostic, never crash.
-        return [_check("index.up_to_date", "UNKNOWN", f"Status could not be read: {exc}")]
+        failed = _check(
+            "index.up_to_date",
+            "WARN",
+            f"Cortex could not check whether the index is up to date: {exc}",
+            status_failed=True,
+            path=str(context.config_path),
+        )
+        return [failed], []
     state = report["state"]
     statuses = {"current": "OK", "configuration_invalid": "SKIP"}
+    unreadable = report["unreadable"]
     # What changes the advice for an unknown state, named only when it applies.
-    causes = {"walk_cut": walk_was_cut(report), "folder_emptied": folder_emptied(report)}
+    details: dict[str, Any] = {}
+    cause = unknown_cause(report) if state == "unknown" else None
+    if cause in {"walk_cut", "folder_emptied"}:
+        details[cause] = True
+    elif cause == "unreadable" and unreadable["count"]:
+        details["explained_by"] = [UNREADABLE_CHECK_ID]
+    elif cause == "collected":
+        details["explained_by"] = sorted(f"index.{code}" for code in COLLECTED_NOTICES)
     checks = [
         _check(
             "index.up_to_date",
             statuses.get(state, "WARN"),
             headline(report),
             state=state,
-            **{name: True for name, applies in causes.items() if applies},
+            **details,
         )
     ]
+    if unreadable["count"]:
+        names = ", ".join(unreadable["samples"])
+        more = unreadable["count"] - len(unreadable["samples"])
+        if more:
+            names = f"{names} and {more} more"
+        checks.append(
+            _check(
+                UNREADABLE_CHECK_ID,
+                "WARN",
+                f"Cannot be read: {names}",
+                count=unreadable["count"],
+                samples=unreadable["samples"],
+            )
+        )
     checks.extend(
         _check(f"index.{notice['code']}", "WARN", notice_sentence(notice), path=notice["detail"])
         for notice in report["notices"]
         if notice["code"] in _STATUS_NOTICE_CHECKS
     )
-    return checks
+    return checks, [*unreadable_paths, *report["sections_missing"]]
 
 
 def run_doctor(context: DoctorContext | None = None) -> dict[str, Any]:
@@ -1583,6 +1640,7 @@ def run_doctor(context: DoctorContext | None = None) -> dict[str, Any]:
     index_checks: list[DiagnosticCheck] = []
     operational: list[DiagnosticCheck] = []
     index_metadata: list[dict[str, Any]] | None = None
+    status_checks, unreachable = _status_checks(current)
 
     if config is None:
         data_checks.append(
@@ -1655,7 +1713,7 @@ def run_doctor(context: DoctorContext | None = None) -> dict[str, Any]:
             )
         if kb_accessible and index_metadata is not None:
             try:
-                index_checks.append(_freshness_check(config, index_metadata))
+                index_checks.append(_freshness_check(config, index_metadata, unreachable))
             except Exception as exc:  # noqa: BLE001 -- report a failed diagnostic, never crash.
                 index_checks.append(
                     _check("freshness.summary", "FAIL", f"Freshness summary failed: {exc}")
@@ -1679,7 +1737,7 @@ def run_doctor(context: DoctorContext | None = None) -> dict[str, Any]:
             ]
         )
 
-    index_checks.extend(_status_checks(current))
+    index_checks.extend(status_checks)
     index_checks.append(_reranker_check(current))
     clients = clients_future.result()
     handshake = [handshake_future.result()]
@@ -1752,6 +1810,10 @@ _FIX_SETUP = "cortex setup"
 _FIX_INSTALL = "install Cortex again (from source: python -m pip install -e .)"
 _FIX_FOLDER = "restore the folder, or change kb_path in the configuration file"
 _FIX_WHEN_LESS_BUSY = "run cortex doctor again when the computer is less busy"
+_FIX_UNREADABLE = (
+    "open or replace these documents, or restore access to these folders, "
+    "then run: cortex sync"
+)
 _FIX_EMPTIED_FOLDER = (
     "check that the folder holds your documents, or change kb_path in the configuration file"
 )
@@ -1774,6 +1836,11 @@ def _fix_data_home(check: Mapping[str, Any]) -> str:
 
 def _fix_up_to_date(check: Mapping[str, Any]) -> str:
     details = check["details"]
+    if details.get("status_failed"):
+        return (
+            f"open {details['path']}, check that it is valid and saved as UTF-8, "
+            "then run cortex doctor again"
+        )
     state = details.get("state", "")
     # An update settles neither a folder too slow to check nor an emptied one.
     if state == "unknown" and details.get("walk_cut"):
@@ -1781,6 +1848,22 @@ def _fix_up_to_date(check: Mapping[str, Any]) -> str:
     if state == "unknown" and details.get("folder_emptied"):
         return _FIX_EMPTIED_FOLDER
     return {"no_folder": _FIX_SETUP, "folder_missing": _FIX_FOLDER}.get(state, _FIX_SYNC)
+
+
+def _fix_confluence_token(check: Mapping[str, Any]) -> str:
+    if check["details"].get("unreadable"):
+        return (
+            f"open {check['details']['path']}, correct it and save it as UTF-8, "
+            "then run cortex doctor again"
+        )
+    return "cortex confluence store-credential --expires YYYY-MM-DD"
+
+
+def _fix_chunks(check: Mapping[str, Any]) -> str:
+    # An update already succeeded: the folder has nothing to index.
+    if check["details"].get("nothing_to_index"):
+        return f"add Markdown or PDF documents to the folder, then run: {_FIX_SYNC}"
+    return _FIX_SYNC
 
 
 def _fix_write_lock(check: Mapping[str, Any]) -> str:
@@ -1848,10 +1931,10 @@ FIXES: dict[str, FixRule] = {
     "kb.configured": _fix_configured,
     "kb.accessible": _FIX_FOLDER,
     f"{SECTION_FOLDER_CHECK_ID}.*": _fix_section,
-    CONFLUENCE_TOKEN_CHECK_ID: "cortex confluence store-credential --expires YYYY-MM-DD",
+    CONFLUENCE_TOKEN_CHECK_ID: _fix_confluence_token,
     "data_home.migration": _fix_data_home,
     "index.present": _FIX_SYNC,
-    "index.chunks": _FIX_SYNC,
+    "index.chunks": _fix_chunks,
     "index.fingerprint": f"{_FIX_SYNC} (it explains how to rebuild the index)",
     "index.read": f"close your AI tools, then run: {_FIX_SYNC}",
     "index.up_to_date": _fix_up_to_date,
@@ -1860,6 +1943,11 @@ FIXES: dict[str, FixRule] = {
         "remove the CORTEX_KB_PATH variable if you did not set it on purpose"
     ),
     "freshness.summary": _FIX_SYNC,
+    UNREADABLE_CHECK_ID: _FIX_UNREADABLE,
+    "index.confluence_settings_unreadable": (
+        "correct the settings named above, then run cortex doctor again"
+    ),
+    "index.confluence_pages_unreadable": "check that the folder named above can be read",
     "lexical.index": _fix_lexical,
     "write_lock.state": _fix_write_lock,
     "reranker.runtime": _fix_reranker,
@@ -1959,6 +2047,22 @@ def _attention(checks: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
         and check["id"] not in CHECKS_WITHOUT_FIX
         and not _is_unconnected(check)
     ]
+    shown = {c["id"] for c in found}
+    # What explains why Cortex cannot tell, or why documents differ, has its own line.
+    found = [
+        c
+        for c in found
+        if not shown.intersection(c["details"].get("explained_by", ()))
+        and not (c["id"] == "freshness.summary" and c["details"].get("explained"))
+    ]
+    # After a successful update, an empty index is not something an update fills.
+    if any(c["id"] == "index.up_to_date" and c["status"] == "OK" for c in checks):
+        found = [
+            {**c, "details": {**c["details"], "nothing_to_index": True}}
+            if c["id"] == "index.chunks" and c["status"] == "WARN"
+            else c
+            for c in found
+        ]
     # A folder that is absent is already said by its own failure.
     if any(c["id"] in ("kb.configured", "kb.accessible") for c in found):
         found = [c for c in found if c["id"] != "index.up_to_date"]

@@ -60,6 +60,7 @@ from index_record import (
     parse_time,
     read_record,
     read_seen_files,
+    utf8_text,
 )
 from section_roots import locate_section
 from source_walk import walk_source_files
@@ -80,6 +81,10 @@ _WALK_STOP_GRACE_SECONDS = 1.0
 SAMPLE_LIMIT = 5
 # The folder holds no file any more: a sync keeps what was indexed from it.
 FOLDER_EMPTY_NOTICE = "folder_empty"
+# Collected pages that could not be checked: their settings, or what was collected.
+COLLECTED_SETTINGS_NOTICE = "confluence_settings_unreadable"
+COLLECTED_PAGES_NOTICE = "confluence_pages_unreadable"
+COLLECTED_NOTICES = frozenset({COLLECTED_SETTINGS_NOTICE, COLLECTED_PAGES_NOTICE})
 IS_WINDOWS = os.name == "nt"
 _KB_PATH_VARIABLE = "CORTEX_KB_PATH"
 # Where Windows keeps the private copies of the profile of packaged applications.
@@ -93,6 +98,15 @@ _VECTOR_PDF_SUFFIX = ".pdf"
 _INGESTION_VARIABLE_PREFIX = "CORTEX_INGESTION_"
 _INGESTION_CONFIG_NAME = "ingestion.toml"
 _INGESTION_DIRECTORY_NAME = "ingestion"
+
+
+class _CollectedUnreadable(Exception):
+    """Collected pages are in use and cannot be checked."""
+
+    def __init__(self, code: str, path: Path) -> None:
+        super().__init__(code)
+        self.code = code
+        self.path = str(path)
 
 
 @dataclass(frozen=True)
@@ -213,7 +227,8 @@ def _vectors_are_gone(chroma_path: Path) -> bool:
 def _read_index(chroma_path: Path) -> _Index:
     lexical_path = chroma_path.parent / LEXICAL_FILE_NAME
     if not lexical_path.is_file():
-        return _Index(present=(chroma_path / _CHROMA_SQLITE_NAME).is_file())
+        # A vector database without a passage is what an interrupted first run leaves.
+        return _Index(present=not _vectors_are_gone(chroma_path))
     try:
         uri = read_only_uri(lexical_path)
         with closing(sqlite3.connect(uri, uri=True, timeout=_SQLITE_TIMEOUT_SECONDS)) as link:
@@ -472,7 +487,10 @@ def _rebuild_reasons(index: _Index) -> list[str]:
 
 
 def _published_generation(environ: Mapping[str, str]) -> str | None:
-    """Return the generation the sync would index, None without collected pages."""
+    """Return the generation the sync would index, None without collected pages.
+
+    Raises _CollectedUnreadable when there are some and they cannot be checked.
+    """
     configured = (
         any(name.startswith(_INGESTION_VARIABLE_PREFIX) for name in environ)
         or user_config_path(environ).with_name(_INGESTION_CONFIG_NAME).exists()
@@ -481,20 +499,30 @@ def _published_generation(environ: Mapping[str, str]) -> str | None:
     if not configured:
         return None
     from config import INGESTION_DOCUMENT_SOURCE_KIND
-    from ingestion.config import IngestionConfigError, load_ingestion_settings
+    from ingestion.config import (
+        IngestionConfigError,
+        ingestion_config_path,
+        load_ingestion_settings,
+    )
     from ingestion.storage import IngestionStorage, IngestionStorageError
 
     try:
         settings = load_ingestion_settings(environ=environ)
+    except (IngestionConfigError, OSError) as exc:
+        _LOG.warning("ingestion_settings_unreadable reason=%s", exc)
+        raise _CollectedUnreadable(
+            COLLECTED_SETTINGS_NOTICE, ingestion_config_path(environ)
+        ) from exc
+    try:
         storage = IngestionStorage(
             settings.data_root,
             INGESTION_DOCUMENT_SOURCE_KIND,
             settings.retention_generations,
         )
         return storage.current_generation_id()
-    except (IngestionConfigError, IngestionStorageError, OSError) as exc:
+    except (IngestionStorageError, OSError) as exc:
         _LOG.warning("ingestion_state_unreadable reason=%s", exc)
-        return None
+        raise _CollectedUnreadable(COLLECTED_PAGES_NOTICE, settings.data_root) from exc
 
 
 # -- Notices -------------------------------------------------------------------
@@ -640,6 +668,30 @@ def _interrupted_at(record: IndexRecord) -> str | None:
     return _timestamp(record.attempt_started_at)
 
 
+def _collected_unreadable(report: Mapping[str, Any]) -> bool:
+    return any(item["code"] in COLLECTED_NOTICES for item in report["notices"])
+
+
+def _describe_collected(
+    report: dict[str, Any], record: IndexRecord, environ: Mapping[str, str]
+) -> None:
+    """Say whether collected pages wait to be indexed, or that it cannot be told."""
+    try:
+        published = _published_generation(environ)
+    except _CollectedUnreadable as exc:
+        report["notices"].append(_notice(exc.code, exc.path))
+        return
+    if published is None:
+        return
+    last = record.last_update
+    indexed = last.get("ingestion_generation") if last else None
+    report["confluence"] = {
+        "published": published,
+        "indexed": indexed,
+        "pending": last is not None and published != indexed,
+    }
+
+
 def _state(
     report: dict[str, Any], index: _Index, walk: _Walk, changes: _Changes | None
 ) -> str:
@@ -661,7 +713,13 @@ def _state(
         or (last is not None and not is_usable(last.get("result"), last.get("recommendation")))
     ):
         return "outdated"
-    if last is None or changes is None or changes.unverified or not walk.complete:
+    if (
+        last is None
+        or changes is None
+        or changes.unverified
+        or not walk.complete
+        or _collected_unreadable(report)
+    ):
         return "unknown"
     return "current"
 
@@ -672,6 +730,7 @@ def _describe_sources(
     index: _Index,
     environ: Mapping[str, str],
     walk_budget: float,
+    unreadable_paths: list[str] | None,
 ) -> None:
     """Walk the folder and fill everything that depends on what is in it."""
     walk = _walk_sources(config, walk_budget)
@@ -689,23 +748,20 @@ def _describe_sources(
             "added": len(changes.added),
             "modified": len(changes.modified),
             "removed": len(changes.removed),
-            "samples": samples[:SAMPLE_LIMIT],
+            "samples": [utf8_text(path) for path in samples[:SAMPLE_LIMIT]],
         }
     unreadable = _unreadable(index, walk)
-    report["unreadable"] = {"count": len(unreadable), "samples": unreadable[:SAMPLE_LIMIT]}
+    if unreadable_paths is not None:
+        unreadable_paths.extend(unreadable)
+    report["unreadable"] = {
+        "count": len(unreadable),
+        "samples": [utf8_text(path) for path in unreadable[:SAMPLE_LIMIT]],
+    }
     report["sections_missing"] = walk.missing_sections
     reasons = _rebuild_reasons(index)
     if reasons:
         report["rebuild"] = {"required": True, "reasons": reasons, "documents": len(walk.files)}
-    published = _published_generation(environ)
-    if published is not None:
-        last = index.record.last_update
-        indexed = last.get("ingestion_generation") if last else None
-        report["confluence"] = {
-            "published": published,
-            "indexed": indexed,
-            "pending": last is not None and published != indexed,
-        }
+    _describe_collected(report, index.record, environ)
     report["state"] = _state(report, index, walk, changes)
 
 
@@ -715,8 +771,13 @@ def build_status(
     config_path: Path | None = None,
     walk_budget: float = STATUS_WALK_BUDGET_SECONDS,
     lock_probe: Callable[[Path], tuple[str, int | None, str | None]] | None = None,
+    unreadable_paths: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Return the status report of the index for ``environ``. Writes nothing."""
+    """Return the status report of the index for ``environ``. Writes nothing.
+
+    ``unreadable_paths`` receives every location that could not be read, of which
+    the report only holds a few.
+    """
     report = _empty_report(datetime.now(UTC))
     config_file = user_config_path(environ) if config_path is None else config_path
     copy = _private_config_copy(config_file, environ)
@@ -746,7 +807,7 @@ def build_status(
     if not config.kb_path:
         report["state"] = "no_folder"
         return report
-    _describe_sources(report, config, index, environ, walk_budget)
+    _describe_sources(report, config, index, environ, walk_budget, unreadable_paths)
     return report
 
 
@@ -799,15 +860,30 @@ def walk_was_cut(report: Mapping[str, Any]) -> bool:
     return changes is not None and not changes["complete"]
 
 
-def _unknown_sentence(report: Mapping[str, Any]) -> str:
+def unknown_cause(report: Mapping[str, Any]) -> str:
+    """Return why Cortex cannot tell, which also decides what to advise."""
     if walk_was_cut(report):
-        reason = "the folder answers too slowly to be checked now"
-    elif folder_emptied(report):
-        reason = "the folder is empty, and what was indexed from it is kept"
-    elif report["sections_missing"] or report["unreadable"]["count"]:
-        reason = "some folders cannot be read"
-    else:
-        reason = "no complete update is on record"
+        return "walk_cut"
+    if folder_emptied(report):
+        return "folder_emptied"
+    if report["sections_missing"] or report["unreadable"]["count"]:
+        return "unreadable"
+    if _collected_unreadable(report):
+        return "collected"
+    return "no_record"
+
+
+_UNKNOWN_REASONS = {
+    "walk_cut": "the folder answers too slowly to be checked now",
+    "folder_emptied": "the folder is empty, and what was indexed from it is kept",
+    "unreadable": "some folders cannot be read",
+    "collected": "the collected Confluence pages cannot be checked",
+    "no_record": "no complete update is on record",
+}
+
+
+def _unknown_sentence(report: Mapping[str, Any]) -> str:
+    reason = _UNKNOWN_REASONS[unknown_cause(report)]
     return f"Cortex cannot tell whether the index is up to date: {reason}."
 
 
@@ -841,10 +917,20 @@ def notice_sentence(notice: Mapping[str, str]) -> str:
             f"{detail}"
         ),
         "update_interrupted": f"The update started at {detail} did not finish.",
+        COLLECTED_SETTINGS_NOTICE: (
+            "The settings of the collected Confluence pages cannot be read, so these "
+            f"pages were not checked. Correct {detail} or the CORTEX_INGESTION_ variables."
+        ),
+        COLLECTED_PAGES_NOTICE: (
+            f"The collected Confluence pages cannot be read, so they were not checked: {detail}"
+        ),
     }.get(notice["code"], f"{notice['code']}: {detail}")
 
 
 __all__ = [
+    "COLLECTED_NOTICES",
+    "COLLECTED_PAGES_NOTICE",
+    "COLLECTED_SETTINGS_NOTICE",
     "FOLDER_EMPTY_NOTICE",
     "IS_WINDOWS",
     "SAMPLE_LIMIT",
@@ -854,5 +940,6 @@ __all__ = [
     "folder_emptied",
     "headline",
     "notice_sentence",
+    "unknown_cause",
     "walk_was_cut",
 ]

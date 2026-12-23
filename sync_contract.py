@@ -19,11 +19,11 @@ import os
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict
 
-from index_record import LEXICAL_FILE_NAME
+from index_record import LEXICAL_FILE_NAME, utf8_text
 from untrusted_content import sanitize_inline_metadata
 
 SYNC_CLI_CONTRACT_VERSION: Literal[1] = 1
@@ -145,7 +145,8 @@ class SyncError(SyncContractModel):
 
     code: str
     phase: str
-    path: str | None
+    # Replaced where needed, to keep the report printable whatever a file is named.
+    path: Annotated[str, AfterValidator(utf8_text)] | None
 
 
 def problem_name(

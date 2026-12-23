@@ -178,7 +178,12 @@ def normalize_rfc3339(value: Any) -> str | None:
         return None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         return None
-    return parsed.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    try:
+        converted = parsed.astimezone(UTC)
+    except OverflowError:
+        # The first and last days Python can hold leave its range once in UTC.
+        return None
+    return converted.isoformat().replace("+00:00", "Z")
 
 
 def file_modified_time(timestamp: float) -> str | None:

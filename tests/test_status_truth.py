@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import sqlite3
@@ -26,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -40,6 +42,7 @@ import source_walk
 import status_command
 from chroma_client import create_persistent_client
 from index_contract import CHUNKING_CONTRACT_VERSION, COLLECTION_NAME
+from ingestion.storage import IngestionStorage
 from sync_contract import SyncError
 from sync_hash_aware import empty_sync_stats
 from tests.test_doctor import _checks, _context
@@ -841,3 +844,311 @@ def test_a_missing_section_of_many_documents_is_compared_quickly(
     assert changes is not None
     assert changes.removed == []
     assert taken < _COMPARE_BUDGET_SECONDS
+
+
+# -- Names, dates and settings that cannot be read ---------------------------------
+
+
+def _passages_of(installation: _Installation) -> None:
+    """Let the doctor read the passages the update published, not the stand-in file."""
+
+    def inspect(*_args: Any) -> tuple[list[Any], list[dict[str, Any]]]:
+        passages = [dict(item) for item in installation.collection.get()["metadatas"]]
+        status = "OK" if passages else "WARN"
+        count = doctor._check("index.chunks", status, "passages", count=len(passages))
+        return [count], passages
+
+    installation.monkeypatch.setattr(doctor, "_inspect_index", inspect)
+    installation.monkeypatch.setattr(doctor, "_inspect_lexical_index", lambda *_a, **_k: [])
+
+
+def _report(installation: _Installation) -> dict[str, Any]:
+    _passages_of(installation)
+    context = _context(installation.root / "doctor")
+    context.environ = installation.environ
+    context.config_path = installation.config_file
+    return doctor.run_doctor(context)
+
+
+def _attention_lines(installation: _Installation) -> str:
+    """The warnings of the doctor about the index, as a person reads them."""
+    report = _report(installation)
+    report["sections"] = [
+        section for section in report["sections"] if section["id"] in ("configuration", "index")
+    ]
+    return doctor.render_summary(report)
+
+
+def _settings(installation: _Installation, name: str, text: str) -> Path:
+    path = installation.config_file.with_name(name)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize(
+    "written", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-05:00"]
+)
+def test_a_date_that_cannot_be_converted_does_not_stop_the_update(
+    installation: _Installation, written: str
+) -> None:
+    installation.note("knowledge/first.md", f"---\ncreated: {written}\n---\n\n" + "words " * 40)
+
+    run = installation.sync()
+
+    assert (run.status, run.counters.published_files) == ("succeeded", 3)
+
+
+def test_a_filter_with_such_a_date_is_refused_like_any_other() -> None:
+    with pytest.raises(indexer.SearchArgumentError):
+        indexer._filter_timestamp("0001-01-01T00:00:00+01:00", field="date_from")
+
+
+def test_a_file_dated_outside_the_stored_range_is_recorded(
+    installation: _Installation,
+) -> None:
+    far = 10_500_000_000 * 1_000_000_000  # year 2302
+    os.utime(installation.kb / "knowledge" / "first.md", ns=(far, far))
+
+    run = installation.sync()
+
+    assert run.status == "succeeded"
+    assert installation.status()["state"] == "current"
+
+
+def test_a_time_the_record_cannot_hold_never_stops_the_update(
+    installation: _Installation,
+) -> None:
+    installation.sync()
+    previous = index_record.load_record(installation.lexical)
+    seen = index_record.SeenSources(files={"knowledge/first.md": (1, 2**63, "indexed")})
+    run = index_record.UpdateRun(
+        started_at=index_record.utc_now(),
+        result="succeeded",
+        recommendation="none",
+        section=None,
+        covered_sections=(),
+        chunking_version=CHUNKING_CONTRACT_VERSION,
+        embedding={},
+        configuration="",
+        ingestion_generation=None,
+        folder="",
+        seen=seen,
+    )
+
+    index_record.write_update(installation.lexical, previous, run)
+
+
+def test_a_name_utf8_cannot_hold_keeps_the_record_and_valid_json(
+    installation: _Installation,
+) -> None:
+    path = installation.kb / "knowledge" / "half\udc80.md"
+    path.write_bytes(b"\xff\xfe not utf-8")
+
+    run = installation.sync()
+    report = installation.status()
+
+    assert [error.code for error in run.errors] == ["extraction_failed"]
+    run.model_dump_json().encode("utf-8")
+    json.dumps(report, ensure_ascii=False).encode("utf-8")
+    assert index_record.load_record(installation.lexical).last_update is not None
+    assert report["changes"]["samples"] == ["knowledge/half?.md"]
+    assert "interrupted" not in status_command.render_text(report)
+
+
+@pytest.mark.parametrize("broken", ["settings", "pages"])
+def test_collected_pages_that_cannot_be_checked_are_not_called_up_to_date(
+    installation: _Installation, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    installation.sync()
+    path = _settings(installation, "ingestion.toml", "")
+    if broken == "settings":
+        path.write_text("this is not = = toml", encoding="utf-8")
+        code, named = "confluence_settings_unreadable", str(path)
+    else:
+
+        def refuse(_self: Any) -> str:
+            raise OSError(5, "Access is denied")
+
+        monkeypatch.setattr(IngestionStorage, "current_generation_id", refuse)
+        code = "confluence_pages_unreadable"
+        named = str(Path(installation.environ["LOCALAPPDATA"]) / "Cortex" / "ingestion")
+
+    report = installation.status()
+    text = status_command.render_text(report)
+    summary = _attention_lines(installation)
+
+    assert (report["state"], report["notices"]) == (
+        "unknown",
+        [{"code": code, "detail": named}],
+    )
+    assert "Up to date" not in text
+    assert named in text
+    assert "cortex sync" not in text
+    assert named in summary
+    assert "cortex sync" not in summary
+    assert "everything works" not in summary
+    assert summary.count("WARNING") == 1
+
+
+def test_a_status_that_fails_is_a_warning_of_the_doctor(
+    installation: _Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation.sync()
+
+    def fail(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(index_status, "build_status", fail)
+
+    summary = _attention_lines(installation)
+
+    assert "WARNING  Cortex could not check whether the index is up to date: broken" in summary
+    assert f"Fix: open {installation.config_file}," in summary
+
+
+def test_confluence_settings_that_cannot_be_read_are_a_warning(
+    installation: _Installation,
+) -> None:
+    installation.sync()
+    path = _settings(installation, "confluence.toml", "this is not = = toml")
+
+    summary = _attention_lines(installation)
+
+    assert "WARNING  The Confluence token date could not be read" in summary
+    assert f"Fix: open {path}, correct it" in summary
+    assert "store-credential" not in summary
+
+
+def test_an_expired_token_nothing_uses_is_not_reported(installation: _Installation) -> None:
+    installation.sync()
+    _settings(
+        installation,
+        "confluence.toml",
+        "schema_version = 2\nspaces = []\nauth_expires_at = 2020-01-01T00:00:00Z\n",
+    )
+
+    assert "confluence.token" not in _checks(_report(installation))
+
+
+def test_the_doctor_names_a_document_never_indexed_that_cannot_be_read(
+    installation: _Installation,
+) -> None:
+    (installation.kb / "knowledge" / "damaged.pdf").write_bytes(b"not a pdf")
+    installation.sync()
+
+    summary = _attention_lines(installation)
+
+    assert installation.status()["state"] == "current"
+    assert "WARNING  Cannot be read: knowledge/damaged.pdf" in summary
+    assert "open or replace these documents" in summary
+
+
+def test_the_doctor_explains_a_document_that_can_no_longer_be_read(
+    installation: _Installation,
+) -> None:
+    installation.sync()
+    (installation.kb / "knowledge" / "first.md").write_bytes(b"\xff\xfe not utf-8")
+    installation.sync()
+
+    summary = _attention_lines(installation)
+
+    assert "Cannot be read: knowledge/first.md" in summary
+    assert summary.count("WARNING") == 1
+
+
+def test_a_change_only_an_update_finds_stays_beside_the_unreadable_one(
+    installation: _Installation,
+) -> None:
+    installation.sync()
+    (installation.kb / "knowledge" / "first.md").write_bytes(b"\xff\xfe not utf-8")
+    installation.sync()
+    other = installation.kb / "knowledge" / "other.md"
+    before = other.stat()
+    other.write_bytes(other.read_bytes().replace(b"words", b"WORDS"))
+    os.utime(other, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    summary = _attention_lines(installation)
+
+    assert "changed since the last update" in summary
+    assert "Fix: cortex sync" in summary
+
+
+def test_the_doctor_names_a_folder_it_cannot_open(
+    installation: _Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation.note("knowledge/locked/a.md")
+    installation.sync()
+    _refuse_listing(monkeypatch, installation.kb / "knowledge" / "locked")
+    installation.sync()
+
+    summary = _attention_lines(installation)
+    text = status_command.render_text(installation.status())
+
+    assert "Cannot be read: knowledge/locked" in summary
+    assert "restore access" in summary
+    assert summary.count("WARNING") == 1
+    assert "Next:" not in text
+
+
+def test_the_doctor_names_a_few_and_counts_the_rest(installation: _Installation) -> None:
+    for number in range(index_status.SAMPLE_LIMIT + 2):
+        (installation.kb / "knowledge" / f"damaged{number}.pdf").write_bytes(b"not a pdf")
+    installation.sync()
+
+    assert "knowledge/damaged4.pdf and 2 more" in _attention_lines(installation)
+
+
+def test_a_missing_section_alone_explains_its_documents(installation: _Installation) -> None:
+    installation.sync()
+    shutil.rmtree(installation.kb / "projects")
+    installation.sync()
+
+    summary = _attention_lines(installation)
+
+    assert 'Section "projects": its folder is missing' in summary
+    assert "no longer on disk" not in summary
+
+
+def test_an_empty_folder_asks_for_documents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    installation = _whole_folder(tmp_path, monkeypatch)
+    installation.sync()
+
+    summary = _attention_lines(installation)
+
+    assert installation.status()["state"] == "current"
+    assert "add Markdown or PDF documents to the folder" in summary
+
+
+def test_an_empty_vector_database_alone_means_nothing_was_indexed(
+    installation: _Installation,
+) -> None:
+    installation.chroma.mkdir(parents=True)
+    with contextlib.closing(sqlite3.connect(installation.chroma / "chroma.sqlite3")) as link:
+        link.execute("CREATE TABLE collections (id TEXT, name TEXT)")
+
+    report = installation.status()
+
+    assert status_command.render_text(report).splitlines()[0] == (
+        "Nothing has been indexed yet."
+    )
+
+
+def test_the_doctor_opens_a_network_index_without_an_authority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    index = tmp_path / "lexical.db"
+    index.write_bytes(b"")
+    opened: list[str] = []
+
+    def connect(database: str, **_kwargs: Any) -> Any:
+        opened.append(database)
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr(Path, "as_uri", lambda _self: "file://server/share/lexical.db")
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
+    doctor._inspect_lexical_index(index, expected_contract_version="1", chroma_count=0)
+
+    assert [urlsplit(uri).netloc for uri in opened] == [""]

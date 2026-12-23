@@ -31,6 +31,10 @@ _MOUNT_POINT_REPARSE_TAG = 0xA0000003
 # Windows marks with both the folders it forbids listing: the profile junctions
 # (Documents\My Music and the like), System Volume Information and $RECYCLE.BIN.
 _PROTECTED_ATTRIBUTES = stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM
+# The record of an update stores the file time as a signed 64-bit integer, and a
+# file system can hold dates outside of it (1601, or after 2262).
+_MIN_STORED_TIME_NS = -(2**63)
+_MAX_STORED_TIME_NS = 2**63 - 1
 
 
 @dataclass(frozen=True)
@@ -114,7 +118,11 @@ def walk_source_files(
                             listed = Path(entry.path)
                             files.append(listed)
                             status = entry.stat()
-                            stats[listed] = (status.st_size, status.st_mtime_ns)
+                            modified = min(
+                                max(status.st_mtime_ns, _MIN_STORED_TIME_NS),
+                                _MAX_STORED_TIME_NS,
+                            )
+                            stats[listed] = (status.st_size, modified)
                     except OSError:
                         unreadable.append(Path(entry.path))
         except OSError:

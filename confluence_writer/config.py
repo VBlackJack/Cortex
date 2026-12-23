@@ -388,15 +388,22 @@ def _installed_console_path() -> Path | None:
     )
 
 
-def require_sync_settings(settings: ConfluenceSettings) -> None:
-    """Fail closed before a sync when required source settings are absent."""
-    # An explicit empty v2+ allowlist is a confirmed removal of all sources: it is
-    # published without any request, so it needs no connection setting.
-    if (
+def publishes_no_source(settings: ConfluenceSettings) -> bool:
+    """True when every source was removed on purpose.
+
+    An explicit empty v2+ allowlist is a confirmed removal of all sources: it is
+    published without any request, so it needs no connection setting.
+    """
+    return (
         not settings.spaces
         and settings.schema_version >= 2
         and "spaces" in settings.model_fields_set
-    ):
+    )
+
+
+def require_sync_settings(settings: ConfluenceSettings) -> None:
+    """Fail closed before a sync when required source settings are absent."""
+    if publishes_no_source(settings):
         return
     missing: list[str] = []
     if settings.base_url is None:

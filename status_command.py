@@ -28,10 +28,9 @@ from index_record import parse_time
 from index_status import (
     FOLDER_EMPTY_NOTICE,
     build_status,
-    folder_emptied,
     headline,
     notice_sentence,
-    walk_was_cut,
+    unknown_cause,
 )
 
 _NEXT_SYNC = "Next: cortex sync"
@@ -69,12 +68,17 @@ def _next_step(report: Mapping[str, Any]) -> str | None:
         return _NEXT_SETUP
     if state == "rebuild_required" and "embedding" in report["rebuild"]["reasons"]:
         return _NEXT_REBUILD
-    # A sync cannot settle an emptied folder, which keeps what was indexed, nor a
-    # folder that answers too slowly to be checked.
-    if report["update_in_progress"] or (
-        state == "unknown" and (folder_emptied(report) or walk_was_cut(report))
-    ):
+    if report["update_in_progress"]:
         return None
+    if state == "unknown":
+        # A sync cannot settle an emptied folder, which keeps what was indexed, a
+        # folder that answers too slowly, or settings that cannot be read. What
+        # cannot be opened already has its own advice.
+        cause = unknown_cause(report)
+        if cause in {"walk_cut", "folder_emptied", "collected"} or (
+            cause == "unreadable" and not report["sections_missing"]
+        ):
+            return None
     return _NEXT_SYNC if state in {"outdated", "never", "rebuild_required", "unknown"} else None
 
 

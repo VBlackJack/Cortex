@@ -57,7 +57,7 @@ EMBEDDING_KEYS = ("embedding_model", "fastembed_version", "pooling")
 # A run with one of these recommendations left the index behind its sources.
 _UNFINISHED_RECOMMENDATIONS = frozenset({"retry_sync", "repair_lexical"})
 _SQLITE_TIMEOUT_SECONDS = 5.0
-_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError)
+_ERRORS = (sqlite3.Error, OSError, ValueError, TypeError, OverflowError)
 _CREATE_SEEN_TABLE = (
     f"CREATE TABLE IF NOT EXISTS {SEEN_TABLE} ("
     "path TEXT PRIMARY KEY NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, "
@@ -100,6 +100,15 @@ class SeenSources:
 
     def could_not_see(self, path: str) -> bool:
         return path in self.unseen_paths or is_under(path, self.unseen_folders)
+
+
+def utf8_text(text: str) -> str:
+    """Return ``text`` with what UTF-8 cannot encode replaced.
+
+    A Windows file name may hold half of a surrogate pair, which neither SQLite
+    nor a JSON output accepts.
+    """
+    return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
 def is_under(path: str, folders: Sequence[str]) -> bool:
@@ -257,10 +266,14 @@ class _SeenChange:
             and not (self.keep_unseen and self.seen.could_not_see(path))
         ]
         link.executemany(f"DELETE FROM {SEEN_TABLE} WHERE path = ?", gone)
-        link.executemany(
-            f"INSERT OR REPLACE INTO {SEEN_TABLE} VALUES (?, ?, ?, ?, ?)",
-            [(path, *values, self.chunking_version) for path, values in self.seen.files.items()],
-        )
+        rows = []
+        for path, values in self.seen.files.items():
+            # One such name must not lose the record of the whole update.
+            if utf8_text(path) != path:
+                _LOG.warning("index_record_path_left_out path=%s", ascii(path))
+                continue
+            rows.append((path, *values, self.chunking_version))
+        link.executemany(f"INSERT OR REPLACE INTO {SEEN_TABLE} VALUES (?, ?, ?, ?, ?)", rows)
 
 
 def _store(path: Path, values: Mapping[str, object], change: _SeenChange | None = None) -> None:
@@ -367,6 +380,7 @@ __all__ = [
     "read_record",
     "read_seen_files",
     "utc_now",
+    "utf8_text",
     "write_attempt",
     "write_update",
 ]
