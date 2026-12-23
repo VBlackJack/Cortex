@@ -627,3 +627,100 @@ def test_installer_hands_cortex_setup_an_existing_absolute_folder() -> None:
     ]
     assert "KnowledgeBasePath := SelectedKnowledgeBasePath;" in prepare
     assert "ForceDirectories(KnowledgeBasePath)" in prepare
+
+
+def _setup_prefix(script: str, name: str) -> str:
+    found = re.search(rf"^\s*{name} = '([^']*)';", script, re.MULTILINE)
+    assert found is not None, name
+    return found.group(1)
+
+
+def test_installer_reads_the_lines_cortex_setup_prints(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    result = setup_wizard.SetupResult(
+        config_created=False,
+        indexed=False,
+        index_error=None,
+        client_results=[
+            setup_config.ClientResult("cursor", "SKIP", "client not installed"),
+            setup_config.ClientResult("vscode", "FAIL", "access is denied"),
+            setup_config.ClientResult("codex", "SKIP", "unreadable file"),
+        ],
+        reset=True,
+    )
+    setup_wizard._render_result(result, settings_problem="bad file")
+    lines = capsys.readouterr().out.splitlines()
+    setup_wizard._render_result(result)
+    plain = capsys.readouterr().out.splitlines()
+
+    def starting(name: str, output: list[str] = lines) -> list[str]:
+        prefix = _setup_prefix(script, name)
+        return [line for line in output if line.startswith(prefix)]
+
+    assert starting("SetupResetDoneLine") == [setup_wizard.RESET_DONE_LINE]
+    assert starting("SetupFailPrefix") == ["[FAIL] vscode: access is denied"]
+    assert starting("SetupWarnPrefix") == ["[WARN] bad file"]
+    assert starting("SetupNotInstalledPrefix") == [
+        "[SKIP not installed] cursor: client not installed"
+    ]
+    assert starting("SetupSkipPrefix") == [
+        "[SKIP] index skipped: the settings cannot be read",
+        "[SKIP not installed] cursor: client not installed",
+        "[SKIP] codex: unreadable file",
+    ]
+    assert _setup_prefix(script, "SetupNoIndexLine") == setup_wizard.NO_INDEX_LINE
+    assert setup_wizard.NO_INDEX_LINE in plain
+
+
+def test_installer_shows_why_setup_failed_and_what_it_left_out() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    run = _between(script, "function ExecCortexSetup", "procedure RunProfileApply")
+    failure = _between(script, "procedure ReportSetupFailure", "procedure RunCortexSetup")
+    remark = _between(script, "function IsSetupRemark", "function SetupLines")
+    finished = _between(script, "procedure CurPageChanged", "procedure DeinitializeSetup")
+
+    assert "ExecAndCaptureOutput(" in run
+    # Without a capture the exit code alone still decides.
+    assert "except" in run and "Result := Exec(" in run
+    assert "LogSetupLines(Output.StdOut);" in run
+    assert "SetupRemarks := SetupLines(Output.StdOut, False);" in run
+    assert "if ResetConfiguration and not Reset then" in failure
+    assert "Reset := ResetWasDone(Output.StdOut);" in failure
+    assert "not StartsWith(SetupNotInstalledPrefix, Line)" in remark
+    assert "(Line <> SetupNoIndexLine)" in remark
+    assert "CustomMessage('SetupNotes')" in finished
+
+
+def test_installer_page_choice_wins_over_the_reset_switch() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    requested = _between(
+        script, "function ResetConfigurationRequested", "function KeepExistingConfiguration"
+    )
+
+    assert (
+        "if (not WizardSilent) and ExistingConfigDetected then\n"
+        "    Result := ReinstallPage.SelectedValueIndex = 1\n"
+        "  else\n"
+        "    Result := CommandLineSwitchPresent('RESETCONFIG');"
+    ) in requested
+
+
+def test_installer_refuses_a_documents_folder_in_the_data_home_before_installing() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    click = _between(script, "function NextButtonClick", "function RunCortexDaemonStop")
+
+    assert "(CurPageID = KnowledgeBasePage.ID) and ResetConfigurationRequested" in click
+    assert "InsideCortexDataFolder(SelectedKnowledgeBasePath)" in click
+    assert click.index("InsideCortexDataFolder") < click.index("CurPageID <> SectionsPage.ID")
+
+
+def test_installer_says_closed_sessions_without_a_number() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    messages = re.findall(r"^\w+\.SessionsClosed=(.*)$", script, re.MULTILINE)
+
+    assert len(messages) == 2
+    assert not any("%1" in message for message in messages)
+    # The number stays in the Setup log.
+    assert "Log('Cortex sessions closed: ' + IntToStr(GuardClosedSessions));" in script

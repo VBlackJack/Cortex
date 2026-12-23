@@ -112,7 +112,7 @@ def _other_folders(config: CortexUserConfig, documents: Path) -> list[str]:
     return sorted(
         child.name
         for child in children
-        if child.is_dir()
+        if os.path.isdir(child)
         and not child.name.startswith(".")
         and child.name not in config.excluded_dirs
         and os.path.normcase(child.name) not in searched
@@ -132,7 +132,7 @@ def _render_list(config: CortexUserConfig) -> str:
     state_width = len(_STATE_MISSING) + _COLUMN_GAP
     for name in names:
         location = locate_section(documents, name, config.section_roots)
-        present = location.directory.is_dir()
+        present = os.path.isdir(location.directory)
         state = _STATE_SEARCHED if present else _STATE_MISSING
         path = str(location.directory) if location.mounted or not present else ""
         lines.append(f"{_INDENT}{name:<{width}}{state:<{state_width}}{path}".rstrip())
@@ -227,7 +227,7 @@ def _add(
             )
             raise _Refused(f"There is no folder named {name} under {documents}.\n{available}")
         name = match
-    elif not Path(folder).is_absolute() or not Path(folder).is_dir():
+    elif not Path(folder).is_absolute() or not os.path.isdir(folder):
         raise _Refused(f"--folder must be the absolute path of an existing folder: {folder}")
     write_section_list_cas(
         user_config_path(environ),

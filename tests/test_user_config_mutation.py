@@ -168,3 +168,31 @@ def test_malformed_hash_fails_before_filesystem_mutation(
         )
 
     assert not path.parent.exists()
+
+
+def test_the_damaged_file_survives_the_changes_after_a_rebuild(tmp_path: Path) -> None:
+    path = tmp_path / "Cortex" / "config.toml"
+    path.parent.mkdir(parents=True)
+    damaged = b"schema_version = 1\nthis is not valid TOML [\n"
+    path.write_bytes(damaged)
+
+    rebuilt = write_user_config_cas(
+        path,
+        kb_path=str(tmp_path / "first"),
+        expected_hash=hashlib.sha256(damaged).hexdigest(),
+        environ={},
+    )
+    later = write_user_config_cas(
+        path,
+        kb_path=str(tmp_path / "second"),
+        expected_hash=rebuilt.current.content_hash,
+        environ={},
+    )
+
+    kept = rebuilt.invalid_backup
+    assert kept is not None and kept.name.startswith("config.toml.")
+    assert kept.name.endswith(".invalid.bak")
+    assert kept.read_bytes() == damaged
+    # An ordinary change makes no dated copy: they would pile up.
+    assert later.invalid_backup is None
+    assert list(path.parent.glob("*.invalid.bak")) == [kept]

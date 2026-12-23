@@ -35,6 +35,7 @@ from pathlib import Path
 import filelock
 
 import setup_config
+from folder_guard import documents_inside, reset_refusal, same_folder
 from index_contract import ROOT_SECTION
 from section_roots import locate_section
 from setup_config import (
@@ -62,16 +63,26 @@ from sync_contract import (
     SyncReport,
     classify_sync_error,
 )
-from user_config import CortexConfigError, load_user_config, local_data_home
+from user_config import (
+    CortexConfigError,
+    CortexUserConfig,
+    load_user_config,
+    local_data_home,
+    user_config_path,
+)
 from user_config_mutation import (
+    INVALID_BACKUP_SUFFIX,
     UserConfigMutationError,
     UserConfigSnapshot,
     read_user_config_snapshot,
-    user_config_backup_path,
     write_user_config_cas,
 )
 
 __all__ = ["DocumentCount", "SetupPlan", "SetupResult", "run_setup", "main"]
+
+# The installer reads these lines of the output: keep it in step with them.
+RESET_DONE_LINE = "[OK] previous config and generated index reset (model payload kept)"
+NO_INDEX_LINE = "[SKIP] index skipped (--no-index)"
 
 logger = logging.getLogger("cortex.setup")
 
@@ -245,21 +256,12 @@ def _prompt_index(
     return answer.casefold() not in {"n", "no"}
 
 
-def _same_folder(left: str, right: str) -> bool:
-    # A relative folder is another place for each program that reads it.
-    if not (Path(left).is_absolute() and Path(right).is_absolute()):
-        return False
-    return os.path.normcase(os.path.realpath(left)) == os.path.normcase(
-        os.path.realpath(right)
-    )
-
-
 def _broad_location(folder: str) -> str | None:
     """Name the location when a folder is too broad to be indexed unasked."""
     resolved = Path(os.path.realpath(folder))
     if resolved == resolved.parent:
         return "a whole drive"
-    if _same_folder(folder, str(Path.home())):
+    if same_folder(folder, str(Path.home())):
         return "your whole user profile"
     return None
 
@@ -294,8 +296,8 @@ def _existing_settings(
         f"{snapshot.error}\n{correct}\n"
         f"Or rebuild it: cortex config set --kb-path {folder}\n"
         "The rebuilt file searches only the default section folders; your other "
-        "settings are lost, and the old file is kept in "
-        f"{user_config_backup_path(config_path)}."
+        "settings are lost, and the old file is kept as "
+        f"{config_path}.<date and time>{INVALID_BACKUP_SUFFIX}."
     )
 
 
@@ -309,7 +311,7 @@ def _report_existing_configuration(
     configured = snapshot.config.kb_path if snapshot.config is not None else None
     if not configured:
         return
-    if kb_arg and not _same_folder(kb_arg, configured):
+    if kb_arg and not same_folder(kb_arg, configured):
         output_fn(
             "[WARN] --kb-path was not applied: a configuration already exists. "
             f"Folder in use: {env_kb or configured}. To change it, run: "
@@ -336,7 +338,7 @@ def _warn_relative_environment(env_kb: str, output_fn: OutputFn) -> None:
 
 
 def _warn_environment_override(env_kb: str, configured: str, output_fn: OutputFn) -> None:
-    if env_kb and not _same_folder(env_kb, configured):
+    if env_kb and not same_folder(env_kb, configured):
         output_fn(
             f"[WARN] CORTEX_KB_PATH is set to {env_kb}. It wins over the configuration "
             f"folder {configured} for every program that sees this variable."
@@ -349,13 +351,23 @@ def _accept_folder(
     assume_yes: bool,
     input_fn: InputFn,
     output_fn: OutputFn,
+    data_home: Path | None = None,
 ) -> bool:
-    """Check one candidate folder; False asks for another one."""
+    """Check one candidate folder; False asks for another one.
+
+    ``data_home`` is given when a reset is to delete what that folder holds.
+    """
     if not Path(folder).is_dir():
         message = f"The knowledge-base folder does not exist: {folder}."
         if assume_yes:
             raise CortexConfigError(f"{message} Nothing was written.")
         output_fn(f"[WARN] {message}")
+        return False
+    refusal = None if data_home is None else documents_inside(folder, data_home)
+    if refusal is not None:
+        if assume_yes:
+            raise CortexConfigError(refusal)
+        output_fn(f"[WARN] {refusal}")
         return False
     location = _broad_location(folder)
     if location is None:
@@ -397,10 +409,15 @@ def _choose_knowledge_base(
         if not requested and env_kb:
             _warn_relative_environment(env_kb, output_fn)
             return None
+    data_home = local_data_home(os.environ) if reset else None
     given = typed or env_kb
     candidate = full_folder_path(given) if given else ""
     while not candidate or not _accept_folder(
-        candidate, assume_yes=assume_yes, input_fn=input_fn, output_fn=output_fn
+        candidate,
+        assume_yes=assume_yes,
+        input_fn=input_fn,
+        output_fn=output_fn,
+        data_home=data_home,
     ):
         if assume_yes:
             raise CortexConfigError(
@@ -470,6 +487,16 @@ def _default_index() -> SyncReport:
     return sync_report(section=None, verbose=True)
 
 
+def _refuse_reset(
+    environ: Mapping[str, str],
+    config_path: Path,
+    new_config: CortexUserConfig | None = None,
+) -> None:
+    refusal = reset_refusal(environ, config_path, new_config=new_config)
+    if refusal is not None:
+        raise CortexConfigError(refusal)
+
+
 def _check_new_settings(plan: SetupPlan, python_exe: str) -> None:
     """Refuse a wrong choice while the present settings and index still exist."""
     values = dict(os.environ)
@@ -481,6 +508,8 @@ def _check_new_settings(plan: SetupPlan, python_exe: str) -> None:
     config = resolve_new_config(values, config_path=setup_config.CORTEX_CONFIG_PATH)
     if plan.clients and plan.clients.strip().lower() != "registered":
         parse_client_selection(plan.clients, client_registry(python_exe))
+    # Before the section folders are created, and before anything is stopped.
+    _refuse_reset(os.environ, setup_config.CORTEX_CONFIG_PATH, config)
     if folder:
         create_section_folders(config, values)
 
@@ -497,6 +526,8 @@ def _stop_service_and_reset() -> ResetResult:
     from purge_command import _default_stop_daemon, _probe_active_locks
 
     environ = dict(os.environ)
+    # Checked again next to the deletion, so that no caller can skip it.
+    _refuse_reset(environ, user_config_path(environ))
     print("Stopping the shared Cortex service...")
     # The answer is not trusted: only the locks say whether anything still runs.
     _default_stop_daemon(environ)
@@ -560,6 +591,34 @@ def run_setup(
     if plan.reset:
         _check_new_settings(plan, python_exe)
         reset_fn()
+    try:
+        return _set_up(
+            plan,
+            python_exe,
+            init_fn=init_fn,
+            index_fn=index_fn,
+            register_fn=register_fn,
+            count_fn=count_fn,
+            output_fn=output_fn,
+        )
+    except Exception:
+        if plan.reset:
+            # No summary follows: the reader must still learn that the reset ran.
+            output_fn(RESET_DONE_LINE)
+        raise
+
+
+def _set_up(
+    plan: SetupPlan,
+    python_exe: str,
+    *,
+    init_fn: InitFn,
+    index_fn: IndexFn,
+    register_fn: RegisterFn,
+    count_fn: CountFn,
+    output_fn: OutputFn,
+) -> SetupResult:
+    """Initialize, register and index, once any reset is done."""
     environ = (
         None if plan.kb_path is None else {**os.environ, "CORTEX_KB_PATH": plan.kb_path}
     )
@@ -676,7 +735,7 @@ def _render_result(
 ) -> None:
     print("\n=== Cortex setup ===")
     if result.reset:
-        print("[OK] previous config and generated index reset (model payload kept)")
+        print(RESET_DONE_LINE)
     config_label = "OK" if result.config_created else "INFO"
     config_state = "created" if result.config_created else "already present"
     print(f"[{config_label}] config {config_state}")
@@ -692,7 +751,7 @@ def _render_result(
     elif settings_problem is not None:
         print("[SKIP] index skipped: the settings cannot be read")
     else:
-        print("[SKIP] index skipped (--no-index)")
+        print(NO_INDEX_LINE)
     for result_item in result.client_results:
         label = client_result_label(result_item)
         print(f"[{label}] {result_item.client}: {result_item.message}")
@@ -795,6 +854,9 @@ def _guided_setup(
     input_fn: InputFn,
     output_fn: OutputFn,
 ) -> int:
+    if args.reset:
+        # Said before the question, not after the person has agreed.
+        _refuse_reset(os.environ, setup_config.CORTEX_CONFIG_PATH)
     reset = _confirm_reset(
         args.reset,
         assume_yes=args.yes,

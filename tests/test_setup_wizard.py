@@ -32,6 +32,9 @@ def _isolated_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     """Keep every test away from the configuration and documents of this computer."""
     monkeypatch.setattr(setup_config, "CORTEX_CONFIG_PATH", tmp_path / "config.toml")
     monkeypatch.setenv("CORTEX_KB_PATH", str(tmp_path))
+    # A reset reads the data home: never the one of this computer.
+    for name in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME"):
+        monkeypatch.setenv(name, str(tmp_path / "isolated" / name.lower()))
 
 
 def _ok(client: str = "claude-desktop") -> setup_config.ClientResult:

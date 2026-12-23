@@ -23,6 +23,7 @@ import re
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import filelock
@@ -46,6 +47,10 @@ _LOG = logging.getLogger("cortex.user_config_mutation")
 _LOG.addHandler(logging.NullHandler())
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _CONFIG_ENV_PREFIX = "CORTEX_"
+# A rebuild keeps the damaged bytes beside the file, under a name no later
+# change writes again.
+INVALID_BACKUP_SUFFIX = ".invalid.bak"
+_INVALID_BACKUP_TIME_FORMAT = "%Y%m%dT%H%M%S%fZ"
 
 
 class UserConfigMutationError(RuntimeError):
@@ -88,6 +93,8 @@ class UserConfigMutationResult:
     changed: bool
     backup_written: bool
     rebuilt_from_defaults: bool
+    # The dated copy of the damaged file, after a rebuild only.
+    invalid_backup: Path | None = None
 
 
 def user_config_mutation_lock_path(path: Path) -> Path:
@@ -100,6 +107,11 @@ def user_config_backup_path(path: Path) -> Path:
     """Return the exact previous-byte backup path beside the TOML file."""
     target = Path(path)
     return target.with_name(target.name + CONFIG_BACKUP_SUFFIX)
+
+
+def _invalid_backup_path(target: Path) -> Path:
+    stamp = datetime.now(UTC).strftime(_INVALID_BACKUP_TIME_FORMAT)
+    return target.with_name(f"{target.name}.{stamp}{INVALID_BACKUP_SUFFIX}")
 
 
 def _file_environment(environ: Mapping[str, str] | None) -> dict[str, str]:
@@ -539,6 +551,16 @@ def _mutate_user_config_cas(
             config_temporary = _write_temporary(target, rendered, suffix=".tmp")
             _validate_rendered(config_temporary, requested, environ=values)
             backup_written = previous.content is not None
+            invalid_backup: Path | None = None
+            if rebuilt_from_defaults and previous.content is not None:
+                invalid_backup = _invalid_backup_path(target)
+                backup_temporary = _write_temporary(
+                    invalid_backup,
+                    previous.content,
+                    suffix=".tmp",
+                )
+                os.replace(backup_temporary, invalid_backup)
+                backup_temporary = None
             if previous.content is not None:
                 backup = user_config_backup_path(target)
                 backup_temporary = _write_temporary(
@@ -567,6 +589,7 @@ def _mutate_user_config_cas(
                 changed=True,
                 backup_written=backup_written,
                 rebuilt_from_defaults=rebuilt_from_defaults,
+                invalid_backup=invalid_backup,
             )
     except filelock.Timeout as exc:
         _LOG.warning(
@@ -582,6 +605,7 @@ def _mutate_user_config_cas(
 
 
 __all__ = [
+    "INVALID_BACKUP_SUFFIX",
     "UserConfigConflictError",
     "UserConfigInvalidBaseError",
     "UserConfigLockedError",

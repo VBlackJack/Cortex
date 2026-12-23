@@ -112,6 +112,9 @@ english.PathFailed=Cortex could not add its application folder to your user PATH
 english.EnvironmentFailed=Cortex could not pass the selected knowledge base folder to the setup process.
 english.DirectoryFailed=Cortex could not create the selected knowledge base folder:
 english.ResetFailed=Cortex could not reset its configuration and generated index. Close every AI application using Cortex, then run the installer again.
+english.ResetFailedBecause=Cortex could not reset its configuration and generated index:
+english.SetupNotes=Setup finished with these remarks:
+english.DocumentsInDataFolder=The documents folder is inside the Cortex data folder (%1). Move it, then try again. Nothing was deleted.
 english.UnregisterFailed=Cortex could not remove every MCP client entry. The uninstall will continue; review the client configurations manually.
 english.CompanionCleanupFailed=Cortex Companion could not safely remove its owned ingestion task. The uninstall will continue; review Task Scheduler manually.
 english.ProfileInvalid=The /PROFILE path must not contain double quotes.
@@ -158,6 +161,9 @@ french.PathFailed=Cortex n'a pas pu ajouter son dossier d'application au PATH ut
 french.EnvironmentFailed=Cortex n'a pas pu transmettre le dossier de base de connaissances au processus de configuration.
 french.DirectoryFailed=Cortex n'a pas pu créer le dossier de base de connaissances sélectionné :
 french.ResetFailed=Cortex n'a pas pu réinitialiser sa configuration et son index généré. Fermez toutes les applications IA utilisant Cortex, puis relancez l'installeur.
+french.ResetFailedBecause=Cortex n'a pas pu réinitialiser sa configuration et son index généré :
+french.SetupNotes=La configuration s'est terminée avec les remarques suivantes :
+french.DocumentsInDataFolder=Le dossier de documents se trouve dans le dossier de données de Cortex (%1). Déplacez-le, puis réessayez. Rien n'a été supprimé.
 french.UnregisterFailed=Cortex n'a pas pu retirer toutes les entrées des clients MCP. La désinstallation continue ; vérifiez manuellement les configurations clientes.
 french.CompanionCleanupFailed=Cortex Companion n'a pas pu retirer de façon sûre sa tâche d'ingestion détenue. La désinstallation continue ; vérifiez manuellement le Planificateur de tâches.
 french.ProfileInvalid=Le chemin /PROFILE ne doit pas contenir de guillemets doubles.
@@ -180,7 +186,7 @@ english.UpgradeBlockedItem=Setup could not replace %1 because it is in use. Clos
 english.UpgradeRestored=The previous version is back in place.
 english.UpgradeBlockedProgram=Still running: %1 (process %2).
 english.UpgradeRestoreFailed=Setup could not put the previous version back completely. Restart the computer, then run Setup again.
-english.SessionsClosed=Setup closed %1 Cortex sessions: restart your open AI applications to use Cortex again.
+english.SessionsClosed=Setup closed the open Cortex sessions: restart your AI applications to use Cortex again.
 french.PackagedAppRefused=L'installeur a été lancé depuis une autre application : Cortex serait installé à un endroit que les autres programmes ne voient pas. Fermez l'installeur, puis lancez-le depuis l'Explorateur de fichiers.
 french.IndexUpdateRunning=Cortex est en train de mettre à jour vos documents. Relancez l'installeur quand la mise à jour est terminée.
 french.UninstallIndexUpdateRunning=Cortex est en train de mettre à jour vos documents. Désinstaller quand même ?
@@ -188,7 +194,7 @@ french.UpgradeBlockedItem=L'installeur n'a pas pu remplacer %1, qui est en cours
 french.UpgradeRestored=La version précédente est de nouveau en place.
 french.UpgradeBlockedProgram=Encore en cours d'exécution : %1 (processus %2).
 french.UpgradeRestoreFailed=L'installeur n'a pas pu remettre entièrement la version précédente. Redémarrez l'ordinateur, puis relancez l'installeur.
-french.SessionsClosed=L'installeur a fermé %1 sessions Cortex : redémarrez vos applications IA ouvertes pour utiliser de nouveau Cortex.
+french.SessionsClosed=L'installeur a fermé les sessions Cortex ouvertes : redémarrez vos applications d'IA pour utiliser de nouveau Cortex.
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\Cortex\daemon"
@@ -224,7 +230,22 @@ Filename: "{app}\Companion\CortexCompanion.exe"; Description: "{cm:LaunchProgram
 #include "setup-environment.iss"
 #include "section-list.iss"
 
+const
+  { The lines of cortex setup that Setup reads: keep them in step with
+    setup_wizard.py. }
+  SetupFailPrefix = '[FAIL]';
+  SetupWarnPrefix = '[WARN]';
+  SetupSkipPrefix = '[SKIP';
+  SetupNotInstalledPrefix = '[SKIP not installed]';
+  SetupNoIndexLine = '[SKIP] index skipped (--no-index)';
+  SetupResetDoneLine = '[OK] previous config and generated index reset';
+  { What a page or a message box can show and stay readable. }
+  SetupShownLines = 3;
+  SetupShownLineLength = 200;
+
 var
+  { The remarks of a setup that succeeded, for the last page. }
+  SetupRemarks: String;
   ReinstallPage: TInputOptionWizardPage;
   KnowledgeBasePage: TInputDirWizardPage;
   AdvancedOptionsCheckBox: TNewCheckBox;
@@ -275,12 +296,11 @@ end;
 
 function ResetConfigurationRequested: Boolean;
 begin
-  if CommandLineSwitchPresent('RESETCONFIG') then
-    Result := True
-  else if WizardSilent then
-    Result := False
+  { A choice made on the page wins over /RESETCONFIG, which only preselects it. }
+  if (not WizardSilent) and ExistingConfigDetected then
+    Result := ReinstallPage.SelectedValueIndex = 1
   else
-    Result := ExistingConfigDetected and (ReinstallPage.SelectedValueIndex = 1);
+    Result := CommandLineSwitchPresent('RESETCONFIG');
 end;
 
 function KeepExistingConfiguration: Boolean;
@@ -452,11 +472,29 @@ begin
        ((PageID = SectionsPage.ID) and (IndexModePage.SelectedValueIndex = 0)));
 end;
 
+function InsideCortexDataFolder(const Folder: String): Boolean;
+begin
+  Result := Pos(
+    Lowercase(AddBackslash(ExpandConstant('{localappdata}\Cortex'))),
+    Lowercase(AddBackslash(ExpandFileName(Folder)))
+  ) = 1;
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   Refused: String;
 begin
   Result := True;
+  { cortex setup refuses this too, but only once Cortex is installed. }
+  if (CurPageID = KnowledgeBasePage.ID) and ResetConfigurationRequested and
+     InsideCortexDataFolder(SelectedKnowledgeBasePath) then
+  begin
+    SuppressibleMsgBox(
+      FmtMessage(CustomMessage('DocumentsInDataFolder'), [SelectedKnowledgeBasePath]),
+      mbError, MB_OK, IDOK);
+    Result := False;
+    Exit;
+  end;
   if CurPageID <> SectionsPage.ID then
     Exit;
   Refused := CheckSectionList(SelectedSections, SectionList);
@@ -731,12 +769,140 @@ begin
   );
 end;
 
+function StartsWith(const Prefix, Line: String): Boolean;
+begin
+  Result := Pos(Prefix, Line) = 1;
+end;
+
+function IsSetupRemark(const Line: String): Boolean;
+begin
+  Result := StartsWith(SetupWarnPrefix, Line) or
+    (StartsWith(SetupSkipPrefix, Line) and
+     not StartsWith(SetupNotInstalledPrefix, Line) and
+     (Line <> SetupNoIndexLine));
+end;
+
+{ The first failure lines, or remark lines, each once: cortex setup prints a
+  client line when it happens and again in its summary. }
+function SetupLines(const Lines: TArrayOfString; Failures: Boolean): String;
+var
+  Index: Integer;
+  Count: Integer;
+  Line: String;
+  Wanted: Boolean;
+begin
+  Result := '';
+  Count := 0;
+  for Index := 0 to GetArrayLength(Lines) - 1 do
+  begin
+    Line := Lines[Index];
+    if Failures then
+      Wanted := StartsWith(SetupFailPrefix, Line)
+    else
+      Wanted := IsSetupRemark(Line);
+    if Length(Line) > SetupShownLineLength then
+      Line := Copy(Line, 1, SetupShownLineLength) + '...';
+    if Wanted and (Pos(#13#10 + Line + #13#10, #13#10 + Result) = 0) and
+       (Count < SetupShownLines) then
+    begin
+      Result := Result + Line + #13#10;
+      Count := Count + 1;
+    end;
+  end;
+  Result := Trim(Result);
+end;
+
+function ResetWasDone(const Lines: TArrayOfString): Boolean;
+var
+  Index: Integer;
+begin
+  Result := False;
+  for Index := 0 to GetArrayLength(Lines) - 1 do
+    if StartsWith(SetupResetDoneLine, Lines[Index]) then
+      Result := True;
+end;
+
+procedure LogSetupLines(const Lines: TArrayOfString);
+var
+  Index: Integer;
+begin
+  for Index := 0 to GetArrayLength(Lines) - 1 do
+    Log('cortex setup: ' + Lines[Index]);
+end;
+
+{ Captured is False when only the exit code is known. }
+function ExecCortexSetup(
+  const Parameters: String;
+  var ResultCode: Integer;
+  var Output: TExecOutput;
+  var Captured: Boolean
+): Boolean;
+begin
+  Captured := False;
+  try
+    Result := ExecAndCaptureOutput(
+      ExpandConstant('{app}\cortex.exe'),
+      Parameters,
+      ExpandConstant('{app}'),
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode,
+      Output
+    );
+    Captured := Result and not Output.Error;
+  except
+    { Raised when the redirection cannot be set up, before anything runs. }
+    Log('cortex setup output capture failed: ' + GetExceptionMessage);
+    Result := Exec(
+      ExpandConstant('{app}\cortex.exe'),
+      Parameters,
+      ExpandConstant('{app}'),
+      SW_HIDE,
+      ewWaitUntilTerminated,
+      ResultCode
+    );
+  end;
+end;
+
+procedure ReportSetupFailure(
+  ResetConfiguration, Captured: Boolean;
+  ResultCode: Integer;
+  const Output: TExecOutput
+);
+var
+  Failures: String;
+  Reset: Boolean;
+  Message: String;
+begin
+  Failures := '';
+  Reset := False;
+  if Captured then
+  begin
+    Failures := SetupLines(Output.StdOut, True);
+    Reset := ResetWasDone(Output.StdOut);
+  end;
+  if ResetConfiguration and not Reset then
+  begin
+    if Failures = '' then
+      Message := CustomMessage('ResetFailed')
+    else
+      Message := CustomMessage('ResetFailedBecause');
+  end
+  else
+    Message := 'cortex setup returned exit code ' + IntToStr(ResultCode) + '.';
+  if Failures <> '' then
+    Message := Message + #13#10#13#10 + Failures;
+  MarkSetupFailure(Message);
+end;
+
 procedure RunCortexSetup;
 var
   IndexMode: String;
   Parameters: String;
   ResetConfiguration: Boolean;
   ResultCode: Integer;
+  Output: TExecOutput;
+  Captured: Boolean;
 begin
   if not AddAppToUserPath then
   begin
@@ -783,22 +949,20 @@ begin
     Parameters := 'setup --yes --clients all --no-index';
   if ResetConfiguration then
     Parameters := Parameters + ' --reset';
-  if not Exec(
-    ExpandConstant('{app}\cortex.exe'),
-    Parameters,
-    ExpandConstant('{app}'),
-    SW_HIDE,
-    ewWaitUntilTerminated,
-    ResultCode
-  ) then
-    MarkSetupFailure('Could not start cortex.exe.')
-  else if ResultCode <> 0 then
+  if not ExecCortexSetup(Parameters, ResultCode, Output, Captured) then
   begin
-    if ResetConfiguration then
-      MarkSetupFailure(CustomMessage('ResetFailed'))
-    else
-      MarkSetupFailure('cortex setup returned exit code ' + IntToStr(ResultCode) + '.');
+    MarkSetupFailure('Could not start cortex.exe.');
+    Exit;
   end;
+  if Captured then
+  begin
+    LogSetupLines(Output.StdOut);
+    LogSetupLines(Output.StdErr);
+  end;
+  if ResultCode <> 0 then
+    ReportSetupFailure(ResetConfiguration, Captured, ResultCode, Output)
+  else if Captured then
+    SetupRemarks := SetupLines(Output.StdOut, False);
 end;
 
 procedure RunProfileApply;
@@ -849,7 +1013,7 @@ begin
     { From here the new version is the installed one, even if setup fails. }
     CommitUpgrade;
     if GuardClosedSessions > 0 then
-      Log(FmtMessage(CustomMessage('SessionsClosed'), [IntToStr(GuardClosedSessions)]));
+      Log('Cortex sessions closed: ' + IntToStr(GuardClosedSessions));
     ProfilePending := ProfilePath <> '';
     RunCortexSetup;
     if not SetupFailed then
@@ -869,7 +1033,17 @@ begin
     if GuardClosedSessions > 0 then
       WizardForm.FinishedLabel.Caption :=
         WizardForm.FinishedLabel.Caption + #13#10#13#10 +
-        FmtMessage(CustomMessage('SessionsClosed'), [IntToStr(GuardClosedSessions)]);
+        CustomMessage('SessionsClosed');
+    if SetupRemarks <> '' then
+    begin
+      WizardForm.FinishedLabel.Caption :=
+        WizardForm.FinishedLabel.Caption + #13#10#13#10 +
+        CustomMessage('SetupNotes') + #13#10 + SetupRemarks;
+      { The longer text must not run under the launch checkbox. }
+      WizardForm.FinishedLabel.AdjustHeight;
+      WizardForm.RunList.Top := WizardForm.FinishedLabel.Top +
+        WizardForm.FinishedLabel.Height + ScaleY(12);
+    end;
   end;
 end;
 

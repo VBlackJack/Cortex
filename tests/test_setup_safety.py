@@ -336,7 +336,7 @@ def test_setup_with_a_folder_stops_on_settings_it_cannot_read(
     assert "Setup complete." not in completed.stdout
     assert "Could not read valid TOML" in completed.stdout
     assert f'cortex config set --kb-path "{profile.documents}"' in completed.stdout
-    assert str(user_config_backup_path(profile.config)) in completed.stdout
+    assert f"kept as {profile.config}.<date and time>.invalid.bak." in completed.stdout
     assert profile.config.read_bytes() == content
 
 

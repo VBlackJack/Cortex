@@ -48,9 +48,15 @@ from confluence_writer.constants import (
     EXIT_OK,
 )
 from daemon_contract import SERVER_MODES
+from folder_guard import same_folder
 from index_contract import ROOT_SECTION
 from section_roots import locate_section
-from user_config import CortexUserConfig, load_user_config, user_config_path
+from user_config import (
+    CortexConfigError,
+    CortexUserConfig,
+    load_user_config,
+    user_config_path,
+)
 from user_config_mutation import (
     UserConfigConflictError,
     UserConfigInvalidBaseError,
@@ -60,7 +66,6 @@ from user_config_mutation import (
     UserConfigSnapshot,
     UserConfigValidationError,
     read_user_config_snapshot,
-    user_config_backup_path,
     write_section_root_cas,
     write_server_settings_cas,
     write_user_config_cas,
@@ -131,11 +136,26 @@ def _write_report(
     sys.stdout.write(report.model_dump_json(indent=2) + "\n")
 
 
+def _folder_warnings(kb_path: str, environ: Mapping[str, str]) -> list[str]:
+    """Say why the folder just recorded may not be the one Cortex reads."""
+    warnings = []
+    override = environ.get(_KB_PATH_VARIABLE, "").strip().strip('"')
+    if override and not same_folder(override, kb_path):
+        warnings.append(
+            f"{_KB_PATH_VARIABLE} is set to {override} and wins over this setting: "
+            "remove the variable to use the new folder."
+        )
+    if not os.path.isdir(kb_path):
+        warnings.append(f"This folder does not exist yet: {kb_path}")
+    return warnings
+
+
 def _write_mutation(
     namespace: argparse.Namespace,
     environ: Mapping[str, str],
     report: ConfigSetReport | ConfigRootMutationReport | ServerModeSetReport,
     reason: str | None = None,
+    invalid_backup: Path | None = None,
 ) -> None:
     """Emit one mutation outcome in the form the caller asked for."""
     if namespace.json:
@@ -147,16 +167,19 @@ def _write_mutation(
             sys.stderr.write(reason + "\n")
         return
     if not report.changed:
-        sys.stdout.write("Nothing to change.\n")
+        lines = ["Nothing to change."]
+        if isinstance(report, ConfigSetReport):
+            lines.extend(_folder_warnings(namespace.kb_path.strip(), environ))
+        sys.stdout.write("\n".join(lines) + "\n")
         return
     if isinstance(report, ConfigSetReport):
         lines = [f"Documents folder set to {namespace.kb_path.strip()}"]
-        if report.rebuilt_from_defaults and report.backup_written:
-            backup = user_config_backup_path(user_config_path(environ))
+        if invalid_backup is not None:
             lines.append(
                 f"The previous settings file was invalid. It was rebuilt from the defaults; "
-                f"the old one is kept in {backup}"
+                f"the old one is kept in {invalid_backup}"
             )
+        lines.extend(_folder_warnings(namespace.kb_path.strip(), environ))
         lines.append(_NEXT_SYNC)
     elif isinstance(report, ConfigRootMutationReport):
         where = report.root or "its folder of the documents folder"
@@ -234,7 +257,11 @@ def _show_roots(environ: Mapping[str, str]) -> int:
     snapshot = _human_snapshot(environ)
     if snapshot is None or snapshot.config is None:
         return EXIT_INVALID_INPUT
-    config = load_user_config(environ=environ)
+    try:
+        config = load_user_config(environ=environ)
+    except CortexConfigError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return EXIT_INVALID_INPUT
     lines = [_documents_line(snapshot.config, environ)]
     for entry in _section_entries(config):
         name = "whole folder" if entry.section == ROOT_SECTION else entry.section
@@ -346,6 +373,7 @@ def _set(
         )
         return EXIT_INVALID_INPUT
     reason = None
+    invalid_backup = None
     expected_hash = None if namespace.expect_absent else namespace.expected_hash
     target = user_config_path(environ)
     try:
@@ -416,8 +444,9 @@ def _set(
             reindex_required=reindex_required,
             error=None,
         )
+        invalid_backup = result.invalid_backup
         exit_code = EXIT_OK
-    _write_mutation(namespace, environ, report, reason)
+    _write_mutation(namespace, environ, report, reason, invalid_backup)
     return exit_code
 
 
@@ -437,7 +466,7 @@ def _section_entries(config: CortexUserConfig) -> tuple[SectionRootEntry, ...]:
                 section=name,
                 root=str(location.directory),
                 mounted=location.mounted,
-                exists=location.directory.is_dir(),
+                exists=os.path.isdir(location.directory),
             )
         )
     return tuple(entries)

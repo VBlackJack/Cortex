@@ -206,3 +206,22 @@ def test_the_advised_command_quotes_a_name_that_needs_it(
 
     assert code == EXIT_OK
     assert f'cortex config set-root {typed} "{tmp_path}"' in capsys.readouterr().out
+
+
+def test_list_shows_a_dropped_share_as_a_missing_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gone = tmp_path / "share"
+    environ, _path, _documents = _profile(tmp_path, section_roots={"knowledge": str(gone)})
+    real = Path.is_dir
+
+    def dropped(folder: Path, *arguments: object, **options: object) -> bool:
+        if folder == gone:
+            raise OSError(0, "network name no longer available", str(folder), 64)
+        return real(folder)
+
+    monkeypatch.setattr(Path, "is_dir", dropped)
+
+    assert sections_command.main([], environ=environ) == EXIT_OK
+
+    assert f"knowledge    folder missing   {gone}" in capsys.readouterr().out
