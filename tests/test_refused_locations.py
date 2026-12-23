@@ -16,20 +16,25 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+import cli
 import doctor
 import freshness
 import index_status
 import status_command
 from data_home import ensure_index_location
+from ingestion.config import IngestionConfigError, load_ingestion_settings
 from tests.test_doctor import _checks, _context
 from tests.test_index_status import _Installation
+from user_config import CortexConfigError, load_user_config
 
 _WIN_ERRORS = (5, 59, 64, 121, 1231, 1326)
 
@@ -61,10 +66,19 @@ def _refuse(monkeypatch: pytest.MonkeyPatch, refused: Path, winerror: int = 64) 
     def answering_no(real: Callable[..., bool]) -> Callable[..., bool]:
         return lambda path: not lost(path) and real(path)
 
-    for name in ("is_dir", "is_file", "exists"):
+    for name in ("is_dir", "is_file", "exists", "read_bytes"):
         monkeypatch.setattr(Path, name, raising(getattr(Path, name)))
     for name in ("isdir", "isfile", "exists"):
         monkeypatch.setattr(os.path, name, answering_no(getattr(os.path, name)))
+    if hasattr(ntpath, "_getfinalpathname"):
+        real_final = ntpath._getfinalpathname
+
+        def final(path: Any) -> Any:
+            if lost(path):
+                raise OSError(22, "The network name is no longer available", str(path), winerror)
+            return real_final(path)
+
+        monkeypatch.setattr(ntpath, "_getfinalpathname", final)
 
 
 def _status_json(
@@ -212,3 +226,126 @@ def test_a_refused_settings_folder_is_a_failure_of_the_doctor(
 
     assert check["status"] == "FAIL"
     assert "network name" in check["message"]
+
+
+# -- Settings files -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("winerror", [5, 64])
+def test_a_refused_settings_file_is_an_invalid_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, winerror: int
+) -> None:
+    refused = tmp_path / "share"
+    environ = {"APPDATA": str(refused), "LOCALAPPDATA": str(tmp_path / "local")}
+    monkeypatch.delenv("CORTEX_KB_PATH", raising=False)
+    monkeypatch.setenv("APPDATA", environ["APPDATA"])
+    _refuse(monkeypatch, refused, winerror)
+
+    with pytest.raises(CortexConfigError, match="network name"):
+        load_user_config(environ=environ)
+    with pytest.raises(IngestionConfigError, match="network name"):
+        load_ingestion_settings(environ=environ)
+    assert cli._serve_mode() == "per-client"
+
+
+def test_an_absent_settings_file_gives_the_defaults(tmp_path: Path) -> None:
+    environ = {"APPDATA": str(tmp_path / "none"), "LOCALAPPDATA": str(tmp_path / "local")}
+
+    assert load_user_config(environ=environ).kb_path is None
+    assert load_ingestion_settings(environ=environ).data_root == (
+        tmp_path / "local" / "Cortex" / "ingestion"
+    )
+
+
+# -- An index that was not read --------------------------------------------------------
+
+
+def test_an_unread_index_is_said_and_no_update_is_advised(
+    installation: _Installation,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _refuse(monkeypatch, installation.chroma.parent)
+
+    _code, report = _status_json(installation, monkeypatch, capsys)
+    text = status_command.render_text(report)
+    context = _context(installation.root / "doctor")
+    context.environ = installation.environ
+    context.config_path = installation.config_file
+    summary = doctor.render_summary(doctor.run_doctor(context))
+
+    assert (report["state"], index_status.unknown_cause(report)) == ("unknown", "index_unread")
+    assert "the index cannot be read" in text
+    assert "Next:" not in text
+    assert "The index folder cannot be checked" in summary
+    assert "whether the index is up to date" not in summary
+
+
+def test_a_word_index_alone_refused_keeps_the_status_line_without_an_update(
+    installation: _Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _refuse(monkeypatch, installation.lexical)
+
+    check = _doctor_json(installation)["index.up_to_date"]
+
+    assert "the index cannot be read" in check["message"]
+    assert doctor._fix_of(check) == (
+        "check that the index folder can be reached, then run cortex doctor again"
+    )
+
+
+def test_a_damaged_word_index_still_advises_an_update(installation: _Installation) -> None:
+    installation.lexical.write_bytes(b"not a database " * 100)
+
+    report = installation.status()
+
+    assert index_status.unknown_cause(report) != "index_unread"
+    assert status_command.render_text(report).splitlines()[-1] == "Next: cortex sync"
+
+
+# -- A drive or a share that is not there ----------------------------------------------
+
+
+def _absent_root(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Answer as Windows does for a share that is off: the root is not found."""
+    real = os.path.isdir
+    root = path.anchor
+    monkeypatch.setattr(os.path, "isdir", lambda name: str(name) != root and real(name))
+
+
+def test_an_index_on_an_absent_drive_is_unread_and_not_absent(
+    installation: _Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shutil.rmtree(installation.chroma.parent)
+    # The documents folder shares the drive: it is left answering through Path.
+    _absent_root(monkeypatch, installation.chroma)
+
+    with pytest.raises(OSError, match="cannot be reached"):
+        ensure_index_location(installation.root / "legacy", installation.chroma)
+    report = installation.status()
+    checks = _doctor_json(installation)
+
+    assert (report["index"]["present"], report["state"]) == (True, "unknown")
+    assert checks["data_home.migration"]["details"]["state"] == "unreachable"
+
+
+def test_an_absent_index_folder_on_a_present_drive_is_only_absent(
+    installation: _Installation,
+) -> None:
+    shutil.rmtree(installation.chroma.parent)
+
+    ensure_index_location(installation.root / "legacy", installation.chroma)
+    report = installation.status()
+
+    assert report["state"] == "never"
+    assert _doctor_json(installation)["data_home.migration"]["details"]["state"] == "empty"
+
+
+def test_a_client_with_wrong_paths_is_named_in_the_fix() -> None:
+    check = {"id": "client.vscode.paths", "status": "FAIL", "message": "", "details": {}}
+    code = {**check, "id": "client.claude-code.paths"}
+
+    assert doctor._fix_of(check) == "cortex register --clients vscode"
+    assert doctor._fix_of(code) == (
+        "claude mcp remove --scope user cortex, then run: cortex register"
+    )

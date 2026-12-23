@@ -35,6 +35,7 @@ from typing import Any
 
 from _version import __version__
 from daemon_client import configuration_fingerprint as service_fingerprint
+from data_home import refuse_absent_root
 from index_contract import (
     CHUNKING_CONTRACT_VERSION,
     COLLECTION_NAME,
@@ -81,6 +82,8 @@ _WALK_STOP_GRACE_SECONDS = 1.0
 SAMPLE_LIMIT = 5
 # The folder holds no file any more: a sync keeps what was indexed from it.
 FOLDER_EMPTY_NOTICE = "folder_empty"
+INDEX_UNREAD_NOTICE = "index_unread"
+UNRECORDED_FILES_NOTICE = "files_without_record"
 # Collected pages that could not be checked: their settings, or what was collected.
 COLLECTED_SETTINGS_NOTICE = "confluence_settings_unreadable"
 COLLECTED_PAGES_NOTICE = "confluence_pages_unreadable"
@@ -114,6 +117,8 @@ class _Index:
     """What the lexical index says, read without changing it."""
 
     present: bool = False
+    # The location refused or cannot be reached: nothing is known of the content.
+    unread: bool = False
     passages: int | None = None
     documents: int | None = None
     # Paths of the indexed notes and files; None when the index cannot list them.
@@ -147,6 +152,8 @@ class _Changes:
     unverified: bool
     # The whole folder holds no file any more, which a sync does not take as a deletion.
     folder_emptied: bool = False
+    # A file of the index that no update recorded, in a section without a record.
+    unrecorded: bool = False
 
     @property
     def total(self) -> int:
@@ -201,7 +208,8 @@ def _vectors_are_gone(chroma_path: Path) -> bool:
     """True when the vector database holds no passage of the collection.
 
     A database that cannot be read now (an update is writing, it is damaged) is
-    not taken for an empty one: the word index then keeps its answer.
+    not taken for an empty one: the word index then keeps its answer. A location
+    that refuses raises OSError.
     """
     sqlite_path = chroma_path / _CHROMA_SQLITE_NAME
     try:
@@ -219,7 +227,7 @@ def _vectors_are_gone(chroma_path: Path) -> bool:
                 (collection_id,),
             ).fetchone()
             return passage is None
-    except (OSError, sqlite3.Error) as exc:
+    except sqlite3.Error as exc:
         _LOG.warning("vector_index_unreadable reason=%s", exc)
         return False
 
@@ -229,6 +237,7 @@ def _read_index(chroma_path: Path) -> _Index:
     try:
         # A refused location raises here: the index is then there, and unread.
         if not lexical_path.is_file():
+            refuse_absent_root(chroma_path)
             # A vector database without a passage is what an interrupted first run leaves.
             return _Index(present=not _vectors_are_gone(chroma_path))
         uri = read_only_uri(lexical_path)
@@ -252,7 +261,10 @@ def _read_index(chroma_path: Path) -> _Index:
                 chunking_version=_sample_chunking_version(link),
                 seen=read_seen_files(link) if SEEN_TABLE in tables else {},
             )
-    except (OSError, sqlite3.Error, ValueError) as exc:
+    except OSError as exc:
+        _LOG.warning("index_unreadable reason=%s", exc)
+        return _Index(present=True, unread=True)
+    except (sqlite3.Error, ValueError) as exc:
         _LOG.warning("index_unreadable reason=%s", exc)
         return _Index(present=True)
 
@@ -432,6 +444,8 @@ def _compare(config: CortexUserConfig, index: _Index, walk: _Walk) -> _Changes |
         removed=sorted(removed),
         unverified=unverified or bool(hidden) or uncovered,
         folder_emptied=emptied,
+        # Seen, indexed, and in a section no update recorded: one update settles it.
+        unrecorded=unverified,
     )
 
 
@@ -549,12 +563,20 @@ def _read_bytes(path: Path) -> bytes | None:
         return None
 
 
+def _real_path(path: Path) -> str:
+    """Resolve ``path``, or keep it as written where its location refuses."""
+    try:
+        return os.path.realpath(path)
+    except OSError:
+        return os.path.abspath(path)
+
+
 def _private_config_copy(config_file: Path, environ: Mapping[str, str]) -> str | None:
     """Return the private copy a packaged application made of the configuration."""
     if not IS_WINDOWS:
         return None
     marker = f"{os.sep}{_PACKAGES_DIRECTORY}{os.sep}".lower()
-    real = os.path.realpath(config_file)
+    real = _real_path(config_file)
     if os.path.isfile(config_file) and marker in real.lower():
         return real
     local = environ.get("LOCALAPPDATA")
@@ -562,7 +584,7 @@ def _private_config_copy(config_file: Path, environ: Mapping[str, str]) -> str |
         return None
     content = _read_bytes(config_file)
     for copy in sorted((Path(local) / _PACKAGES_DIRECTORY).glob(_PACKAGED_CONFIG_PATTERN)):
-        if not _same_folder(os.path.realpath(copy), real) and _read_bytes(copy) != content:
+        if not _same_folder(_real_path(copy), real) and _read_bytes(copy) != content:
             return str(copy)
     return None
 
@@ -746,6 +768,8 @@ def _describe_sources(
         return
     changes = _compare(config, index, walk) if index.present else None
     if changes is not None:
+        if changes.unrecorded:
+            report["notices"].append(_notice(UNRECORDED_FILES_NOTICE, str(config.kb_path)))
         if changes.folder_emptied:
             report["notices"].append(_notice(FOLDER_EMPTY_NOTICE, str(config.kb_path)))
         samples = [*changes.added, *changes.modified, *changes.removed]
@@ -801,6 +825,8 @@ def build_status(
     probe = lock_probe or _default_lock_probe
     report["update_in_progress"] = probe(Path(config.write_lock_path))[0] == "held"
     index = _read_index(Path(config.chroma_path))
+    if index.unread:
+        report["notices"].append(_notice(INDEX_UNREAD_NOTICE, str(config.chroma_path)))
     report["index"] = {
         "present": index.present,
         "documents": index.documents,
@@ -846,7 +872,11 @@ def _outdated_sentence(report: Mapping[str, Any]) -> str:
 
 def folder_emptied(report: Mapping[str, Any]) -> bool:
     """True when a sync would keep what was indexed from a folder that is now empty."""
-    return any(item["code"] == FOLDER_EMPTY_NOTICE for item in report["notices"])
+    return _has_notice(report, FOLDER_EMPTY_NOTICE)
+
+
+def _has_notice(report: Mapping[str, Any], code: str) -> bool:
+    return any(item["code"] == code for item in report["notices"])
 
 
 def _rebuild_sentence(rebuild: Mapping[str, Any]) -> str:
@@ -872,8 +902,11 @@ def unknown_cause(report: Mapping[str, Any]) -> str:
         return "walk_cut"
     if folder_emptied(report):
         return "folder_emptied"
+    # A record that was not read is not a record that is missing.
+    if _has_notice(report, INDEX_UNREAD_NOTICE):
+        return "index_unread"
     # Only an update settles a missing record, whatever else is wrong.
-    if report["last_update"] is None:
+    if report["last_update"] is None or _has_notice(report, UNRECORDED_FILES_NOTICE):
         return "no_record"
     if _collected_unreadable(report):
         return "collected"
@@ -888,6 +921,7 @@ _UNKNOWN_REASONS = {
     "unreadable": "some folders cannot be read",
     "collected": "the collected Confluence pages cannot be checked",
     "no_record": "no complete update is on record",
+    "index_unread": "the index cannot be read",
 }
 
 
@@ -926,6 +960,10 @@ def notice_sentence(notice: Mapping[str, str]) -> str:
             f"{detail}"
         ),
         "update_interrupted": f"The update started at {detail} did not finish.",
+        INDEX_UNREAD_NOTICE: f"The index cannot be read, so it was not checked: {detail}",
+        UNRECORDED_FILES_NOTICE: (
+            f"Some files of this folder were never recorded by an update: {detail}"
+        ),
         COLLECTED_SETTINGS_NOTICE: (
             "The settings of the collected Confluence pages cannot be read, so these "
             f"pages were not checked. Correct {detail} or the CORTEX_INGESTION_ variables."
@@ -941,10 +979,12 @@ __all__ = [
     "COLLECTED_PAGES_NOTICE",
     "COLLECTED_SETTINGS_NOTICE",
     "FOLDER_EMPTY_NOTICE",
+    "INDEX_UNREAD_NOTICE",
     "IS_WINDOWS",
     "SAMPLE_LIMIT",
     "STATUS_CONTRACT_VERSION",
     "STATUS_WALK_BUDGET_SECONDS",
+    "UNRECORDED_FILES_NOTICE",
     "build_status",
     "folder_emptied",
     "headline",

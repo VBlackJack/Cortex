@@ -73,13 +73,13 @@ def _next_step(report: Mapping[str, Any]) -> str | None:
         return None
     if state == "unknown":
         # A sync cannot settle an emptied folder, which keeps what was indexed, a
-        # folder that answers too slowly, settings that cannot be read, or a
-        # section folder that is gone. What cannot be opened already has its own
+        # folder that answers too slowly, settings or an index that cannot be read,
+        # or a section folder that is gone. What cannot be opened already has its own
         # advice.
         cause = unknown_cause(report)
-        if cause == "unreadable" and report["sections_missing"]:
+        if cause in {"unreadable", "collected"} and report["sections_missing"]:
             return _NEXT_SECTIONS
-        if cause in {"walk_cut", "folder_emptied", "collected", "unreadable"}:
+        if cause in {"walk_cut", "folder_emptied", "collected", "unreadable", "index_unread"}:
             return None
     return _NEXT_SYNC if state in {"outdated", "never", "rebuild_required", "unknown"} else None
 

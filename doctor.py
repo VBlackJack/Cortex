@@ -41,7 +41,12 @@ from urllib.parse import urlsplit
 from _version import __version__
 from bounded_process import run_bounded
 from daemon_contract import SERVER_MODE_SHARED
-from data_home import LOG_ROTATION_TEMP_SUFFIX, LOG_TIMESTAMP_FORMAT, migration_state
+from data_home import (
+    LOG_ROTATION_TEMP_SUFFIX,
+    LOG_TIMESTAMP_FORMAT,
+    migration_state,
+    refuse_absent_root,
+)
 
 if TYPE_CHECKING:
     from daemon_command import DaemonStatusReport
@@ -511,8 +516,7 @@ def _configuration_checks(
             environ=context.environ,
             script_dir=context.script_dir,
         )
-    # OSError: a settings folder that refuses is not an absent settings file.
-    except (CortexConfigError, OSError) as exc:
+    except CortexConfigError as exc:
         checks.append(
             _check(
                 "config.valid",
@@ -722,6 +726,8 @@ def _data_home_check(context: DoctorContext, config: CortexUserConfig) -> Diagno
     legacy = context.script_dir / "chroma_db"
     target = Path(config.chroma_path)
     state = migration_state(legacy, target)
+    if state == "empty":
+        refuse_absent_root(target)
     statuses = {
         "ready": "OK",
         "configured_legacy": "OK",
@@ -1568,7 +1574,6 @@ def _status_checks(context: DoctorContext) -> tuple[list[DiagnosticCheck], list[
             "WARN",
             f"Cortex could not check whether the index is up to date: {exc}",
             status_failed=True,
-            path=str(local_data_home(context.environ)),
         )
         return [failed], []
     state = report["state"]
@@ -1577,7 +1582,7 @@ def _status_checks(context: DoctorContext) -> tuple[list[DiagnosticCheck], list[
     # What changes the advice for an unknown state, named only when it applies.
     details: dict[str, Any] = {}
     cause = unknown_cause(report) if state == "unknown" else None
-    if cause in {"walk_cut", "folder_emptied", "no_record"}:
+    if cause in {"walk_cut", "folder_emptied", "no_record", "index_unread"}:
         details[cause] = True
     elif cause == "unreadable" and unreadable["count"]:
         details["explained_by"] = [UNREADABLE_CHECK_ID]
@@ -1814,6 +1819,7 @@ _FIX_SETUP = "cortex setup"
 _FIX_INSTALL = "install Cortex again (from source: python -m pip install -e .)"
 _FIX_FOLDER = "restore the folder, or change kb_path in the configuration file"
 _FIX_WHEN_LESS_BUSY = "run cortex doctor again when the computer is less busy"
+_FIX_INDEX_FOLDER = "check that the index folder can be reached, then run cortex doctor again"
 _FIX_UNREADABLE = (
     "open or replace these documents, or restore access to these folders, "
     "then run: cortex sync"
@@ -1835,25 +1841,22 @@ def _fix_data_home(check: Mapping[str, Any]) -> str:
     return {
         "required": "cortex register --migrate-data",
         "conflict": "keep one of the two index folders and move the other one away",
-        "unreachable": (
-            "check that the index folder can be reached, then run cortex doctor again"
-        ),
+        "unreachable": _FIX_INDEX_FOLDER,
     }.get(check["details"]["state"], _FIX_SYNC)
 
 
 def _fix_up_to_date(check: Mapping[str, Any]) -> str:
     details = check["details"]
     if details.get("status_failed"):
-        return (
-            "run cortex doctor again; if it fails again, look at the log in "
-            f"{details['path']}"
-        )
+        return "run cortex doctor again; if it fails again, report the message above"
     state = details.get("state", "")
     # An update settles neither a folder too slow to check nor an emptied one.
     if state == "unknown" and details.get("walk_cut"):
         return _FIX_WHEN_LESS_BUSY
     if state == "unknown" and details.get("folder_emptied"):
         return _FIX_EMPTIED_FOLDER
+    if state == "unknown" and details.get("index_unread"):
+        return _FIX_INDEX_FOLDER
     return {"no_folder": _FIX_SETUP, "folder_missing": _FIX_FOLDER}.get(state, _FIX_SYNC)
 
 
@@ -1921,6 +1924,11 @@ def _fix_client_entry(check: Mapping[str, Any]) -> str:
     return f"repair the file named above, then run: {_FIX_REGISTER}"
 
 
+def _fix_client_paths(check: Mapping[str, Any]) -> str:
+    # Naming the client is what lets register repair or show a file with comments.
+    return f"{_FIX_REGISTER} --clients {check['id'].split('.')[1]}"
+
+
 def _fix_configured(check: Mapping[str, Any]) -> str:
     if not check["details"].get("relative"):
         return _FIX_SETUP
@@ -1966,7 +1974,7 @@ FIXES: dict[str, FixRule] = {
         f"claude mcp remove --scope user cortex, then run: {_FIX_REGISTER}"
     ),
     "client.*.entry": _fix_client_entry,
-    "client.*.paths": _FIX_REGISTER,
+    "client.*.paths": _fix_client_paths,
 }
 # Reported on a line of its own, not as a problem to fix.
 CHECKS_WITHOUT_FIX = frozenset({"logs.recent_errors"})
@@ -2073,6 +2081,12 @@ def _attention(checks: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
             else c
             for c in found
         ]
+    # An index location that refuses has its own failure: the status line repeats it.
+    if any(
+        c["id"] == "data_home.migration" and c["details"].get("state") == "unreachable"
+        for c in found
+    ):
+        found = [c for c in found if c["id"] != "index.up_to_date"]
     # A folder that is absent is already said by its own failure.
     if any(c["id"] in ("kb.configured", "kb.accessible") for c in found):
         found = [c for c in found if c["id"] != "index.up_to_date"]

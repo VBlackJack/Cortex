@@ -1004,11 +1004,7 @@ def test_a_status_that_fails_is_a_warning_of_the_doctor(
     summary = _attention_lines(installation)
 
     assert "WARNING  Cortex could not check whether the index is up to date: broken" in summary
-    data_folder = Path(installation.environ["LOCALAPPDATA"]) / "Cortex"
-    assert (
-        f"Fix: run cortex doctor again; if it fails again, look at the log in {data_folder}"
-        in summary
-    )
+    assert "Fix: run cortex doctor again; if it fails again, report the message above" in summary
     assert str(installation.config_file) not in summary
 
 
@@ -1280,4 +1276,24 @@ def test_unreadable_collected_settings_are_the_cause_beside_a_missing_folder(
     text = status_command.render_text(installation.status())
 
     assert "the collected Confluence pages cannot be checked" in text
-    assert "Next:" not in text
+    assert text.splitlines()[-1] == "Next: cortex sections"
+
+
+def test_files_no_update_recorded_are_settled_by_one_update(
+    installation: _Installation,
+) -> None:
+    installation.sync()
+    _forget_the_record(installation)
+    _execute(installation.lexical, "DELETE FROM meta WHERE key = ?", index_record.SECTIONS_KEY)
+    _execute(installation.lexical, f"DELETE FROM {index_record.SEEN_TABLE}")
+    (installation.kb / "knowledge" / "damaged.pdf").write_bytes(b"not a pdf")
+    installation.sync("knowledge")
+
+    report = installation.status()
+    text = status_command.render_text(report)
+
+    assert (report["state"], report["unreadable"]["count"]) == ("unknown", 1)
+    assert "no complete update is on record" in text
+    assert text.splitlines()[-1] == "Next: cortex sync"
+    installation.sync()
+    assert installation.status()["state"] == "current"
