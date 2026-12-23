@@ -35,8 +35,10 @@ aussi quand le dossier n'existe pas encore, et elle refuse un chemin qui n'est p
 complet.
 
 Un fichier de réglages présent mais illisible, par exemple parce que l'accès est
-refusé, est traité comme invalide, pas comme absent : les commandes le disent et
-sortent avec le code `6`.
+refusé, est traité comme invalide, pas comme absent. Une commande qui ne fait que
+lire le dit et sort avec le code `6` ; une commande `cortex config` qui écrit sort
+avec `1` (`invalid_configuration`). Les lectures `--json` de `cortex config`
+sortent quand même avec `0`, avec `present: true` et `content_hash: null`.
 
 Si le fichier de réglages est abîmé, `cortex config set --kb-path` en écrit un
 nouveau qui ne garde que ce dossier, et conserve les octets abîmés à côté, sous un
@@ -170,11 +172,15 @@ cortex setup --reset --yes
 ```
 
 La remise à zéro vérifie d'abord les nouveaux choix et arrête le service partagé,
-puis supprime `config.toml` et les données générées (les fichiers de modèles
-restent) avant de reconstruire l'index. Elle ne supprime jamais `kb_path`. Les
-fichiers que Cortex n'a pas créés sont gardés et listés. Elle est refusée quand un
-dossier de documents est à l'intérieur du dossier de données de Cortex, ou quand
-les réglages sont illisibles et que ce dossier contient quelque chose d'inconnu.
+puis supprime `config.toml` et ce que Cortex a écrit dans son dossier de données
+(les fichiers de modèles restent) avant de reconstruire l'index. Elle ne supprime
+jamais `kb_path`. Les fichiers que Cortex n'a pas créés sont gardés et listés. Un
+lien est retiré sans y entrer, et la remise à zéro dit où se trouve son contenu.
+Un index conservé hors du dossier de données n'est pas supprimé : la remise à zéro
+le nomme. Elle est refusée quand un dossier de documents est à l'intérieur du
+dossier de données de Cortex, quand les réglages sont illisibles et que ce dossier
+contient quelque chose d'inconnu, ou tant qu'une mise à jour tient le verrou
+d'écriture.
 Sans `--reset`, une configuration existante reste préservée. La procédure complète
 est dans
 [Réinstallation et remise à zéro](installation-windows.md#réinstallation-et-remise-à-zéro).

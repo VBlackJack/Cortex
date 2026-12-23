@@ -153,17 +153,31 @@ il refuse avec le code `6` et ne supprime rien.
   ou `ingestion.toml`) arrête la commande avant toute suppression (code `6`).
   Quand un outil d'IA recrée le dossier de données pendant la suppression, le
   rapport le dit : fermez cet outil, puis relancez la commande.
-- Supprime `%LOCALAPPDATA%\Cortex` (tout en conservant `%LOCALAPPDATA%\Cortex\models`
-  par défaut afin de préserver les installations Windows hors ligne ; passer
-  `--include-models` pour supprimer aussi les poids ONNX), les emplacements
-  personnalisés validés (`chroma_path`, `lexical.db*`, racine `ingestion`), les
-  PAT Confluence du Gestionnaire d'identifiants Windows (`--keep-credentials`
-  les conserve), puis `%APPDATA%\Cortex` en dernier (`--keep-config` le conserve)
-  afin qu'un essai partiel reste relançable.
-- Ne supprime que ce que Cortex a créé. Tout autre fichier est gardé et listé.
-  Quand un dossier de documents est à l'intérieur du dossier de données, ce
-  dossier est gardé en entier et les réglages aussi, pour qu'une nouvelle
-  exécution reste sans danger.
+- Ne supprime que ce que Cortex écrit. Dans `%LOCALAPPDATA%\Cortex`, ce sont ses
+  propres fichiers et dossiers (`models` est gardé par défaut, pour préserver les
+  installations Windows hors ligne ; `--include-models` le supprime aussi). Dans un
+  dossier d'index personnalisé, dans une racine personnalisée des pages
+  téléchargées et dans `%APPDATA%\Cortex` (supprimé en dernier, `--keep-config` le
+  conserve), seuls les fichiers que Cortex écrit sont supprimés, puis les dossiers
+  restés vides.
+- Retire les jetons Confluence du Gestionnaire d'identifiants Windows
+  (`--keep-credentials` les conserve).
+- Garde tout autre fichier et le liste. Un tel fichier dans le dossier de données
+  ou dans le dossier de réglages fait dire à l'exécution que tout n'a pas été
+  supprimé (code `1`) ; dans un dossier que vous avez nommé dans les réglages, non.
+  Quand un dossier de documents est à l'intérieur du dossier de données, ce dernier
+  est gardé en entier.
+- Garde les réglages tant qu'il reste quelque chose de Cortex dans un emplacement
+  qu'ils nomment, pour qu'une nouvelle exécution puisse terminer. Chaque ligne
+  concernée dit comment terminer.
+- Un emplacement injoignable (un lecteur ou un partage qui ne répond pas) n'est pas
+  pris pour un emplacement absent : il est listé sous `Cannot be reached`, dans
+  `failed_paths` du rapport `--json`, et l'exécution sort avec `1`. Une simulation
+  (`--dry-run`) sort avec `0`.
+- Le rapport `--json` contient aussi `removed_paths`, `skipped_paths` (gardés),
+  `remaining` et `verified_clean`, vrai seulement quand rien n'a échoué et qu'il ne
+  reste rien qui compte : un fichier à vous dans le dossier de données ou dans le
+  dossier de réglages suffit à le rendre faux.
 - Ne supprime une cible d'identifiants Confluence non standard que si l'entrée
   stockée appartient à Cortex (son `UserName` vaut `Cortex`). Sinon l'entrée est
   conservée et signalée `skipped_foreign_owner`, ou `skipped_owner_unverified`

@@ -292,7 +292,7 @@ profil live `~/.gemini/antigravity` pour éviter un faux positif Gemini.
 
 | Donnée | Emplacement par défaut | Contrat |
 |---|---|---|
-| Base de connaissances | Chemin choisi dans `kb_path` | Source utilisateur, jamais supprimée par setup ou reset ; reset garde aussi les fichiers du data home que Cortex n'a pas créés |
+| Base de connaissances | Chemin choisi dans `kb_path` | Source utilisateur, jamais supprimée par setup, reset ou purge ; reset et purge gardent aussi les fichiers que Cortex n'a pas créés |
 | Sections montées | Table facultative `[section_roots]` : nom de section vers dossier absolu | Mode sections uniquement, clés issues de `included_sections`, aucune surcharge par l'environnement |
 | Configuration | Windows : `%APPDATA%\Cortex\config.toml` ; autres : `~/.config/Cortex/config.toml` | TOML strict, `schema_version = 1`, clés inconnues refusées |
 | Data home | Windows : `%LOCALAPPDATA%\Cortex` ; autres : `$XDG_DATA_HOME/Cortex` ou `~/.local/share/Cortex` | Racine des données générées propres au poste |

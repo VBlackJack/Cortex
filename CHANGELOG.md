@@ -40,12 +40,13 @@ available in [French](docs/fr/notes-de-version.md) and
 - `cortex init`, `register`, `unregister` and `check` refuse options that belong to another command (exit code 6). For example, use `cortex doctor --json` instead of `cortex register --doctor --json`.
 
 ### Fixed
-- A reset (`cortex setup --reset`, or Reset in the installer) could delete documents kept inside the Cortex data folder. It is now refused, files that Cortex did not create are kept and listed, and the shared service is stopped first.
-- `cortex purge` could delete documents kept inside the Cortex data folder when run a second time or when a settings file could not be read, deleted files Cortex had not created, and asked for confirmation without listing anything. It now lists what it deletes and keeps, keeps the settings and foreign files, and refuses an unreadable settings file.
+- A reset (`cortex setup --reset`, or Reset in the installer) deleted everything in the Cortex data folder except the models, your own files and documents kept there included. It now deletes only what Cortex wrote, keeps and lists the rest, stops the shared service first, and is refused when a documents folder is inside that folder.
+- `cortex purge` deleted whole folders, your own files included: the data folder, the settings folder, a custom index folder and a custom folder of downloaded pages. A second run, or a settings file that could not be read, could delete documents kept inside the data folder. It asked for confirmation without listing anything, and could report as clean a place it could not reach. It now lists what it deletes, keeps and cannot reach, deletes only what Cortex writes and then the folders left empty, and stops on an unreadable settings file.
 - An update deleted from the index the content of a folder it could not read, and of a documents folder that was empty (for example the empty folder left by a drive that is not mounted). That content is now kept and the update says which folder to check.
 - An update started from an AI tool after another program had written to the index could damage the vector index. The index is now reopened before writing.
 - Drives that stop answering, refused dates and unreadable settings no longer stop or freeze `cortex doctor`, `cortex sync` or the MCP tools. `config.toml`, `confluence.toml` and `ingestion.toml` may start with a byte order mark.
 - The shared service keeps working after two quick configuration changes or a broken settings file, waits longer for a slow start, and a client only attaches to a service that uses the same settings.
+- `cortex serve` reports invalid settings in one line instead of a traceback, and `cortex profile apply` names the command that stores the Confluence token (it named one that does not exist).
 - `cortex doctor` no longer reports a slow Claude Code, a slow answer or a locked index as a broken installation.
 - Removing the last Confluence source ends cleanly, another collection no longer overwrites the health of a source, and a success dated in the future no longer blocks the next download.
 

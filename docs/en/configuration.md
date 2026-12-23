@@ -33,8 +33,10 @@ remove the variable. It also warns when the folder does not exist yet, and it
 refuses a path that is not a full path.
 
 A settings file that is there and cannot be read, for example because access is
-refused, is treated as invalid, not as absent: the commands say so and exit with
-code `6`.
+refused, is treated as invalid, not as absent. A command that only reads says so
+and exits with code `6`; a `cortex config` command that writes exits with `1`
+(`invalid_configuration`). The `--json` reads of `cortex config` still exit with
+`0`, with `present: true` and `content_hash: null`.
 
 If the settings file is damaged, `cortex config set --kb-path` writes a new one
 that keeps only this folder, and keeps the damaged bytes beside it, under a name
@@ -159,12 +161,13 @@ $env:CORTEX_INDEX_MODE = "whole"
 cortex setup --reset --yes
 ```
 
-Reset first checks the new choices and stops the shared service, then removes
-`config.toml` and the generated data (model files stay) before rebuilding the
-index. It never deletes `kb_path`. Files that Cortex did not create are kept and
-listed. Reset is refused when a documents folder is inside the Cortex data
-folder, or when the settings cannot be read and that folder holds something
-unknown. Without `--reset`, an existing configuration remains untouched. The full
+Reset first checks the new choices and stops the shared service, then removes `config.toml` and what Cortex wrote in its data folder (model files
+stay) before rebuilding the index. It never deletes `kb_path`. Files that Cortex
+did not create are kept and listed. A link is removed without entering it, and the
+reset says where its content is. An index kept outside the data folder is not
+deleted: the reset names it. Reset is refused when a documents folder is inside
+the Cortex data folder, when the settings cannot be read and that folder holds
+something unknown, or while an update holds the write lock. Without `--reset`, an existing configuration remains untouched. The full
 procedure is in
 [Reinstall and reset](windows-install.md#reinstall-and-reset).
 

@@ -73,15 +73,17 @@ Retrieved Confluence pages and team notes are treated as untrusted inputs:
   - `cortex purge --dry-run` previews all detected data, custom store, config,
     and credential targets without modifying disk state.
   - `cortex purge --yes --json` stops the shared daemon cleanly, probes active
-    locks fail-closed (`EXIT_LOCKED = 2`), removes local indexes, logs, ingested
-    Confluence snapshots, PAT credentials, and config (preserving `kb_path`,
-    `[section_roots]`, and by default installer-owned `models/` unless
-    `--include-models` is given), and outputs a machine-verifiable
+    locks fail-closed (`EXIT_LOCKED = 2`), removes the local indexes, logs,
+    ingested Confluence snapshots, PAT credentials, and settings that Cortex wrote
+    (preserving `kb_path`, `[section_roots]`, and by default installer-owned
+    `models/` unless `--include-models` is given), and outputs a machine-verifiable
     `verified_clean` JSON report.
   - Without `--yes`, `cortex purge` lists what it would delete and keep, then asks
-    for confirmation; with `--json` it refuses instead. Files that Cortex did not
-    create are kept, and a data folder that holds a documents folder is kept as a
-    whole, together with the settings.
+    for confirmation; with `--json` it refuses instead. In the folders the settings
+    name, only the files Cortex writes are deleted; other files are kept and
+    listed. A place that cannot be reached is listed in `failed_paths` and the run
+    exits with `1`. A data folder that holds a documents folder is kept as a whole,
+    together with the settings.
   - Companion desktop settings and Windows Scheduled Tasks are removed
     separately with `CortexCompanion.exe --uninstall-cleanup`.
 

@@ -147,15 +147,28 @@ nothing.
   `ingestion.toml`) stops the command before anything is deleted (exit code `6`).
   When an AI tool creates the data folder again during the deletion, the report
   says so: close the tool, then run the command again.
-- Deletes `%LOCALAPPDATA%\Cortex` (preserving `%LOCALAPPDATA%\Cortex\models` by
-  default so offline Windows installs stay intact; pass `--include-models` to
-  wipe cached ONNX weights as well), validated custom `chroma_path` /
-  `lexical.db*` / `ingestion` roots, Confluence PAT entries in Windows
-  Credential Manager (`--keep-credentials` keeps them), and `%APPDATA%\Cortex`
-  last (`--keep-config` keeps it) so failed runs remain retryable.
-- Deletes only what Cortex created. Any other file is kept and listed. When a
-  documents folder is inside the data folder, the data folder is kept as a whole
-  and the settings are kept too, so that running the command again is safe.
+- Deletes only what Cortex writes. In `%LOCALAPPDATA%\Cortex` these are its own
+  files and folders (`models` is kept by default, so that offline Windows installs
+  stay intact; `--include-models` deletes it too). In a custom index folder, in a
+  custom root of downloaded pages and in `%APPDATA%\Cortex` (deleted last,
+  `--keep-config` keeps it), only the files Cortex writes are deleted, then the
+  folders left empty.
+- Removes Confluence token entries from Windows Credential Manager
+  (`--keep-credentials` keeps them).
+- Keeps every other file and lists it. Such a file in the data folder or in the
+  settings folder makes the run report that not everything was deleted (exit code
+  `1`); in a folder that you named in the settings, it does not. When a documents
+  folder is inside the data folder, the data folder is kept as a whole.
+- Keeps the settings while something of Cortex is still in a place they name, so
+  that running the command again can finish. Each such line says how to finish.
+- A place that cannot be reached (a drive or share that does not answer) is not
+  taken for an absent one: it is listed under `Cannot be reached`, in
+  `failed_paths` of the `--json` report, and the run exits with `1`. A dry run
+  exits with `0`.
+- The `--json` report also holds `removed_paths`, `skipped_paths` (kept),
+  `remaining` and `verified_clean`, which is true only when nothing failed and
+  nothing that counts is left: a file of yours in the data folder or in the
+  settings folder is enough to make it false.
 - Deletes a non-default Confluence credential target only when the stored entry
   belongs to Cortex (its `UserName` is `Cortex`). Otherwise the entry is kept and
   reported as `skipped_foreign_owner`, or `skipped_owner_unverified` when the
