@@ -87,6 +87,9 @@ def _normalized(report: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
         for check in section["checks"]:
             if check["id"] in _REWORDED_CHECKS:
                 check.pop("message")
+            if check["id"] == "index.up_to_date":
+                # Added detail: the reference index holds no record of an update.
+                assert check["details"].pop("no_record") is True
             if check["id"] == "network.tls_proxy":
                 # Depends on the certificate store of the running interpreter.
                 check.pop("message")
@@ -170,11 +173,13 @@ def test_warnings_the_status_line_already_covers_are_not_repeated() -> None:
     assert "Fix: wait for the running update to end" in rendered
 
 
-def test_a_missing_section_is_not_said_a_second_time_by_the_status_line(tmp_path: Path) -> None:
+def test_a_missing_section_does_not_hide_that_no_update_is_on_record(tmp_path: Path) -> None:
     rendered = render_summary(run_doctor(_reference_context(tmp_path)))
 
     assert 'Section "procedures": its folder is missing' in rendered
-    assert "cannot tell whether the index is up to date" not in rendered
+    assert "cannot tell whether the index is up to date: no complete update is on record" in (
+        rendered
+    )
 
 
 def test_recent_errors_take_one_line_with_their_number_and_date() -> None:

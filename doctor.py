@@ -575,7 +575,7 @@ def _configuration_checks(
             path=str(kb_path),
         )
     )
-    accessible = kb_path.is_dir()
+    accessible = os.path.isdir(kb_path)
     checks.append(
         _check(
             "kb.accessible",
@@ -622,7 +622,7 @@ def _section_folder_checks(config: CortexUserConfig) -> list[DiagnosticCheck]:
         folder = locate_section(
             Path(str(config.kb_path)), section, config.section_roots
         ).directory
-        if not folder.is_dir():
+        if not os.path.isdir(folder):
             checks.append(
                 _check(
                     f"{SECTION_FOLDER_CHECK_ID}.{section}",
@@ -702,7 +702,7 @@ def _section_root_checks(config: CortexUserConfig) -> list[DiagnosticCheck]:
     """
     checks = []
     for section, root in sorted(config.section_roots.items()):
-        present = Path(root).is_dir()
+        present = os.path.isdir(root)
         checks.append(
             _check(
                 f"{SECTION_ROOTS_CHECK_ID}.{section}",
@@ -743,6 +743,22 @@ def _data_home_check(context: DoctorContext, config: CortexUserConfig) -> Diagno
         legacy_path=str(legacy),
         target_path=str(target),
     )
+
+
+def _guarded_data_home_check(
+    context: DoctorContext, config: CortexUserConfig
+) -> DiagnosticCheck:
+    """Report an index location that refuses: it is not taken for an absent index."""
+    try:
+        return _data_home_check(context, config)
+    except OSError as exc:
+        return _check(
+            "data_home.migration",
+            "FAIL",
+            f"The index folder cannot be checked: {exc}",
+            state="unreachable",
+            target_path=str(config.chroma_path),
+        )
 
 
 def _inspect_index(
@@ -1003,8 +1019,11 @@ def _inspect_lexical_index(
 
 
 def _default_lock_probe(path: Path) -> tuple[str, int | None, str | None]:
-    if not path.exists():
-        return "free", None, None
+    try:
+        if not path.exists():
+            return "free", None, None
+    except OSError as exc:
+        return "unknown", None, str(exc)
     pid: int | None = None
     try:
         text = path.read_text(encoding="ascii", errors="ignore").strip()
@@ -1091,7 +1110,7 @@ def _log_error_check(
     what was left out.
     """
     window = f"in the last {max_age_days} day(s)"
-    if not log_dir.is_dir():
+    if not os.path.isdir(log_dir):
         return _check(
             "logs.recent_errors",
             "INFO",
@@ -1548,7 +1567,7 @@ def _status_checks(context: DoctorContext) -> tuple[list[DiagnosticCheck], list[
             "WARN",
             f"Cortex could not check whether the index is up to date: {exc}",
             status_failed=True,
-            path=str(context.config_path),
+            path=str(local_data_home(context.environ)),
         )
         return [failed], []
     state = report["state"]
@@ -1557,7 +1576,7 @@ def _status_checks(context: DoctorContext) -> tuple[list[DiagnosticCheck], list[
     # What changes the advice for an unknown state, named only when it applies.
     details: dict[str, Any] = {}
     cause = unknown_cause(report) if state == "unknown" else None
-    if cause in {"walk_cut", "folder_emptied"}:
+    if cause in {"walk_cut", "folder_emptied", "no_record"}:
         details[cause] = True
     elif cause == "unreadable" and unreadable["count"]:
         details["explained_by"] = [UNREADABLE_CHECK_ID]
@@ -1651,7 +1670,7 @@ def run_doctor(context: DoctorContext | None = None) -> dict[str, Any]:
             ]
         )
     else:
-        migration = _data_home_check(current, config)
+        migration = _guarded_data_home_check(current, config)
         data_checks.append(migration)
         state = str(migration.details["state"])
         safe_location = state in {"ready", "configured_legacy"}
@@ -1815,6 +1834,9 @@ def _fix_data_home(check: Mapping[str, Any]) -> str:
     return {
         "required": "cortex register --migrate-data",
         "conflict": "keep one of the two index folders and move the other one away",
+        "unreachable": (
+            "check that the index folder can be reached, then run cortex doctor again"
+        ),
     }.get(check["details"]["state"], _FIX_SYNC)
 
 
@@ -1822,8 +1844,8 @@ def _fix_up_to_date(check: Mapping[str, Any]) -> str:
     details = check["details"]
     if details.get("status_failed"):
         return (
-            f"open {details['path']}, check that it is valid and saved as UTF-8, "
-            "then run cortex doctor again"
+            "run cortex doctor again; if it fails again, look at the log in "
+            f"{details['path']}"
         )
     state = details.get("state", "")
     # An update settles neither a folder too slow to check nor an emptied one.
@@ -1837,16 +1859,19 @@ def _fix_up_to_date(check: Mapping[str, Any]) -> str:
 def _fix_confluence_token(check: Mapping[str, Any]) -> str:
     if check["details"].get("unreadable"):
         return (
-            f"open {check['details']['path']}, correct it and save it as UTF-8, "
-            "then run cortex doctor again"
+            f"correct {check['details']['path']} (saved as UTF-8) or the "
+            "CORTEX_CONFLUENCE_ variables, then run cortex doctor again"
         )
     return "cortex confluence store-credential --expires YYYY-MM-DD"
 
 
 def _fix_chunks(check: Mapping[str, Any]) -> str:
-    # An update already succeeded: the folder has nothing to index.
+    # An update already succeeded: the folder has nothing an update can index.
     if check["details"].get("nothing_to_index"):
-        return f"add Markdown or PDF documents to the folder, then run: {_FIX_SYNC}"
+        return (
+            "add Markdown or PDF documents to the folder (a scanned PDF without text is "
+            f"not enough), then run: {_FIX_SYNC}"
+        )
     return _FIX_SYNC
 
 
@@ -2051,12 +2076,17 @@ def _attention(checks: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     if any(c["id"] in ("kb.configured", "kb.accessible") for c in found):
         found = [c for c in found if c["id"] != "index.up_to_date"]
     # A missing section folder is why Cortex cannot tell; it has its own failure.
+    # A missing record is another cause, which only an update settles.
     section_patterns = (f"{SECTION_FOLDER_CHECK_ID}.*", f"{SECTION_ROOTS_CHECK_ID}.*")
     if any(fnmatch.fnmatchcase(c["id"], p) for c in found for p in section_patterns):
         found = [
             c
             for c in found
-            if not (c["id"] == "index.up_to_date" and c["details"].get("state") == "unknown")
+            if not (
+                c["id"] == "index.up_to_date"
+                and c["details"].get("state") == "unknown"
+                and not c["details"].get("no_record")
+            )
         ]
     # The status line names what is to update; other warnings that the same
     # command clears would only say it again.

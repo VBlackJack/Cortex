@@ -1004,7 +1004,12 @@ def test_a_status_that_fails_is_a_warning_of_the_doctor(
     summary = _attention_lines(installation)
 
     assert "WARNING  Cortex could not check whether the index is up to date: broken" in summary
-    assert f"Fix: open {installation.config_file}," in summary
+    data_folder = Path(installation.environ["LOCALAPPDATA"]) / "Cortex"
+    assert (
+        f"Fix: run cortex doctor again; if it fails again, look at the log in {data_folder}"
+        in summary
+    )
+    assert str(installation.config_file) not in summary
 
 
 def test_confluence_settings_that_cannot_be_read_are_a_warning(
@@ -1016,7 +1021,7 @@ def test_confluence_settings_that_cannot_be_read_are_a_warning(
     summary = _attention_lines(installation)
 
     assert "WARNING  The Confluence token date could not be read" in summary
-    assert f"Fix: open {path}, correct it" in summary
+    assert f"Fix: correct {path} (saved as UTF-8) or the CORTEX_CONFLUENCE_ variables" in summary
     assert "store-credential" not in summary
 
 
@@ -1120,6 +1125,7 @@ def test_an_empty_folder_asks_for_documents(
 
     assert installation.status()["state"] == "current"
     assert "add Markdown or PDF documents to the folder" in summary
+    assert "(a scanned PDF without text is not enough), then run: cortex sync" in summary
 
 
 def test_an_empty_vector_database_alone_means_nothing_was_indexed(
@@ -1220,3 +1226,58 @@ def test_collected_settings_saved_in_another_encoding_are_named(
     )
     assert str(path) in status_command.render_text(report)
     assert str(path) in _attention_lines(installation)
+
+
+# -- An index without a record of its update ---------------------------------------
+
+
+def _forget_the_record(installation: _Installation) -> None:
+    """Leave the index as a release that recorded no update left it."""
+    for key in (index_record.LAST_UPDATE_KEY, index_record.ATTEMPT_KEY):
+        _execute(installation.lexical, "DELETE FROM meta WHERE key = ?", key)
+
+
+def test_a_missing_record_is_said_before_a_missing_folder(
+    installation: _Installation,
+) -> None:
+    installation.sync()
+    _forget_the_record(installation)
+    shutil.rmtree(installation.kb / "projects")
+
+    report = installation.status()
+    text = status_command.render_text(report)
+    summary = _attention_lines(installation)
+
+    assert (report["state"], report["sections_missing"]) == ("unknown", ["projects"])
+    assert "no complete update is on record" in text
+    assert text.splitlines()[-1] == "Next: cortex sync"
+    assert "no complete update is on record" in summary
+    assert "Fix: cortex sync" in summary
+    assert 'Section "projects": its folder is missing' in summary
+
+
+def test_a_recorded_update_leaves_the_missing_folder_to_explain(
+    installation: _Installation,
+) -> None:
+    installation.sync()
+    shutil.rmtree(installation.kb / "projects")
+    installation.sync()
+
+    text = status_command.render_text(installation.status())
+
+    assert text.splitlines()[-1] == "Next: cortex sections"
+    assert "cannot tell" not in _attention_lines(installation)
+
+
+def test_unreadable_collected_settings_are_the_cause_beside_a_missing_folder(
+    installation: _Installation,
+) -> None:
+    installation.sync()
+    shutil.rmtree(installation.kb / "projects")
+    installation.sync()
+    _settings(installation, "ingestion.toml", "this is not = = toml")
+
+    text = status_command.render_text(installation.status())
+
+    assert "the collected Confluence pages cannot be checked" in text
+    assert "Next:" not in text

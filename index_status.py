@@ -204,9 +204,9 @@ def _vectors_are_gone(chroma_path: Path) -> bool:
     not taken for an empty one: the word index then keeps its answer.
     """
     sqlite_path = chroma_path / _CHROMA_SQLITE_NAME
-    if not sqlite_path.is_file():
-        return True
     try:
+        if not sqlite_path.is_file():
+            return True
         with closing(open_read_only(sqlite_path)) as link:
             if "collections" not in _tables(link):
                 return True
@@ -226,10 +226,11 @@ def _vectors_are_gone(chroma_path: Path) -> bool:
 
 def _read_index(chroma_path: Path) -> _Index:
     lexical_path = chroma_path.parent / LEXICAL_FILE_NAME
-    if not lexical_path.is_file():
-        # A vector database without a passage is what an interrupted first run leaves.
-        return _Index(present=not _vectors_are_gone(chroma_path))
     try:
+        # A refused location raises here: the index is then there, and unread.
+        if not lexical_path.is_file():
+            # A vector database without a passage is what an interrupted first run leaves.
+            return _Index(present=not _vectors_are_gone(chroma_path))
         uri = read_only_uri(lexical_path)
         with closing(sqlite3.connect(uri, uri=True, timeout=_SQLITE_TIMEOUT_SECONDS)) as link:
             tables = _tables(link)
@@ -491,11 +492,16 @@ def _published_generation(environ: Mapping[str, str]) -> str | None:
 
     Raises _CollectedUnreadable when there are some and they cannot be checked.
     """
-    configured = (
-        any(name.startswith(_INGESTION_VARIABLE_PREFIX) for name in environ)
-        or user_config_path(environ).with_name(_INGESTION_CONFIG_NAME).exists()
-        or (local_data_home(environ) / _INGESTION_DIRECTORY_NAME).exists()
-    )
+    data_folder = local_data_home(environ) / _INGESTION_DIRECTORY_NAME
+    try:
+        configured = (
+            any(name.startswith(_INGESTION_VARIABLE_PREFIX) for name in environ)
+            or user_config_path(environ).with_name(_INGESTION_CONFIG_NAME).exists()
+            or data_folder.exists()
+        )
+    except OSError as exc:
+        _LOG.warning("ingestion_state_unreadable reason=%s", exc)
+        raise _CollectedUnreadable(COLLECTED_PAGES_NOTICE, data_folder) from exc
     if not configured:
         return None
     from config import INGESTION_DOCUMENT_SOURCE_KIND
@@ -549,7 +555,7 @@ def _private_config_copy(config_file: Path, environ: Mapping[str, str]) -> str |
         return None
     marker = f"{os.sep}{_PACKAGES_DIRECTORY}{os.sep}".lower()
     real = os.path.realpath(config_file)
-    if config_file.is_file() and marker in real.lower():
+    if os.path.isfile(config_file) and marker in real.lower():
         return real
     local = environ.get("LOCALAPPDATA")
     if not local:
@@ -866,10 +872,13 @@ def unknown_cause(report: Mapping[str, Any]) -> str:
         return "walk_cut"
     if folder_emptied(report):
         return "folder_emptied"
-    if report["sections_missing"] or report["unreadable"]["count"]:
-        return "unreadable"
+    # Only an update settles a missing record, whatever else is wrong.
+    if report["last_update"] is None:
+        return "no_record"
     if _collected_unreadable(report):
         return "collected"
+    if report["sections_missing"] or report["unreadable"]["count"]:
+        return "unreadable"
     return "no_record"
 
 

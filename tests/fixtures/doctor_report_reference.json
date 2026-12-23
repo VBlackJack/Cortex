@@ -202,7 +202,7 @@
             "state": "unknown"
           },
           "id": "index.up_to_date",
-          "message": "Cortex cannot tell whether the index is up to date: some folders cannot be read.",
+          "message": "Cortex cannot tell whether the index is up to date: no complete update is on record.",
           "status": "WARN"
         },
         {
