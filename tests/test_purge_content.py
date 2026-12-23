@@ -540,3 +540,19 @@ def test_a_reset_says_how_to_move_documents_out_of_the_data_home(profile: _Profi
         f"move your documents out of {profile.data}, run: cortex config set --kb-path "
         "<their new folder>, then try again"
     ) in refusal
+
+
+def test_moving_the_named_document_away_ends_with_exit_zero(
+    profile: _Profile, capsys: pytest.CaptureFixture[str]
+) -> None:
+    generation = profile.pages(profile.data / "ingestion")
+    mine = profile.file(generation / "annot.md")
+
+    code, output = _purge(profile, capsys)
+
+    assert code == EXIT_ERROR
+    assert f"  {generation}\n" not in output
+    mine.rename(profile.root / "annot.md")
+    code, output = _purge(profile, capsys)
+    assert code == EXIT_OK, output
+    assert not profile.data.exists()

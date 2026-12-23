@@ -1137,6 +1137,18 @@ def _left_steps(plan: _PurgePlan, places: Sequence[Place], steps: Sequence[_Step
     return found
 
 
+def _emptied_steps(plan: _PurgePlan, folders: dict[str, Path], gone: set[str]) -> list[_Step]:
+    """Return the steps for the folders that nothing is left in, and add them to `gone`."""
+    steps: list[_Step] = []
+    for key in sorted(folders, key=lambda item: -item.count(os.sep)):
+        if key in gone or not emptied(folders[key], gone):
+            continue
+        if _is_removable(plan, folders[key]):
+            steps.append(_in_service(plan, _Step(folders[key], "delete", how="empty")))
+            gone.add(key)
+    return steps
+
+
 def _data_steps(plan: _PurgePlan) -> list[_Step]:
     """Return the steps for the data home and for the places the settings name."""
     verdict, walked = _home_verdict(plan)
@@ -1155,11 +1167,7 @@ def _data_steps(plan: _PurgePlan) -> list[_Step]:
     folders = {place_key(folder): folder for folder in tree.folders}
     for folder in _folders_to_empty(plan, places, walked):
         folders.setdefault(place_key(folder), folder)
-    for key in sorted(folders, key=lambda item: -item.count(os.sep)):
-        if emptied(folders[key], gone) and _is_removable(plan, folders[key]):
-            step = _Step(folders[key], "delete", how="empty")
-            steps.append(_in_service(plan, step))
-            gone.add(key)
+    steps.extend(_emptied_steps(plan, folders, gone))
     steps.extend(_left_steps(plan, places, steps))
     if not walked:
         return steps
@@ -1176,6 +1184,8 @@ def _data_steps(plan: _PurgePlan) -> list[_Step]:
         # A folder with nothing in it loses nobody anything.
         steps.extend(hollow)
         gone.update(_absolute_keys(hollow))
+    # Those can have been the last things a folder of Cortex held.
+    steps.extend(_emptied_steps(plan, folders, gone))
     if emptied(plan.data_home, gone):
         steps.append(_Step(plan.data_home, "delete", group="service", how="empty"))
     return steps
@@ -1717,8 +1727,11 @@ def _render_text_report(report: PurgeReport) -> None:
             if path not in kept
             and path not in failed
             and path not in came_back
-            # A failure already says why the folder that holds it is still there.
-            and not any(_is_relative_to(Path(gone), Path(path)) for gone in failed)
+            # What failed or stays below already says why the folder is still there.
+            and not any(
+                _is_relative_to(Path(item), Path(path))
+                for item in (*failed, *report.skipped_paths)
+            )
         )
     for label, entries in (
         (deleted_label, report.removed_paths),
