@@ -29,6 +29,7 @@ from folder_guard import reset_refusal
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "packaging" / "windows" / "cortex-installer.iss"
 UPGRADE_GUARD = ROOT / "packaging" / "windows" / "upgrade-guard.iss"
+UPGRADE_REHEARSAL = UPGRADE_GUARD.with_name("upgrade-rehearsal.iss")
 SETUP_ENVIRONMENT = ROOT / "packaging" / "windows" / "setup-environment.iss"
 SETUP_OUTPUT = ROOT / "packaging" / "windows" / "setup-output.iss"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
@@ -600,7 +601,6 @@ def test_upgrade_guard_protects_every_installed_item() -> None:
         "'_internal'",
         "'Companion'",
         "'Converters'",
-        "'models'",
     ):
         assert name in guard
     # The user's folder may hold a licenses folder of its own: never moved or deleted.
@@ -612,6 +612,25 @@ def test_upgrade_guard_protects_every_installed_item() -> None:
         uninstall_delete.index("[UninstallDelete]") : uninstall_delete.index("[Files]")
     ]
     assert "licenses" not in uninstall_delete
+
+
+def test_upgrade_never_moves_or_deletes_the_models_folder() -> None:
+    """A person may have saved a document there: Setup only writes in place."""
+    assert "models'" not in UPGRADE_GUARD.read_text(encoding="utf-8")
+    for script in (INSTALLER, UPGRADE_GUARD, UPGRADE_REHEARSAL):
+        assert "models.retired" not in script.read_text(encoding="utf-8")
+
+
+def test_the_reset_page_names_the_downloaded_confluence_pages() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+
+    for language, words in (
+        ("english", "downloaded Confluence pages"),
+        ("french", "pages Confluence téléchargées"),
+    ):
+        line = re.search(rf"^{language}\.ReinstallSubCaption=(.*)$", script, re.MULTILINE)
+        assert line is not None
+        assert words in line.group(1)
 
 
 def test_installer_hands_cortex_setup_an_existing_absolute_folder() -> None:

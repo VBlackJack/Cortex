@@ -69,7 +69,6 @@ Type: filesandordirs; Name: "{app}\{#GuardCortexExe}.retired*"
 Type: filesandordirs; Name: "{app}\_internal.retired*"
 Type: filesandordirs; Name: "{app}\Companion.retired*"
 Type: filesandordirs; Name: "{app}\Converters.retired*"
-Type: filesandordirs; Name: "{code:DataDir}\models.retired*"
 
 [Files]
 Source: "{#PayloadDir}\cortex\*"; DestDir: "{app}"; Excludes: "\{#GuardCortexExe}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -136,7 +135,6 @@ procedure InitRehearsalGuard;
 begin
   InitUpgradeGuard(
     ExpandConstant('{app}'),
-    DataDir(''),
     AddBackslash(DataDir('')) + 'chroma_db.write.lock'
   );
 end;

@@ -16,6 +16,12 @@
 // installer and of the upgrade rehearsal. Pascal code only, no wizard object,
 // so that the uninstaller can use it too.
 //
+// Only program folders are set aside, never the models folder of the data
+// folder: Setup writes the models in place, so a document a person saved there
+// stays. That is safe while every version accepts the same models. The day
+// models.lock changes, an upgrade that fails midway could leave a mix that the
+// offline check of the old version refuses: handle the models before that.
+//
 // The including script calls InitUpgradeGuard first and provides the custom
 // messages UpgradeBlockedItem, UpgradeBlockedProgram, UpgradeRestored,
 // UpgradeRestoreFailed, SessionsClosed, IndexUpdateRunning and
@@ -46,7 +52,6 @@ const
   GuardRuntimeDirName = '_internal';
   GuardCompanionDirName = 'Companion';
   GuardConvertersDirName = 'Converters';
-  GuardModelsDirName = 'models';
   GuardMarkerName = 'upgrade-state.ini';
   { With the program, the sign that a folder holds an installation. }
   GuardUninstallerName = 'unins000.exe';
@@ -56,8 +61,7 @@ const
   { What Setup leaves behind when it is killed while writing a file. }
   GuardPartialCopyPattern = 'is-*.tmp';
   GuardMaxRetiredNames = 20;
-  GuardItemCount = 5;
-  GuardModelsItem = 4;
+  GuardItemCount = 4;
   GuardRetireTimeout = {#GuardRetireTimeoutMs};
   GuardLockWait = {#GuardLockWaitMs};
   GuardParentExitWaitMs = 3000;
@@ -101,7 +105,6 @@ type
 
 var
   GuardAppDir: String;
-  GuardDataDir: String;
   GuardLockPath: String;
   GuardRetired: Boolean;
   GuardFoundProgram: Boolean;
@@ -142,10 +145,9 @@ function GuardFinalPath(Handle: THandle; FilePath: String; Size, Flags: DWORD): 
 function GuardLongPath(ShortPath, LongPath: String; Size: DWORD): DWORD;
   external 'GetLongPathNameW@kernel32.dll stdcall';
 
-procedure InitUpgradeGuard(const AppDir, DataDir, LockPath: String);
+procedure InitUpgradeGuard(const AppDir, LockPath: String);
 begin
   GuardAppDir := RemoveBackslashUnlessRoot(AppDir);
-  GuardDataDir := RemoveBackslashUnlessRoot(DataDir);
   GuardLockPath := LockPath;
 end;
 
@@ -159,23 +161,14 @@ begin
     0: Result := GuardCortexExeName;
     1: Result := GuardRuntimeDirName;
     2: Result := GuardCompanionDirName;
-    3: Result := GuardConvertersDirName;
   else
-    Result := GuardModelsDirName;
+    Result := GuardConvertersDirName;
   end;
-end;
-
-function GuardItemRoot(Index: Integer): String;
-begin
-  if Index = GuardModelsItem then
-    Result := GuardDataDir
-  else
-    Result := GuardAppDir;
 end;
 
 function GuardItemPath(Index: Integer): String;
 begin
-  Result := AddBackslash(GuardItemRoot(Index)) + GuardItemName(Index);
+  Result := AddBackslash(GuardAppDir) + GuardItemName(Index);
 end;
 
 function GuardPathExists(const Path: String): Boolean;
@@ -212,7 +205,7 @@ begin
   for Number := 0 to GuardMaxRetiredNames do
   begin
     Result := GuardRetiredName(Index, Number);
-    if GuardDeletePath(AddBackslash(GuardItemRoot(Index)) + Result) then
+    if GuardDeletePath(AddBackslash(GuardAppDir) + Result) then
       Exit;
   end;
 end;
@@ -226,7 +219,7 @@ begin
   for Number := 0 to GuardMaxRetiredNames do
   begin
     Result := GuardRetiredName(Index, Number);
-    if not GuardPathExists(AddBackslash(GuardItemRoot(Index)) + Result) then
+    if not GuardPathExists(AddBackslash(GuardAppDir) + Result) then
       Exit;
   end;
 end;
@@ -479,7 +472,7 @@ begin
   for Index := GuardItemCount - 1 downto 0 do
   begin
     Name := GetIniString(GuardMarkerSection, GuardItemName(Index), '', GuardMarkerPath);
-    Retired := AddBackslash(GuardItemRoot(Index)) + Name;
+    Retired := AddBackslash(GuardAppDir) + Name;
     if (Name = '') or not GuardPathExists(Retired) then
       Continue;
     Original := GuardItemPath(Index);
@@ -487,7 +480,7 @@ begin
     begin
       if not GuardDeletePath(Original) then
         RenameFile(Original,
-          AddBackslash(GuardItemRoot(Index)) + GuardUnusedRetiredName(Index));
+          AddBackslash(GuardAppDir) + GuardUnusedRetiredName(Index));
       if not GuardPathExists(Original) then
         if RenameFile(Retired, Original) then
           Break;
@@ -639,7 +632,7 @@ begin
     GuardBlockerName := '';
     if not Done[0] then
       Done[0] := RenameFile(GuardItemPath(0),
-        AddBackslash(GuardItemRoot(0)) + Names[0]);
+        AddBackslash(GuardAppDir) + Names[0]);
     TerminateKnownPrograms;
     if not Done[0] then
       Pending := GuardItemPath(0)
@@ -648,8 +641,8 @@ begin
       begin
         if not Done[Index] then
           Done[Index] := RenameFile(GuardItemPath(Index),
-            AddBackslash(GuardItemRoot(Index)) + Names[Index]);
-        if not Done[Index] and (Index <> GuardModelsItem) then
+            AddBackslash(GuardAppDir) + Names[Index]);
+        if not Done[Index] then
           Pending := GuardItemPath(Index);
       end;
     if Pending = '' then
@@ -666,9 +659,6 @@ begin
   end;
   { A program started from a folder just before it was renamed. }
   TerminateKnownPrograms;
-  if not Done[GuardModelsItem] then
-    Log('Cortex upgrade: ' + GuardItemPath(GuardModelsItem) +
-      ' is in use; it will be overwritten in place.');
   Log('Cortex upgrade: the installed version is set aside.');
 end;
 
@@ -688,7 +678,7 @@ begin
   for Index := 0 to GuardItemCount - 1 do
     for Number := 0 to GuardMaxRetiredNames do
     begin
-      Leftover := AddBackslash(GuardItemRoot(Index)) + GuardRetiredName(Index, Number);
+      Leftover := AddBackslash(GuardAppDir) + GuardRetiredName(Index, Number);
       if not GuardDeletePath(Leftover) then
         Log('Cortex upgrade: ' + Leftover + ' stays until the next run.');
     end;

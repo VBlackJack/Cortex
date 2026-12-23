@@ -67,6 +67,8 @@ SETUP_VARIABLES: Final[tuple[str, ...]] = (
     "CORTEX_SERVER_MODE",
 )
 ABSENT_VALUE: Final[str] = "<absent>"
+# What a person saved among the models: a file, and a folder of files.
+MODEL_DOCUMENTS: Final[tuple[str, ...]] = ("mine.txt", "my folder/nested/notes.md")
 RESTORED_SENTENCE: Final[str] = "The previous version is back in place."
 ONE_SESSION_SENTENCE: Final[str] = "Sessions closed: 1."
 
@@ -121,6 +123,9 @@ def _build_payload(root: Path, version: str) -> Path:
         f'internal static class Build {{ public const string Version = "{version}"; }}\n',
         encoding="ascii",
     )
+    weights = folders["models"] / "models--rehearsal" / "snapshots" / "weights.bin"
+    weights.parent.mkdir(parents=True, exist_ok=True)
+    weights.write_text(version, encoding="ascii")
     library = payload / "cortex" / "_internal" / "runtime.dll"
     _run_checked(
         [str(CSC), "/nologo", "/target:library", f"/out:{library}", str(stamp)]
@@ -200,6 +205,14 @@ def _tree(folder: Path) -> dict[str, str]:
         for path in sorted(folder.rglob("*"))
         if path.is_file()
     }
+
+
+def _save_documents(models: Path) -> dict[str, str]:
+    for name in MODEL_DOCUMENTS:
+        document = models / name
+        document.parent.mkdir(parents=True, exist_ok=True)
+        document.write_bytes(f"written by hand: {name}".encode())
+    return {name: _digest(models / name) for name in MODEL_DOCUMENTS}
 
 
 def _kill_tree(process: subprocess.Popen[bytes]) -> None:
@@ -356,11 +369,18 @@ class Sandbox:
         assert code == 0, log
         return log
 
-    def assert_holds(self, payload: Path, *, restored: bool = False) -> None:
+    def assert_holds(
+        self,
+        payload: Path,
+        *,
+        restored: bool = False,
+        documents: dict[str, str] | None = None,
+    ) -> None:
         """Every installed file is the one of this payload, and nothing is left over.
 
-        The licence texts are overwritten in place, so a restored version only has
-        to keep their folder.
+        The licence texts and the models are overwritten in place, so a restored
+        version only has to keep their folder and every model file. The documents
+        a person saved among the models are unchanged in both cases.
         """
         installed = {
             name: digest
@@ -379,7 +399,14 @@ class Sandbox:
                 {f"{target}/{name}": value for name, value in _tree(payload / source).items()}
             )
         assert installed == expected
-        assert _tree(self.data / "models") == _tree(payload / "models")
+        documents = documents or {}
+        models = _tree(self.data / "models")
+        shipped = _tree(payload / "models")
+        if restored:
+            assert set(models) == set(shipped) | set(documents)
+            assert documents.items() <= models.items()
+        else:
+            assert models == {**shipped, **documents}
         self.assert_no_leftover()
 
     def assert_no_leftover(self) -> None:
@@ -646,9 +673,9 @@ def test_leftovers_of_an_earlier_run_are_removed(
 ) -> None:
     sandbox.install(installers.old)
     (sandbox.app / f"{CORTEX_EXE}.retired").write_bytes(b"leftover")
-    for folder in (sandbox.app / "Companion.retired-1", sandbox.data / "models.retired"):
-        folder.mkdir()
-        (folder / "leftover.bin").write_bytes(b"leftover")
+    folder = sandbox.app / "Companion.retired-1"
+    folder.mkdir()
+    (folder / "leftover.bin").write_bytes(b"leftover")
 
     sandbox.install(installers.new)
 
@@ -682,6 +709,108 @@ def test_installing_and_upgrading_keep_an_unrelated_licenses_file(
 
     sandbox.install(installers.new)
     assert mine.read_text(encoding="ascii") == "mine"
+
+
+def test_upgrades_and_uninstall_keep_documents_saved_among_the_models(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    sandbox.install(installers.old)
+    documents = _save_documents(sandbox.data / "models")
+
+    sandbox.install(installers.new)
+    sandbox.assert_holds(installers.payloads[NEW_VERSION], documents=documents)
+    sandbox.install(installers.new)
+    sandbox.assert_holds(installers.payloads[NEW_VERSION], documents=documents)
+    sandbox.uninstall()
+
+    assert not sandbox.app.exists()
+    assert _tree(sandbox.data / "models") == documents
+    assert list(sandbox.data.glob("models.retired*")) == []
+
+
+def test_a_blocked_upgrade_keeps_documents_saved_among_the_models(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    sandbox.install(installers.old)
+    documents = _save_documents(sandbox.data / "models")
+    foreign = sandbox.root / FOREIGN_EXE
+    shutil.copy2(installers.payloads[OLD_VERSION] / "cortex" / CORTEX_EXE, foreign)
+    sandbox.running(foreign, cwd=sandbox.app / "_internal")
+
+    code, log = sandbox.run(installers.new)
+
+    assert code != 0, log
+    sandbox.assert_holds(installers.payloads[OLD_VERSION], documents=documents)
+
+
+def test_a_restored_upgrade_keeps_documents_and_every_model_file(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    sandbox.install(installers.old)
+    documents = _save_documents(sandbox.data / "models")
+    (sandbox.data / "copy-fault").mkdir()
+
+    code, log = sandbox.run(installers.new_failing)
+
+    assert code != 0, log
+    sandbox.assert_holds(
+        installers.payloads[OLD_VERSION], restored=True, documents=documents
+    )
+
+
+def test_an_interrupted_upgrade_finished_by_the_next_setup_keeps_documents(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    sandbox.install(installers.old)
+    documents = _save_documents(sandbox.data / "models")
+    sandbox.kill_before_the_last_file(installers.new_pausing)
+    assert documents.items() <= _tree(sandbox.data / "models").items()
+
+    sandbox.install(installers.new)
+
+    sandbox.assert_holds(installers.payloads[NEW_VERSION], documents=documents)
+
+
+def test_a_folder_named_like_retired_models_is_left_alone(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    sandbox.install(installers.old)
+    retired = sandbox.data / "models.retired"
+    documents = _save_documents(retired)
+
+    sandbox.install(installers.new)
+    assert _tree(retired) == documents
+    sandbox.uninstall()
+
+    assert _tree(retired) == documents
+    assert list(sandbox.data.glob("models.retired*")) == [retired]
+
+
+def test_a_models_junction_stays_a_junction_and_receives_the_new_files(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    import _winapi
+
+    target = sandbox.root / "models elsewhere"
+    target.mkdir()
+    models = sandbox.data / "models"
+    _winapi.CreateJunction(str(target), str(models))
+    try:
+        sandbox.install(installers.old)
+        documents = _save_documents(models)
+
+        sandbox.install(installers.new)
+
+        assert os.path.isjunction(models)
+        assert _tree(target) == {
+            **_tree(installers.payloads[NEW_VERSION] / "models"),
+            **documents,
+        }
+        assert list(sandbox.data.glob("models.retired*")) == []
+    finally:
+        # Only the link: the clean-up of the test folder must not walk through it.
+        if os.path.isjunction(models):
+            os.rmdir(models)
 
 
 def test_product_installer_compiles(tmp_path: Path) -> None:

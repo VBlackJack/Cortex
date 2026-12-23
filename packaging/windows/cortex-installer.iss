@@ -83,7 +83,7 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 [CustomMessages]
 english.ReinstallCaption=Existing Cortex configuration
 english.ReinstallDescription=Choose what this installation should do with your current setup.
-english.ReinstallSubCaption=Keep preserves your configuration and index. Reset deletes generated Cortex state, then applies the folder and indexing choices on the next pages.
+english.ReinstallSubCaption=Keep preserves your configuration and index. Reset deletes generated Cortex state, including the downloaded Confluence pages, then applies the folder and indexing choices on the next pages.
 english.KeepConfig=Keep my current Cortex configuration (recommended)
 english.ResetConfig=Reset configuration and clear the generated index
 english.KBPageCaption=Knowledge base folder
@@ -132,7 +132,7 @@ english.ProfilePageSubCaption=Leave blank to set up your own workspace, or brows
 english.ProfilePageLabel=Team profile file (.toml):
 french.ReinstallCaption=Configuration Cortex existante
 french.ReinstallDescription=Choisissez ce que cette installation doit faire de votre configuration actuelle.
-french.ReinstallSubCaption=Garder conserve la configuration et l'index. Réinitialiser efface les données Cortex générées, puis applique le dossier et le mode choisis aux pages suivantes.
+french.ReinstallSubCaption=Garder conserve la configuration et l'index. Réinitialiser efface les données Cortex générées, dont les pages Confluence téléchargées, puis applique le dossier et le mode choisis aux pages suivantes.
 french.KeepConfig=Garder ma configuration Cortex actuelle (recommandé)
 french.ResetConfig=Réinitialiser la configuration et effacer l'index généré
 french.KBPageCaption=Dossier de base de connaissances
@@ -204,7 +204,6 @@ Type: filesandordirs; Name: "{app}\cortex.exe.retired*"
 Type: filesandordirs; Name: "{app}\_internal.retired*"
 Type: filesandordirs; Name: "{app}\Companion.retired*"
 Type: filesandordirs; Name: "{app}\Converters.retired*"
-Type: filesandordirs; Name: "{localappdata}\Cortex\models.retired*"
 
 [Files]
 Source: "{#CortexPayloadDir}\*"; DestDir: "{app}"; Excludes: "\cortex.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -523,7 +522,6 @@ procedure InitCortexUpgradeGuard;
 begin
   InitUpgradeGuard(
     ExpandConstant('{app}'),
-    ExpandConstant('{localappdata}\Cortex'),
     ExpandConstant('{localappdata}\Cortex\chroma_db.write.lock')
   );
 end;
