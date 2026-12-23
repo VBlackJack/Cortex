@@ -245,7 +245,7 @@ def test_cortex_search_reports_vector_fallback_reason(
 def test_whole_folder_section_is_presented_without_internal_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(server, "discover_sections", lambda: [ROOT_SECTION])
+    monkeypatch.setattr(server, "discover_sections", lambda **_: [ROOT_SECTION])
     monkeypatch.setattr(server, "discover_out_of_policy_sections", lambda: [])
 
     response = server.cortex_list_sections()

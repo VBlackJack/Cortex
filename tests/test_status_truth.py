@@ -34,6 +34,7 @@ import pytest
 import chunker_pdf
 import chunker_utils
 import doctor
+import folder_probe
 import index_record
 import index_status
 import indexer
@@ -1152,3 +1153,70 @@ def test_the_doctor_opens_a_network_index_without_an_authority(
     doctor._inspect_lexical_index(index, expected_contract_version="1", chroma_count=0)
 
     assert [urlsplit(uri).netloc for uri in opened] == [""]
+
+
+def test_an_update_waits_for_a_folder_that_answers_slowly(
+    installation: _Installation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prefix = os.path.normcase(str(installation.kb))
+
+    def slow(path: Any) -> None:
+        if os.path.normcase(str(path)).startswith(prefix):
+            time.sleep(0.2)
+
+    real_isdir, real_is_dir = os.path.isdir, Path.is_dir
+    monkeypatch.setattr(os.path, "isdir", lambda path: slow(path) or real_isdir(path))
+    monkeypatch.setattr(Path, "is_dir", lambda path: slow(path) or real_is_dir(path))
+    monkeypatch.setattr(folder_probe, "FOLDER_CHECK_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(folder_probe, "unanswered_folders", {})
+
+    # The service gives this folder up, so it is slow enough to prove something.
+    assert indexer.discover_sections(wait_for_folders=False) == []
+    # sync.bat asks which sections to update this way.
+    assert indexer.discover_sections() == ["knowledge", "projects"]
+
+    run = installation.sync()
+
+    assert (run.status, run.counters.published_files) == ("succeeded", 3)
+
+
+def test_a_missing_section_is_sent_to_the_list_of_sections(installation: _Installation) -> None:
+    installation.sync()
+    shutil.rmtree(installation.kb / "projects")
+
+    text = status_command.render_text(installation.status()).splitlines()
+
+    assert text[-1] == "Next: cortex sections"
+
+
+def test_an_emptied_folder_is_not_sent_to_a_sync_for_its_documents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "installation"
+    home.mkdir()
+    installation = _whole_folder(home, monkeypatch, "a.md")
+    installation.sync()
+    (installation.kb / "a.md").unlink()
+
+    summary = _attention_lines(installation)
+
+    assert "the folder is empty" in summary
+    assert "no longer on disk" not in summary
+    assert "cortex sync" not in summary
+
+
+def test_collected_settings_saved_in_another_encoding_are_named(
+    installation: _Installation,
+) -> None:
+    installation.sync()
+    path = installation.config_file.with_name("ingestion.toml")
+    path.write_bytes("# r\u00e9glages\n".encode("cp1252"))
+
+    report = installation.status()
+
+    assert (report["state"], report["notices"]) == (
+        "unknown",
+        [{"code": "confluence_settings_unreadable", "detail": str(path)}],
+    )
+    assert str(path) in status_command.render_text(report)
+    assert str(path) in _attention_lines(installation)

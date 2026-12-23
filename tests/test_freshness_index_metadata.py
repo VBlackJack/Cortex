@@ -108,7 +108,7 @@ def _point_the_tool_at(
     monkeypatch.setattr(server, "CHROMA_PATH", str(chroma))
     monkeypatch.setattr(server, "LEGACY_CHROMA_PATH", str(chroma))
     monkeypatch.setattr(server, "load_ingestion_settings", lambda: settings)
-    monkeypatch.setattr(server, "discover_sections", lambda: list(_SECTIONS))
+    monkeypatch.setattr(server, "discover_sections", lambda **_: list(_SECTIONS))
     monkeypatch.setattr(freshness, "KB_PATH", str(kb))
     monkeypatch.setattr(freshness, "INCLUDED_SECTIONS", frozenset(_SECTIONS))
     monkeypatch.setattr(freshness, "EXCLUDED_DIRS", frozenset())

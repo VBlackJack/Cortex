@@ -359,3 +359,25 @@ def test_codex_settings_keep_their_byte_order_mark(tmp_path: Path) -> None:
         assert content.count(mark) == 1
     assert "cortex" in tomllib.loads(registered.decode("utf-8-sig"))["mcp_servers"]
     assert json.dumps("old") not in registered.decode("utf-8-sig")
+
+
+@pytest.mark.parametrize(
+    "failure,said",
+    [
+        (subprocess.TimeoutExpired("claude", 30), "may not have been updated"),
+        (OSError(5, "Access is denied"), "was left unchanged"),
+    ],
+)
+def test_a_claude_registration_that_was_stopped_may_have_written(
+    tmp_path: Path, failure: Exception, said: str
+) -> None:
+    def runner(command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "add" in command:
+            raise failure
+        return subprocess.CompletedProcess(command, 1, "", "No MCP server found")
+
+    results = _register(tmp_path, "all", which=_claude, runner=runner)
+
+    claude = results["claude-code"]
+    assert claude.status == "SKIP"
+    assert claude.message.startswith(f"the Claude CLI user scope {said}: ")

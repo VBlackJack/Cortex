@@ -177,7 +177,7 @@ _TOML_BOM: Final = codecs.BOM_UTF8.decode("utf-8")
 _JSON_STRING_RE = re.compile(r'"(?:\\.|[^"\\\n])*"')
 _JSON_COMMENT_RE = re.compile(r"//|/\*")
 # What `claude mcp remove` answers when there is nothing to remove. Any other
-# failure is a failure. The second wording is the one of earlier versions.
+# failure is a failure. A second wording is accepted too.
 _CLAUDE_NOT_FOUND_RE = re.compile(
     r'No (?:MCP server named "cortex"|user-scoped MCP server found with name: "?cortex\b)',
     re.IGNORECASE,
@@ -1056,10 +1056,16 @@ def _skipped_client(target: ClientTarget, error: Exception) -> ClientResult:
         reason = reason.replace(note, ".")
     reason = f"{reason.rstrip('.')}."
     location = target.config_path or "the Claude CLI user scope"
+    # A program stopped by the time limit may have written before it was stopped.
+    outcome = (
+        "may not have been updated"
+        if isinstance(error, subprocess.TimeoutExpired)
+        else "was left unchanged"
+    )
     return ClientResult(
         target.name,
         "SKIP",
-        f"{location} was left unchanged: {reason} After the repair, run "
+        f"{location} {outcome}: {reason} After the repair, run "
         f"`cortex register --clients {target.name}`.",
     )
 

@@ -21,8 +21,6 @@ nothing imports the server or the MCP library.
 
 from __future__ import annotations
 
-import threading
-import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -30,16 +28,16 @@ from pathlib import Path
 from typing import Literal
 
 from config import INGESTION_DOCUMENT_SECTION
+from folder_probe import (
+    FOLDER_CHECK_TIMEOUT_SECONDS,
+    UNANSWERED_FOLDER_MEMORY_SECONDS,
+    are_folders,
+)
+from folder_probe import unanswered_folders as _unanswered
 from index_record import IndexRecord, is_usable, load_record, parse_time
 from section_roots import section_root
 
 INDEX_AGE_NOTICE_DAYS = 7
-FOLDER_CHECK_TIMEOUT_SECONDS = 2.0
-UNANSWERED_FOLDER_MEMORY_SECONDS = 60.0
-
-# Folders that did not answer in time, and until when they are not asked again.
-_unanswered: dict[str, float] = {}
-
 NoticeCode = Literal[
     "folder_unreachable",
     "index_old",
@@ -74,40 +72,9 @@ def folder_unreachable(layout: SourceLayout) -> bool:
     return bool(layout.kb_path) and not _are_folders([Path(str(layout.kb_path))])[0]
 
 
-def _look(path: Path, found: list[bool]) -> None:
-    try:
-        answer = path.is_dir()
-    except OSError:
-        answer = False
-    if answer:
-        _unanswered.pop(str(path), None)
-    found.append(answer)
-
-
 def _are_folders(paths: Sequence[Path]) -> list[bool]:
-    """Look at several folders at once, and wait for all of them only so long.
-
-    Windows can take 20 seconds to give up on a server, and a search holds the
-    only read slot of the shared service. A helper thread that is left behind is
-    a daemon, so it does not keep the program running.
-    """
-    asked: list[tuple[Path, threading.Thread | None, list[bool]]] = []
-    for path in paths:
-        found: list[bool] = []
-        thread = None
-        if time.monotonic() >= _unanswered.get(str(path), 0.0):
-            thread = threading.Thread(target=_look, args=(path, found), daemon=True)
-            thread.start()
-        asked.append((path, thread, found))
-    deadline = time.monotonic() + FOLDER_CHECK_TIMEOUT_SECONDS
-    answers = []
-    for path, thread, found in asked:
-        if thread is not None:
-            thread.join(max(0.0, deadline - time.monotonic()))
-            if thread.is_alive():
-                _unanswered[str(path)] = time.monotonic() + UNANSWERED_FOLDER_MEMORY_SECONDS
-        answers.append(bool(found) and found[0])
-    return answers
+    """Look at the folders with the limit and the memory of this module."""
+    return are_folders(paths, timeout=FOLDER_CHECK_TIMEOUT_SECONDS, unanswered=_unanswered)
 
 
 def missing_sections(layout: SourceLayout) -> tuple[str, ...]:

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import threading
 import time
@@ -31,6 +32,7 @@ import pytest
 from mcp.client.session import ClientSession
 
 import chunker
+import folder_probe
 import indexer
 import search_state
 import server
@@ -715,7 +717,7 @@ def test_a_missing_folder_is_accepted_as_a_filter_and_listed(
 ) -> None:
     (tmp_path / "operations").mkdir()
     monkeypatch.setattr(indexer, "KB_PATH", str(tmp_path))
-    monkeypatch.setattr(server, "discover_sections", lambda: ["operations"])
+    monkeypatch.setattr(server, "discover_sections", lambda **_: ["operations"])
     monkeypatch.setattr(server, "discover_out_of_policy_sections", lambda: [])
 
     assert server._resolve_section("Projects") == ("projects", None)
@@ -723,6 +725,53 @@ def test_a_missing_folder_is_accepted_as_a_filter_and_listed(
         "- `projects` (folder missing: its indexed content can still be found)"
         in server.cortex_list_sections().splitlines()
     )
+
+
+@pytest.fixture
+def dead_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
+    """A documents folder on a server that does not answer."""
+    root = tmp_path / "share"
+    prefix = os.path.normcase(str(root))
+    release = threading.Event()
+
+    def waited(path: Any) -> bool:
+        if not os.path.normcase(str(path)).startswith(prefix):
+            return False
+        release.wait(_WAIT)
+        return True
+
+    real_isdir, real_is_dir = os.path.isdir, Path.is_dir
+    monkeypatch.setattr(os.path, "isdir", lambda path: not waited(path) and real_isdir(path))
+    monkeypatch.setattr(Path, "is_dir", lambda path: not waited(path) and real_is_dir(path))
+    monkeypatch.setattr(indexer, "KB_PATH", str(root))
+    folder_probe.unanswered_folders.clear()
+    yield root
+    release.set()
+    folder_probe.unanswered_folders.clear()
+
+
+def test_the_sections_of_a_folder_that_does_not_answer_are_listed_quickly(
+    dead_folder: Path,
+) -> None:
+    started = time.monotonic()
+    answer = server.cortex_list_sections()
+
+    assert time.monotonic() - started < 3.0
+    for name in ("operations", "projects"):
+        assert f"- `{name}` (folder missing: its indexed content can still be found)" in answer
+
+
+def test_a_section_whose_folder_does_not_answer_is_still_searched(
+    monkeypatch: pytest.MonkeyPatch, dead_folder: Path
+) -> None:
+    monkeypatch.setattr(server, "_search_notices", _REAL_NOTICES)
+    _use(monkeypatch, [_row("projects/a.md", "remembered words")])
+
+    started = time.monotonic()
+    answer = server.cortex_search("words", section="Projects", retrieval_mode="vector")
+
+    assert time.monotonic() - started < 3.0
+    assert "remembered words" in _framed(answer)
 
 
 # -- Refusals -------------------------------------------------------------------------------
@@ -777,7 +826,7 @@ async def test_read_tools_are_described_read_only_and_answer_text_only(
     _use(monkeypatch, [_row("projects/a.md", "text")])
     monkeypatch.setattr(server, "_open_index_metadata", object)
     monkeypatch.setattr(server, "cortex_freshness_report", lambda *_a, **_k: {"error": "x"})
-    monkeypatch.setattr(server, "discover_sections", lambda: ["operations"])
+    monkeypatch.setattr(server, "discover_sections", lambda **_: ["operations"])
     monkeypatch.setattr(server, "discover_out_of_policy_sections", lambda: [])
     arguments = {
         "cortex_search": {"query": "text", "retrieval_mode": "vector"},

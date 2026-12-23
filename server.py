@@ -194,7 +194,7 @@ def _resolve_section(section: str | None) -> tuple[str | None, str | None]:
     """
     if section is None:
         return None, None
-    available = discover_sections()
+    available = discover_sections(wait_for_folders=False)
     # A section whose folder is gone still has indexed passages to filter on.
     known = [*available, *missing_sections(indexer.source_layout())]
     matching = [s for s in known if s.lower() == section.lower()]
@@ -636,7 +636,7 @@ def _ignore_progress(_current: int, _total: int) -> None:
 def cortex_list_sections() -> str:
     """List the sections that can be searched and the folders left out."""
     try:
-        sections = discover_sections()
+        sections = discover_sections(wait_for_folders=False)
         out_of_policy = discover_out_of_policy_sections()
         missing = missing_sections(indexer.source_layout())
     except CortexConfigError as exc:

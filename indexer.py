@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal, TextIO
 
 from document_view import first_passage_id, heading_title, needs_heading_title
+from folder_probe import are_folders
 from index_metadata import CHROMA_SQLITE_NAME
 from search_state import (
     Notice,
@@ -282,24 +283,35 @@ def get_collection(client: Any | None = None) -> Any:
         return get_validated_collection(client, get_embedding_function())
 
 
-def discover_sections() -> list[str]:
+def discover_sections(*, wait_for_folders: bool = True) -> list[str]:
     """
     Return the sections eligible for sync/search/list, per the single
     section policy (config.INCLUDED_SECTIONS). Warns, never silently
     drops, if a configured section is missing on disk - unlike the old
     KNOWN_SECTIONS list, whose staleness went unnoticed for months.
+
+    An update waits for a slow folder, which it must not call missing. A tool of
+    the service passes ``wait_for_folders=False``: a folder that does not answer
+    in a short time is then left out.
     """
     kb_root = Path(require_kb_path(KB_PATH))
-    if INDEX_WHOLE_FOLDER:
-        if os.path.isdir(kb_root):
-            return [ROOT_SECTION]
-        log.warning("Knowledge base folder not found on disk at %s", kb_root)
-        return []
+    names = [ROOT_SECTION] if INDEX_WHOLE_FOLDER else sorted(INCLUDED_SECTIONS)
+    roots = (
+        [kb_root]
+        if INDEX_WHOLE_FOLDER
+        else [section_root(kb_root, name, SECTION_ROOTS) for name in names]
+    )
+    if wait_for_folders:
+        found = [os.path.isdir(root) for root in roots]
+    else:
+        # The documents folder is asked in the same wait: what comes next needs it.
+        found = are_folders([*roots, kb_root])[: len(roots)]
     sections = []
-    for name in sorted(INCLUDED_SECTIONS):
-        root = section_root(kb_root, name, SECTION_ROOTS)
-        if os.path.isdir(root):
+    for name, root, there in zip(names, roots, found, strict=True):
+        if there:
             sections.append(name)
+        elif INDEX_WHOLE_FOLDER:
+            log.warning("Knowledge base folder not found on disk at %s", kb_root)
         else:
             log.warning("Included section '%s' not found on disk at %s", name, root)
     return sections
@@ -325,10 +337,17 @@ def documents_layout() -> tuple[Path | None, dict[str, str]]:
 def discover_out_of_policy_sections() -> list[str]:
     """Live top-level dirs present but outside the section policy (neither
     included nor structurally excluded) - never auto-indexed, surfaced so
-    a genuinely new section is never a silent gap."""
+    a genuinely new section is never a silent gap.
+
+    Only the service asks: nothing is listed when the documents folder does not
+    answer in a short time.
+    """
     if INDEX_WHOLE_FOLDER:
         return []
-    return discover_out_of_policy_dirs(Path(require_kb_path(KB_PATH)))
+    kb_root = Path(require_kb_path(KB_PATH))
+    if not are_folders([kb_root])[0]:
+        return []
+    return discover_out_of_policy_dirs(kb_root)
 
 
 # -- Sync ----------------------------------------------------------------------

@@ -31,7 +31,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from contextlib import closing, suppress
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -39,6 +39,7 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 from _version import __version__
+from bounded_process import run_bounded
 from daemon_contract import SERVER_MODE_SHARED
 from data_home import LOG_ROTATION_TEMP_SUFFIX, LOG_TIMESTAMP_FORMAT, migration_state
 
@@ -59,7 +60,7 @@ from index_metadata import (
     read_collection_metadata,
     read_passage_metadata,
 )
-from index_record import is_under
+from index_record import ROOT_LOGICAL_PATH, is_under
 from user_config import (
     CortexConfigError,
     CortexUserConfig,
@@ -87,7 +88,6 @@ _CLIENT_ENTRY_MISSING = "Cortex MCP entry is missing"
 _CLAUDE_ENTRY_MISSING = "User-scope Cortex entry is missing or unreadable"
 _CLAUDE_PROBE_COMMAND = "claude mcp get cortex"
 # How long a probe that ran out of time gets to hand over its pipes once killed.
-_PROBE_STOP_SECONDS = 2.0
 # The status notices that each get a check of their own.
 _STATUS_NOTICE_CHECKS = frozenset(
     {
@@ -143,27 +143,6 @@ RerankerProbe = Callable[[], DiagnosticCheck]
 DaemonStatusProbe = Callable[[Mapping[str, str]], "DaemonStatusReport"]
 
 
-def _run_bounded(
-    command: Sequence[str], *, timeout: float, capture_output: bool, **options: Any
-) -> subprocess.CompletedProcess[str]:
-    """Run a probe like subprocess.run, with a time limit that also holds on Windows.
-
-    There, subprocess.run waits without a limit, once it has killed the program,
-    for every process that program started and that still holds a pipe.
-    """
-    pipe = subprocess.PIPE if capture_output else None
-    process = subprocess.Popen(command, stdout=pipe, stderr=pipe, **options)
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        # No context manager and no close: a reader thread may still use the pipes.
-        with suppress(subprocess.TimeoutExpired):
-            process.communicate(timeout=_PROBE_STOP_SECONDS)
-        raise
-    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
-
-
 @dataclass
 class DoctorContext:
     """Injectable environment for deterministic, side-effect-free tests."""
@@ -176,7 +155,7 @@ class DoctorContext:
     python_version: tuple[int, int, int]
     package_finder: PackageFinder = importlib.util.find_spec
     which: Which = shutil.which
-    runner: Runner = _run_bounded
+    runner: Runner = run_bounded
     handshake_probe: HandshakeProbe | None = None
     contracts_provider: ContractsProvider | None = None
     lock_probe: LockProbe | None = None
@@ -934,8 +913,9 @@ def _freshness_check(
 ) -> DiagnosticCheck:
     """Compare the sources with the index.
 
-    ``unreachable`` holds what the status says cannot be read or is missing: when
-    every difference lies there, an update clears none of them.
+    ``unreachable`` holds what the status says cannot be read or is missing, or
+    the whole folder when it was emptied: when every difference lies there, an
+    update clears none of them.
     """
     import freshness
 
@@ -1549,6 +1529,7 @@ def _status_checks(context: DoctorContext) -> tuple[list[DiagnosticCheck], list[
     from index_status import (
         COLLECTED_NOTICES,
         build_status,
+        folder_emptied,
         headline,
         notice_sentence,
         unknown_cause,
@@ -1611,7 +1592,11 @@ def _status_checks(context: DoctorContext) -> tuple[list[DiagnosticCheck], list[
         for notice in report["notices"]
         if notice["code"] in _STATUS_NOTICE_CHECKS
     )
-    return checks, [*unreadable_paths, *report["sections_missing"]]
+    unsettled = [*unreadable_paths, *report["sections_missing"]]
+    # An update removes nothing that was indexed from an emptied folder.
+    if folder_emptied(report):
+        unsettled.append(ROOT_LOGICAL_PATH)
+    return checks, unsettled
 
 
 def run_doctor(context: DoctorContext | None = None) -> dict[str, Any]:

@@ -299,7 +299,7 @@ def test_the_still_running_answer(checked: int | None, line: str | None) -> None
 
 
 def test_the_scope_of_a_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(server, "discover_sections", lambda: ["alpha"])
+    monkeypatch.setattr(server, "discover_sections", lambda **_: ["alpha"])
     monkeypatch.setattr(server, "INDEX_WHOLE_FOLDER", False)
     one = server.SYNC_UPDATES.prepare("alpha")
     everything = server.SYNC_UPDATES.prepare(None)
@@ -313,7 +313,7 @@ def test_the_scope_of_a_request(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_an_unknown_section_starts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     ran: list[object] = []
-    monkeypatch.setattr(server, "discover_sections", lambda: ["alpha"])
+    monkeypatch.setattr(server, "discover_sections", lambda **_: ["alpha"])
     monkeypatch.setattr(indexer, "run_sync_funnel", lambda *a, **k: ran.append(a))
 
     answer = server.cortex_sync("nope")

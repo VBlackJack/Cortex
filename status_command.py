@@ -36,6 +36,7 @@ from index_status import (
 _NEXT_SYNC = "Next: cortex sync"
 _NEXT_REBUILD = "Next: cortex sync, which explains how to rebuild the index"
 _NEXT_SETUP = "Next: cortex setup"
+_NEXT_SECTIONS = "Next: cortex sections"
 _PREVIOUS_TEXT = (
     "Text indexed from them before can still be found. "
     "Once they can be opened, run: cortex sync"
@@ -72,12 +73,13 @@ def _next_step(report: Mapping[str, Any]) -> str | None:
         return None
     if state == "unknown":
         # A sync cannot settle an emptied folder, which keeps what was indexed, a
-        # folder that answers too slowly, or settings that cannot be read. What
-        # cannot be opened already has its own advice.
+        # folder that answers too slowly, settings that cannot be read, or a
+        # section folder that is gone. What cannot be opened already has its own
+        # advice.
         cause = unknown_cause(report)
-        if cause in {"walk_cut", "folder_emptied", "collected"} or (
-            cause == "unreadable" and not report["sections_missing"]
-        ):
+        if cause == "unreadable" and report["sections_missing"]:
+            return _NEXT_SECTIONS
+        if cause in {"walk_cut", "folder_emptied", "collected", "unreadable"}:
             return None
     return _NEXT_SYNC if state in {"outdated", "never", "rebuild_required", "unknown"} else None
 

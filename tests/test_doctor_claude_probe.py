@@ -27,6 +27,7 @@ from typing import Any
 import pytest
 
 import doctor
+from bounded_process import run_bounded
 from doctor import DoctorContext, render_summary, run_doctor
 from tests.test_doctor import _baseline, _checks
 
@@ -125,13 +126,13 @@ def test_a_claude_code_that_answers_with_a_failure_has_no_entry(tmp_path: Path) 
 
 
 def test_the_bounded_runner_is_the_default_one() -> None:
-    assert DoctorContext.__dataclass_fields__["runner"].default is doctor._run_bounded
+    assert DoctorContext.__dataclass_fields__["runner"].default is run_bounded
 
 
 def test_the_bounded_runner_returns_what_the_program_wrote() -> None:
     script = "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"
 
-    result = doctor._run_bounded(
+    result = run_bounded(
         [sys.executable, "-c", script], timeout=60, capture_output=True, text=True
     )
 
@@ -171,7 +172,7 @@ def test_the_limit_holds_when_a_grandchild_keeps_the_pipe(
     monkeypatch.setattr(subprocess.Popen, "communicate", once_the_pipe_is_held)
     try:
         with pytest.raises(subprocess.TimeoutExpired):
-            doctor._run_bounded(
+            DoctorContext.__dataclass_fields__["runner"].default(
                 [sys.executable, "-I", "-S", str(script)],
                 timeout=1,
                 capture_output=True,
