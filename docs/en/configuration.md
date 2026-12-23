@@ -163,21 +163,20 @@ cortex setup --reset --yes
 
 Reset first checks the new choices and stops the shared service, then removes
 `config.toml` and what Cortex recognizes as its own in its data folder before
-rebuilding the index. The `models` folder stays; the model files that Cortex
-recognizes in old `models.retired*` folders are deleted. It never deletes
-`kb_path`. Everything else is kept and named (`Kept (not created by Cortex)`),
-except a file of yours in `models`: it is kept but not named. A link is removed
-without entering it, and the reset says where its content is. An index kept
-outside the data folder is not deleted: the reset names it. Reset is refused
-when a documents folder is inside the Cortex data folder, when the settings do
-not say where your documents are (`config.toml` missing, damaged or without a
-documents folder) and that folder holds something Cortex did not create, or
-while an update holds the write lock. It also refuses, before deleting anything,
-when `config.toml` cannot be changed, when the data folder or the settings
-folder is a link or a mounted volume, while pages are being downloaded and while
-a program has the index open. Without `--reset`, an existing configuration
-remains untouched. The full procedure is in
-[Reinstall and reset](windows-install.md#reinstall-and-reset).
+rebuilding the index. The `models` folder stays. It never deletes `kb_path`.
+Everything else is kept and named (`Kept (not created by Cortex)`), except a
+file of yours in `models`: it is kept but not named. A link is removed without
+entering it, and the reset says where its content is. An index kept outside the
+data folder is not deleted: the reset names it. Reset is refused when a
+documents folder is inside the Cortex data folder, when the settings do not say
+where your documents are (`config.toml` missing, damaged or without a documents
+folder) and that folder holds something Cortex did not create, or while an
+update holds the write lock. It also refuses, before deleting anything, when
+`config.toml` cannot be changed, when the data folder or the settings folder is
+a link or a mounted volume, while pages are being downloaded and while a program
+has the index open. Without `--reset`, an existing configuration remains
+untouched. The full procedure is in [Reinstall and
+reset](windows-install.md#reinstall-and-reset).
 
 Indexable sections are defined by `included_sections` in `config.toml`. A
 top-level folder absent from both the allowlist and the denylist is never

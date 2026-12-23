@@ -210,11 +210,12 @@ Les documents publiés sont sous la racine d'ingestion, dans
 Le publisher atomique conserve au plus ce nombre de générations après une
 publication réussie ; la valeur par défaut est `2`.
 
-Ces pages sont des copies. Un téléchargement ultérieur remplace une page
-modifiée, et votre modification disparaît avec l'ancien téléchargement. Un
-fichier à vous enregistré là est gardé. Il n'est pas indexé, et il reste dans le
-dossier de cet ancien téléchargement. Pour ajouter des notes, copiez la page
-dans votre dossier de documents.
+Ces pages sont des copies. Un téléchargement ultérieur copie telle quelle une
+page qui n'a pas changé, votre modification comprise. Quand la page change dans
+Confluence, la nouvelle version la remplace, et votre modification est supprimée
+avec l'ancien téléchargement. Un fichier à vous enregistré là est gardé. Il
+n'est pas indexé, et il reste dans le dossier de cet ancien téléchargement. Pour
+ajouter des notes, copiez la page dans votre dossier de documents.
 
 Le schema v1 reste accepté sans migration. Une entrée v1 ne porte ni
 `selection` ni `pages`, signifie toujours `whole_space` et le fichier n'est pas

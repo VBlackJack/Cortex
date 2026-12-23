@@ -155,29 +155,33 @@ il refuse avec le code `6` et ne supprime rien.
   Quand un outil d'IA recrée le dossier de données pendant la suppression, le
   rapport le dit : fermez cet outil, puis relancez la commande.
 - Ne supprime que ce que Cortex reconnaît comme sien. Dans
-  `%LOCALAPPDATA%\Cortex`, seuls les fichiers de l'index lexical (`lexical.db`, ses
-  fichiers annexes et leurs copies de restauration) et le verrou d'écriture sont
-  supprimés d'après leur nom. Un fichier nommé comme une copie de restauration
-  part donc d'après son nom. Quelques dossiers partent en entier, parce que seuls
-  Cortex et ses bibliothèques y écrivent : `models--*`, `.locks` et `licenses`
-  dans un dossier de modèles, et les téléchargements inachevés `.pending-*`. Partout
-  ailleurs, seuls les fichiers que Cortex reconnaît sont supprimés, puis les
-  dossiers restés vides. Cela vaut pour les copies laissées par une
-  restauration, pour `models.retired*` et, avec `--include-models`, pour
-  `models` (gardé par défaut, pour préserver les installations Windows hors
-  ligne). Cela vaut dans `chroma_db`,
-  `chroma_db_rebuild`, `chroma_probe`, `ingestion`, `logs`, `metrics`, `daemon`,
-  `run` et `migration-backups`, dans un dossier d'index personnalisé, dans une
-  racine personnalisée des pages téléchargées et dans `%APPDATA%\Cortex` (supprimé en dernier, `--keep-config` le conserve).
+  `%LOCALAPPDATA%\Cortex`, seuls les fichiers de l'index lexical (`lexical.db`,
+  ses fichiers annexes et leurs copies de restauration) et le verrou d'écriture
+  sont supprimés d'après leur nom. Un fichier nommé comme une copie de
+  restauration part donc d'après son nom. Quelques dossiers partent en entier,
+  parce que seuls Cortex et ses bibliothèques y écrivent : `models--*`, `.locks`
+  et `licenses` dans un dossier de modèles, et les téléchargements inachevés
+  `.pending-*`. Partout ailleurs, seuls les fichiers que Cortex reconnaît sont
+  supprimés, puis les dossiers restés vides. Cela vaut pour les copies laissées
+  par une restauration et, avec `--include-models`, pour `models` (gardé par
+  défaut, pour préserver les installations Windows hors ligne). Cela vaut dans
+  `chroma_db`, `chroma_db_rebuild`, `chroma_probe`, `ingestion`, `logs`,
+  `metrics`, `daemon`, `run` et `migration-backups`, dans un dossier d'index
+  personnalisé, dans une racine personnalisée des pages téléchargées et dans
+  `%APPDATA%\Cortex` (supprimé en dernier, `--keep-config` le conserve).
 - Dans les pages téléchargées, garde et nomme un dossier de `generations` qui
   contient des fichiers mais pas de manifeste valide, hors téléchargements
   inachevés. La rétention qui suit chaque téléchargement le laisse aussi en
-  place.
-- Ces pages sont des copies. La rétention supprime d'un ancien téléchargement les
-  seuls fichiers que son manifeste liste, puis les dossiers restés vides. Une
-  page que vous y avez modifiée disparaît avec eux. Un fichier à vous enregistré
-  là est gardé, mais il n'est pas indexé. Pour ajouter des notes, copiez la page
-  dans votre dossier de documents.
+  place. Elle retire aussi un dossier de `generations` qui ne contient aucun
+  fichier.
+- Ces pages sont des copies. La rétention supprime d'un ancien téléchargement
+  les seuls fichiers que son manifeste liste, puis le manifeste et les dossiers
+  restés vides. Un téléchargement copie telle quelle une page qui n'a pas
+  changé, votre modification comprise. Quand la page change dans Confluence, la
+  nouvelle version la remplace, et votre modification est supprimée avec
+  l'ancien téléchargement. Un fichier à vous enregistré là est gardé, mais il
+  n'est pas indexé. Pour ajouter des notes, copiez la page dans votre dossier de
+  documents.
 - Retire l'attribut lecture seule des fichiers qu'il reconnaît, pour les
   supprimer.
 - Garde le fichier que `CORTEX_INGESTION_CONFIG_PATH` désigne hors du dossier de

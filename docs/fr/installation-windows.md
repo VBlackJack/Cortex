@@ -205,19 +205,19 @@ Si `%APPDATA%\Cortex\config.toml` existe déjà, l'assistant propose deux choix 
   dossier, le mode et l'index restent, et rien n'est indexé. Une mise à jour
   réenregistre les outils d'IA qui utilisent déjà Cortex ; une installation après
   une désinstallation les connecte tous de nouveau.
-- `Réinitialiser la configuration et effacer l'index généré` supprime `config.toml`, l'index, les journaux, les chiffres d'usage et les
-  pages Confluence téléchargées. Il dit quand des pages sont supprimées. Les
-  réglages Confluence restent. Le dossier et le mode choisis dans l'assistant
-  sont ensuite appliqués.
+- `Réinitialiser la configuration et effacer l'index généré` supprime
+  `config.toml`, l'index, les journaux, les chiffres d'usage et les pages
+  Confluence téléchargées. Il dit quand des pages sont supprimées. Les réglages
+  Confluence restent. Le dossier et le mode choisis dans l'assistant sont
+  ensuite appliqués.
 
 Ce qu'une réinitialisation ne touche jamais :
 
 - vos documents ;
-- les fichiers de modèles utilisés (`models`). Les anciennes copies de
-  `models.retired*` sont supprimées ;
+- les fichiers de modèles (`models`) ;
 - les fichiers de `%LOCALAPPDATA%\Cortex` que Cortex ne reconnaît pas, même dans
-  ses propres dossiers : ils sont conservés et nommés (`Kept (not created by Cortex)`). Un fichier à
-  vous dans `models` reste aussi, mais n'est pas nommé ;
+  ses propres dossiers : ils sont conservés et nommés (`Kept (not created by
+  Cortex)`). Un fichier à vous dans `models` reste aussi, mais n'est pas nommé ;
 - un index ou des pages téléchargées que vous avez placés hors de ce dossier. La
   réinitialisation nomme un ancien index
   (`The previous index was not deleted`). Ce dossier peut aussi contenir vos
