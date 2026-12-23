@@ -55,6 +55,12 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Home:
     return built
 
 
+def _link_remark(target: Path, link: Path) -> str:
+    """Return the line about a removed link as it is printed, cut when long."""
+    line = setup_wizard._LINK_LEFT.format(target=target, link=link)
+    return setup_wizard._remark(line)
+
+
 def _set_up_again(home: _Home) -> int:
     return _reset(home, "--kb-path", str(home.outside))
 
@@ -300,7 +306,7 @@ def test_a_removed_link_is_named_even_when_a_folder_took_its_place(
     assert _set_up_again(home) == 0
 
     out = capsys.readouterr().out
-    assert f"[WARN] A link was removed, its content is still in {target}: {link}" in out
+    assert _link_remark(target, link) in out.splitlines()
 
 
 def test_the_documents_are_named_before_a_linked_settings_folder(
@@ -463,7 +469,7 @@ def test_a_reset_that_fails_still_names_the_links_it_removed(
     assert _set_up_again(home) == 1
 
     out = capsys.readouterr().out
-    assert f"[WARN] A link was removed, its content is still in {target}: {link}" in out
+    assert _link_remark(target, link) in out.splitlines()
     assert "Could not finish the reset" in out
 
 
