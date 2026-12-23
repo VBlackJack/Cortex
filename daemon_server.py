@@ -24,8 +24,9 @@ Lifecycle:
   executed by `tool_runtime` (read tools one at a time in worker threads, one index
   update at a time in a thread of its own);
 - it drains and exits after the idle delay without a session, when `config.toml`
-  changes (checked again each time a session opens), on `cortex daemon stop`, or when
-  a newer relay asks for it.
+  changes to a file that loads or disappears (checked again each time a session
+  opens), on `cortex daemon stop`, or when a newer relay asks for it. A changed file
+  that does not load leaves the settings in use and is tried again at every check.
 
 The token is never logged.
 """
@@ -60,6 +61,7 @@ from daemon_client import (
     write_token,
 )
 from daemon_contract import (
+    ABSENT_CONFIG_FINGERPRINT,
     CONFIG_POLL_INTERVAL_SECONDS,
     DAEMON_EXIT_ENDPOINT_FOREIGN,
     DESKTOP_MAX_CONCURRENT_REQUESTS,
@@ -217,6 +219,7 @@ class DaemonRuntime:
         self.idle_timeout_seconds = idle_timeout_seconds
         self._config_path = config_path
         self._config_unreadable = False
+        self._refused_config: str | None = None
         self._config_fingerprint: str | None = None
         self._config_fingerprint = self._read_config_fingerprint()
         self._config_checked = time.monotonic()
@@ -300,8 +303,25 @@ class DaemonRuntime:
             return
         if self._config_fingerprint is None:
             self._config_fingerprint = fingerprint  # first readable state is the baseline
-        elif fingerprint != self._config_fingerprint:
+        elif fingerprint != self._config_fingerprint and (
+            fingerprint == ABSENT_CONFIG_FINGERPRINT or self._config_loads(fingerprint)
+        ):
             self.request_drain("config_changed")
+
+    def _config_loads(self, fingerprint: str) -> bool:
+        """Return whether the changed file is one a new daemon could start with.
+
+        Nothing may escape into the monitor loop. A failure can be passing (a file
+        held for an instant), so only the log line is limited to once per content.
+        """
+        try:
+            load_user_config(path=self._config_path, environ=self._environ)
+        except (CortexConfigError, OSError, UnicodeDecodeError) as exc:
+            if fingerprint != self._refused_config:
+                self._refused_config = fingerprint
+                _LOG.warning("daemon_config_invalid action=keep_settings error=%s", exc)
+            return False
+        return True
 
     # -- Server preparation ----------------------------------------------------
 

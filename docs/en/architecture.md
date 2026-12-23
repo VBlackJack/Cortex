@@ -99,10 +99,16 @@ then limited to 8 MiB. The token is never logged.
   when `config.toml` changes (it resolves the configuration once at start, like
   every Cortex process), on `cortex daemon stop`, or when a relay of a newer
   version asks for it. A drain lets in-flight requests finish, a sync always.
+  A file that cannot be read or is not valid changes nothing for the open
+  sessions: the daemon keeps its settings until the file is repaired.
+  `cortex doctor` names the error, and an AI tool started meanwhile gets no
+  Cortex.
 - When the connection closes, the relay answers a JSON-RPC error for a request
   in flight, never replays it, then reconnects and replays the session's
-  `initialize` exchange. After three losses within five minutes it serves the
-  rest of the session in its own process.
+  `initialize` exchange; an `initialize` without an answer is sent again. After
+  three losses within five minutes it serves the rest of the session in its own
+  process. When the daemon refuses to start because of the settings, the relay
+  answers each request with the reason until the repair.
 - A relay attaches when the daemon answers with the same settings: the resolved
   configuration (file and environment, except the `[server]` table), the data
   folders and the other `CORTEX_*` variables. A relay with other settings, or that

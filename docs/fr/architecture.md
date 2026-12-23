@@ -106,11 +106,17 @@ jamais journalisé.
   quand `config.toml` change (il résout la configuration une fois au démarrage,
   comme tout processus Cortex), sur `cortex daemon stop`, ou quand un relais
   d'une version plus récente le demande. Un drainage laisse finir les requêtes
-  en cours, une sync toujours.
+  en cours, une sync toujours. Un fichier illisible ou invalide ne change rien
+  pour les sessions ouvertes : le démon garde ses réglages jusqu'à la réparation
+  du fichier. `cortex doctor` nomme l'erreur, et un outil d'IA lancé entre-temps
+  n'a pas Cortex.
 - Quand la connexion se ferme, le relais répond une erreur JSON-RPC pour une
   requête en cours, sans jamais la rejouer, puis se reconnecte et rejoue
-  l'échange `initialize` de la session. Après trois pertes en cinq minutes, il
-  sert le reste de la session dans son propre processus.
+  l'échange `initialize` de la session ; un `initialize` sans réponse est envoyé
+  de nouveau. Après trois pertes en cinq minutes, il sert le reste de la session
+  dans son propre processus. Quand le démon refuse de démarrer à cause des
+  réglages, le relais répond à chaque requête avec la raison jusqu'à la
+  réparation.
 - Un relais s'attache quand le démon répond avec les mêmes réglages : la
   configuration résolue (fichier et environnement, hors table `[server]`), les
   dossiers de données et les autres variables `CORTEX_*`. Un relais aux réglages

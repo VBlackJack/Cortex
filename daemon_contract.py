@@ -234,6 +234,11 @@ RELAY_INTERRUPTED_MESSAGE: Final = (
     "The Cortex shared server connection closed while this request was in flight. "
     "The request was not replayed; send it again."
 )
+RELAY_UNAVAILABLE_MESSAGE: Final = (
+    "Cortex is not available: {reason} Tell the user to run: cortex doctor. "
+    "Cortex answers again once this is repaired."
+)
+RELAY_REFUSED_REASON: Final = "the shared service refused to start (exit code 6)."
 
 # -- Exit codes of `cortex daemon run` -------------------------------------------
 

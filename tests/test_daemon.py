@@ -801,3 +801,56 @@ def test_daemon_status_and_stop_documents_keep_their_keys(
         "waited",
         "endpoint",
     }
+
+
+# -- A changed file that does not load ------------------------------------------------
+
+_CHANGED_SETTINGS = "schema_version = 1\n# changed\n"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"schema_version = 1\nnot valid [\n", b'schema_version = 1\nkb_path = "caf\xe9"\n'],
+    ids=["syntax", "cp1252"],
+)
+def test_a_changed_file_that_does_not_load_is_logged_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, content: bytes
+) -> None:
+    runtime = _Runtime(tmp_path)
+    runtime.config.write_bytes(content)
+
+    runtime.runtime._check_config()
+    runtime.runtime._check_config()
+
+    assert runtime.runtime.draining is False
+    assert caplog.text.count("daemon_config_invalid") == 1
+
+
+def test_a_load_that_fails_once_is_tried_again_with_the_same_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = _Runtime(tmp_path)
+    runtime.config.write_text(_CHANGED_SETTINGS, encoding="utf-8")
+    load = daemon_server.load_user_config
+    failures = [PermissionError("held for an instant")]
+
+    def held_once(**kwargs: Any) -> Any:
+        if failures:
+            raise failures.pop()
+        return load(**kwargs)
+
+    monkeypatch.setattr(daemon_server, "load_user_config", held_once)
+    runtime.runtime._check_config()
+    assert runtime.runtime.draining is False
+    runtime.runtime._check_config()
+
+    assert runtime.runtime.stop_reason == "config_changed"
+
+
+def test_a_removed_file_drains_the_runtime(tmp_path: Path) -> None:
+    runtime = _Runtime(tmp_path)
+    runtime.config.unlink()
+
+    runtime.runtime._check_config()
+
+    assert runtime.runtime.stop_reason == "config_changed"

@@ -55,6 +55,7 @@ from daemon_client import (
 )
 from daemon_contract import ENDPOINT_SUFFIX_ENV
 from daemon_transport import EndpointUnavailableError, connect
+from user_config import user_config_path
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "win32" and not hasattr(socket, "AF_UNIX"),
@@ -120,7 +121,10 @@ async def _wait_running(environ: dict[str, str]) -> dict[str, Any]:
 
 
 def _start(root: Path, idle_timeout_seconds: int = 0) -> FakeDaemon:
-    environ = _environment(root, idle_timeout_seconds)
+    return _run_again(_environment(root, idle_timeout_seconds))
+
+
+def _run_again(environ: dict[str, str]) -> FakeDaemon:
     options: dict[str, Any] = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
         if sys.platform == "win32"
@@ -249,3 +253,49 @@ def test_relay_copies_a_request_through_the_endpoint(fake_daemon: FakeDaemon) ->
         if relay.poll() is None:
             relay.kill()
             relay.wait(_WAIT_SECONDS)
+
+
+async def _ask(connection: Any, number: int) -> Any:
+    line = json.dumps({"jsonrpc": "2.0", "id": number, "method": "ping"})
+    connection.writer.write(line.encode("utf-8") + b"\n")
+    await connection.writer.drain()
+    return json.loads(await asyncio.wait_for(connection.reader.readline(), _WAIT_SECONDS))
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [b"schema_version = 1\nnot valid [\n", b'schema_version = 1\nkb_path = "caf\xe9"\n'],
+    ids=["syntax", "cp1252"],
+)
+async def test_an_invalid_file_changes_nothing_until_it_is_repaired(
+    fake_daemon: FakeDaemon, broken: bytes
+) -> None:
+    environ = fake_daemon.environ
+    config = user_config_path(environ)
+    valid = config.read_text(encoding="utf-8")
+    client, first = await open_daemon("session", environ)
+    try:
+        # The fake server loads the MCP library in the first session, which holds the
+        # daemon for seconds on a busy computer: wait for it before timing anything.
+        assert (await _ask(client, 0))["id"] == 0
+        config.write_bytes(broken)
+        # An opening reads the file itself: no need to wait for the monitor.
+        other, _reply = await open_daemon("session", environ)
+        await other.close()
+        assert (await _ask(client, 1))["id"] == 1
+        assert fake_daemon.process.poll() is None
+
+        repaired = valid.replace(
+            "schema_version = 1\n", 'schema_version = 1\nincluded_sections = ["knowledge"]\n'
+        )
+        config.write_text(repaired, encoding="utf-8")
+        assert await asyncio.to_thread(fake_daemon.process.wait, _WAIT_SECONDS) == 0
+    finally:
+        await client.close()
+
+    following = _run_again(environ)
+    try:
+        second = await _wait_running(environ)
+        assert second["configuration"] != first["configuration"]
+    finally:
+        _stop(following)

@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -29,15 +31,19 @@ import cli
 import daemon_client
 import daemon_relay
 from _version import __version__
+from confluence_writer.constants import EXIT_INVALID_INPUT
 from daemon_client import DaemonRejectedError, configuration_fingerprint
 from daemon_contract import (
+    DAEMON_EXIT_ENDPOINT_FOREIGN,
     HANDSHAKE_TIMEOUT_SECONDS,
     RELAY_FAILURE_LIMIT,
     RELAY_HEALTHY_CONNECTION_SECONDS,
     RELAY_INTERRUPTED_ERROR_CODE,
+    RELAY_RECONNECT_BUDGET_SECONDS,
     RELAY_START_BUDGET_SECONDS,
     RELAY_TOKEN_BUDGET_SECONDS,
     DaemonNoReplyError,
+    environment_fingerprint,
 )
 from daemon_relay import Relay
 from daemon_transport import EndpointUnavailableError
@@ -98,14 +104,20 @@ async def test_replay_drops_the_repeated_initialize_answer(tmp_path: Path) -> No
     relay = _relay(tmp_path)
     relay._track_client(_INITIALIZE)
     relay._track_client(_INITIALIZED)
+    answer = b'{"jsonrpc":"2.0","id":0,"result":{"capabilities":{}}}\n'
+    relay._track_backend(answer)  # the client already has its answer
+    written: list[bytes] = []
+
+    async def collect(line: bytes) -> None:
+        written.append(line)
+
+    relay._write_client = collect  # type: ignore[method-assign]
     backend = _Backend(
-        [
-            b'{"jsonrpc":"2.0","method":"notifications/message","params":{}}\n',
-            b'{"jsonrpc":"2.0","id":0,"result":{"capabilities":{}}}\n',
-        ]
+        [b'{"jsonrpc":"2.0","method":"notifications/message","params":{}}\n', answer]
     )
     assert await relay._replay(backend) is True
     assert backend.sent == [_INITIALIZE, _INITIALIZED]
+    assert written == []
 
 
 def test_third_loss_in_the_window_selects_the_in_process_fallback(tmp_path: Path) -> None:
@@ -766,3 +778,413 @@ async def test_the_wait_for_a_reply_never_exceeds_the_time_left(
 
     assert time.monotonic() - started < HANDSHAKE_TIMEOUT_SECONDS / 2
     assert connection.closed is True
+
+
+# -- A reconnection that does not work the first time --------------------------------
+
+_REPOSITORY = Path(__file__).resolve().parents[1]
+_WAIT_SECONDS = 10.0
+_PROBE_TIMEOUT_SECONDS = 120.0
+_LIST_TOOLS = b'{"jsonrpc":"2.0","id":7,"method":"tools/list"}\n'
+_BROKEN_SETTINGS = "schema_version = 1\nnot valid [\n"
+_VALID_SETTINGS = "schema_version = 1\n"
+
+
+def _private_servers(monkeypatch: pytest.MonkeyPatch, local: Any) -> list[int]:
+    """Replace the private server by `local`; return one entry per start."""
+    starts: list[int] = []
+
+    class FakeInProcess:
+        async def start(self) -> None:
+            starts.append(1)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(local, name)
+
+    monkeypatch.setattr(daemon_relay, "InProcessBackend", FakeInProcess)
+    return starts
+
+
+async def test_a_replay_that_fails_once_reaches_the_healthy_service_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = _relay(tmp_path)
+    relay._track_client(_INITIALIZE)
+    relay._track_backend(_INITIALIZE_ANSWER)
+    stopping, healthy = _Backend([]), _Backend([_INITIALIZE_ANSWER])
+    services = [stopping, healthy]
+
+    async def connect(**_kwargs: Any) -> Any:
+        return object()
+
+    monkeypatch.setattr(daemon_relay, "PipeBackend", lambda _connection: services.pop(0))
+    monkeypatch.setattr(relay, "connect", connect)
+    starts = _private_servers(monkeypatch, _Backend([_INITIALIZE_ANSWER]))
+
+    backend = await relay._next_backend()
+
+    assert backend is healthy
+    assert relay.in_process is False and starts == []
+
+
+@pytest.mark.parametrize(
+    ("request_lost", "attempts"),
+    [(False, RELAY_FAILURE_LIMIT), (True, RELAY_FAILURE_LIMIT - 1)],
+)
+async def test_replays_that_keep_failing_stop_at_the_failure_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request_lost: bool,
+    attempts: int,
+) -> None:
+    clock = _simulated_time(monkeypatch)
+    relay = _relay(tmp_path)
+    relay._track_client(_INITIALIZE)
+    relay._connected_at = clock.now
+    clock.now += RELAY_HEALTHY_CONNECTION_SECONDS + 1.0
+    budgets: list[float | None] = []
+
+    async def connect(*, budget: float | None = None) -> Any:
+        budgets.append(budget)
+        clock.now += 1.0
+        return object()
+
+    monkeypatch.setattr(daemon_relay, "PipeBackend", lambda _connection: _Backend([]))
+    monkeypatch.setattr(relay, "connect", connect)
+    starts = _private_servers(monkeypatch, _Backend([_INITIALIZE_ANSWER]))
+    monkeypatch.setattr(relay, "_write_client", _discard)
+
+    await relay._next_backend(request_lost=request_lost)
+
+    assert len(budgets) == attempts
+    assert budgets[:2] == [RELAY_RECONNECT_BUDGET_SECONDS, RELAY_RECONNECT_BUDGET_SECONDS - 1.0]
+    assert len(starts) == 1 and relay.in_process is True
+
+
+async def _discard(_line: bytes) -> None:
+    return None
+
+
+# -- A service that refuses to start -------------------------------------------------
+
+
+class _Service(_Backend):
+    """A backend that answers every request it receives, or dies at once."""
+
+    def __init__(self, *, dies_after: int | None = None) -> None:
+        super().__init__([])
+        self._dies_after = dies_after
+        self._arrived: asyncio.Queue[bytes | None] = asyncio.Queue()
+        if dies_after == 0:
+            self._arrived.put_nowait(None)
+
+    async def send(self, line: bytes) -> bool:
+        self.sent.append(line)
+        message = json.loads(line)
+        if self._dies_after is not None:
+            if len(self.sent) == self._dies_after:
+                self._arrived.put_nowait(None)
+        elif "id" in message and "method" in message:
+            answer = {"jsonrpc": "2.0", "id": message["id"], "result": {}}
+            self._arrived.put_nowait(json.dumps(answer).encode("utf-8") + b"\n")
+        return True
+
+    async def receive(self) -> bytes | None:
+        line = await self._arrived.get()
+        if line is None:
+            self._arrived.put_nowait(None)  # a dead backend stays dead
+        return line
+
+
+def _client_of(relay: Relay, monkeypatch: pytest.MonkeyPatch) -> asyncio.Queue[Any]:
+    """Collect what the relay writes to the client."""
+    answers: asyncio.Queue[Any] = asyncio.Queue()
+
+    async def write(line: bytes) -> None:
+        answers.put_nowait(json.loads(line))
+
+    monkeypatch.setattr(relay, "_write_client", write)
+    monkeypatch.setattr(relay, "_start_stdin_reader", lambda: None)
+    return answers
+
+
+async def _next_answer(answers: asyncio.Queue[Any]) -> Any:
+    return await asyncio.wait_for(answers.get(), _WAIT_SECONDS)
+
+
+def _settings(tmp_path: Path, content: str) -> None:
+    config = tmp_path / "a" / "Cortex" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(content, encoding="utf-8")
+
+
+def _request(number: int) -> bytes:
+    return f'{{"jsonrpc":"2.0","id":{number},"method":"tools/list"}}\n'.encode()
+
+
+async def test_a_refused_start_is_explained_until_the_settings_are_repaired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _simulated_time(monkeypatch)
+    relay = _relay(tmp_path)
+    relay._track_client(_INITIALIZE)
+    relay._track_backend(_INITIALIZE_ANSWER)
+    answers = _client_of(relay, monkeypatch)
+    _settings(tmp_path, _BROKEN_SETTINGS)
+    state = {"accepts_settings": False, "up": False}
+    starts: list[int] = []
+    spawned = asyncio.Event()
+    lost, shared = _Service(dies_after=0), _Service()
+    services = [lost, shared]
+
+    def spawn(_environ: Any) -> _Process:
+        starts.append(1)
+        spawned.set()
+        if state["accepts_settings"]:
+            state["up"] = True
+            return _Process(None)
+        return _Process(EXIT_INVALID_INPUT)
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        if not state["up"]:
+            raise EndpointUnavailableError("not listening")
+        return _Connection(), _reply(configuration=configuration_fingerprint(relay._environ))
+
+    monkeypatch.setattr(daemon_relay, "spawn_detached_daemon", spawn)
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+    monkeypatch.setattr(daemon_relay, "PipeBackend", lambda _connection: services.pop(0))
+    private = _private_servers(monkeypatch, _Service())
+    session = asyncio.create_task(relay.serve(_Connection()))  # type: ignore[arg-type]
+    await asyncio.wait_for(spawned.wait(), _WAIT_SECONDS)
+
+    relay._lines.put_nowait(_INITIALIZED)
+    relay._lines.put_nowait(_request(1))
+    refused = await _next_answer(answers)
+    assert refused["id"] == 1
+    assert refused["error"]["code"] == RELAY_INTERRUPTED_ERROR_CODE
+    assert refused["error"]["message"].startswith("Cortex is not available: Could not read")
+    assert "run: cortex doctor" in refused["error"]["message"]
+    assert len(starts) == 1 and not session.done()
+
+    _settings(tmp_path, _VALID_SETTINGS)
+    relay._lines.put_nowait(_request(2))
+    still_refused = await _next_answer(answers)
+    assert "(exit code 6)" in still_refused["error"]["message"]
+    assert len(starts) == 2
+
+    state["accepts_settings"] = True
+    relay._lines.put_nowait(_request(3))
+    assert await _next_answer(answers) == {"jsonrpc": "2.0", "id": 3, "result": {}}
+    assert shared.sent == [_INITIALIZE, _INITIALIZED, _request(3)]
+    relay._lines.put_nowait(None)
+    await asyncio.wait_for(session, _WAIT_SECONDS)
+    assert answers.empty() and private == []
+    assert len(relay._failures) == 1
+
+
+async def test_an_initialize_asked_again_after_the_repair_is_sent_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = _relay(tmp_path)
+    answers = _client_of(relay, monkeypatch)
+    service = _Service()
+
+    async def connect(**_kwargs: Any) -> Any:
+        return object()
+
+    monkeypatch.setattr(daemon_relay, "PipeBackend", lambda _connection: service)
+    monkeypatch.setattr(relay, "connect", connect)
+    relay._lines.put_nowait(_INITIALIZE)
+
+    assert await relay._wait_for_repair() is service
+    assert service.sent == [_INITIALIZE]
+    assert await _next_answer(answers) == {"jsonrpc": "2.0", "id": 0, "result": {}}
+    assert answers.empty()
+
+
+async def test_a_first_connection_to_a_refused_start_gives_up_after_one_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _simulated_time(monkeypatch)
+    starts: list[int] = []
+
+    def spawn(_environ: Any) -> _Process:
+        starts.append(1)
+        return _Process(EXIT_INVALID_INPUT)
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        raise EndpointUnavailableError("not listening")
+
+    monkeypatch.setattr(daemon_relay, "spawn_detached_daemon", spawn)
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+
+    assert await daemon_relay._run(_relay(tmp_path)._environ) is False
+    assert len(starts) == 1
+
+
+async def test_the_exit_of_an_earlier_start_does_not_stop_the_next_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _simulated_time(monkeypatch)
+    relay = _relay(tmp_path)
+    relay._daemon_process = _Process(EXIT_INVALID_INPUT)  # type: ignore[assignment]
+    connection = _Connection()
+    starts: list[int] = []
+
+    def spawn(_environ: Any) -> _Process:
+        starts.append(1)
+        return _Process(None)
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        if not starts:
+            raise EndpointUnavailableError("not listening")
+        return connection, _reply(configuration=configuration_fingerprint(relay._environ))
+
+    monkeypatch.setattr(daemon_relay, "spawn_detached_daemon", spawn)
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+
+    assert await relay.connect() is connection
+
+
+async def test_a_foreign_endpoint_after_a_loss_gives_the_private_server_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = _simulated_time(monkeypatch)
+    started = clock.now
+    relay = _relay(tmp_path)
+    starts: list[int] = []
+
+    def spawn(_environ: Any) -> _Process:
+        starts.append(1)
+        return _Process(DAEMON_EXIT_ENDPOINT_FOREIGN)
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        raise EndpointUnavailableError("not listening")
+
+    monkeypatch.setattr(daemon_relay, "spawn_detached_daemon", spawn)
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+    private = _private_servers(monkeypatch, _Service())
+
+    backend = await relay._next_backend()
+
+    assert backend is not None and relay.in_process is True
+    assert len(starts) == 1 and len(private) == 1
+    assert clock.now - started < 1.0
+
+
+@pytest.mark.parametrize(("same_variables", "shared"), [(True, True), (False, False)])
+async def test_a_reconnection_while_the_file_is_invalid_stays_shared(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    same_variables: bool,
+    shared: bool,
+) -> None:
+    relay = _relay(tmp_path)
+    _settings(tmp_path, _BROKEN_SETTINGS)
+    environ = dict(relay._environ)
+    if not same_variables:
+        environ["CORTEX_KB_PATH"] = "elsewhere"
+    reply = _reply(
+        configuration="of the file in use", environment=environment_fingerprint(environ)
+    )
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_Connection, Any]:
+        return _Connection(), reply
+
+    monkeypatch.setattr(daemon_relay, "open_daemon", fake_open)
+
+    assert (await relay.connect() is not None) is shared
+
+
+# -- An `initialize` without its answer ----------------------------------------------
+
+
+@pytest.mark.parametrize("next_backend", ["daemon", "private", "lost_private"])
+async def test_a_service_that_stops_before_answering_initialize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, next_backend: str
+) -> None:
+    relay = _relay(tmp_path)
+    answers = _client_of(relay, monkeypatch)
+    stopping = _Service(dies_after=1)
+    following = _Service(dies_after=1 if next_backend == "lost_private" else None)
+    services = [stopping, following]
+
+    async def connect(**_kwargs: Any) -> Any:
+        return object() if next_backend == "daemon" else None
+
+    monkeypatch.setattr(
+        daemon_relay,
+        "PipeBackend",
+        lambda _connection: services.pop(0) if next_backend == "daemon" else stopping,
+    )
+    monkeypatch.setattr(relay, "connect", connect)
+    _private_servers(monkeypatch, following)
+    relay._lines.put_nowait(_INITIALIZE)
+    session = asyncio.create_task(relay.serve(_Connection()))  # type: ignore[arg-type]
+
+    answer = await _next_answer(answers)
+    if next_backend == "lost_private":
+        assert answer["id"] == 0
+        assert answer["error"]["code"] == RELAY_INTERRUPTED_ERROR_CODE
+    else:
+        assert answer == {"jsonrpc": "2.0", "id": 0, "result": {}}
+        relay._lines.put_nowait(None)
+    await asyncio.wait_for(session, _WAIT_SECONDS)
+    assert answers.empty()
+
+
+async def test_a_later_request_with_the_id_of_initialize_is_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relay = _relay(tmp_path)
+    answers = _client_of(relay, monkeypatch)
+    relay._track_client(_INITIALIZE)
+    relay._track_backend(_INITIALIZE_ANSWER)
+    relay._track_client(_request(0))
+
+    await relay._fail_in_flight()
+
+    assert (await _next_answer(answers))["error"]["code"] == RELAY_INTERRUPTED_ERROR_CODE
+
+
+# -- The read-only probe of `cortex doctor` ------------------------------------------
+
+# The session itself is stubbed, so a broken rule cannot start a real service here.
+_PROBE = """
+import logging
+
+import daemon_relay
+
+async def attached(_environ):
+    logging.getLogger("cortex.relay").warning("relay_attached")
+    return True
+
+daemon_relay._run = attached
+print(daemon_relay.run_relay())
+"""
+
+
+@pytest.mark.parametrize(("value", "relayed"), [("1", False), ("0", True)])
+def test_the_doctor_probe_neither_joins_the_service_nor_writes_a_log(
+    tmp_path: Path, value: str, relayed: bool
+) -> None:
+    _settings(tmp_path, _VALID_SETTINGS)
+    environ = {key: item for key, item in os.environ.items() if not key.startswith("CORTEX_")}
+    environ.update(
+        APPDATA=str(tmp_path / "a"),
+        LOCALAPPDATA=str(tmp_path / "l"),
+        CORTEX_DOCTOR_READ_ONLY=value,
+    )
+
+    completed = subprocess.run(
+        [sys.executable, "-c", _PROBE],
+        cwd=_REPOSITORY,
+        env=environ,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=_PROBE_TIMEOUT_SECONDS,
+    )
+
+    assert completed.stdout.strip() == str(relayed)
+    assert any(path.is_file() for path in (tmp_path / "l").rglob("*")) is relayed
