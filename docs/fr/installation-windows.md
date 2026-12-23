@@ -205,18 +205,19 @@ Si `%APPDATA%\Cortex\config.toml` existe déjà, l'assistant propose deux choix 
   dossier, le mode et l'index restent, et rien n'est indexé. Une mise à jour
   réenregistre les outils d'IA qui utilisent déjà Cortex ; une installation après
   une désinstallation les connecte tous de nouveau.
-- `Réinitialiser la configuration et effacer l'index généré` retire la
-  configuration et les données générées de Cortex, puis applique le dossier et le
-  mode choisis dans l'assistant. Il supprime aussi les pages Confluence
-  téléchargées, et le dit.
+- `Réinitialiser la configuration et effacer l'index généré` supprime `config.toml`, l'index, les journaux, les chiffres d'usage et les
+  pages Confluence téléchargées. Il dit quand des pages sont supprimées. Les
+  réglages Confluence restent. Le dossier et le mode choisis dans l'assistant
+  sont ensuite appliqués.
 
 Ce qu'une réinitialisation ne touche jamais :
 
 - vos documents ;
-- les fichiers de modèles ;
+- les fichiers de modèles utilisés (`models`). Les anciennes copies de
+  `models.retired*` sont supprimées ;
 - les fichiers de `%LOCALAPPDATA%\Cortex` que Cortex ne reconnaît pas, même dans
-  ses propres dossiers : ils sont conservés et nommés
-  (`Kept (not created by Cortex)`) ;
+  ses propres dossiers : ils sont conservés et nommés (`Kept (not created by Cortex)`). Un fichier à
+  vous dans `models` reste aussi, mais n'est pas nommé ;
 - un index ou des pages téléchargées que vous avez placés hors de ce dossier. La
   réinitialisation nomme un ancien index
   (`The previous index was not deleted`). Ce dossier peut aussi contenir vos
@@ -227,8 +228,9 @@ Une réinitialisation est refusée, et rien n'est supprimé, quand :
 
 - votre dossier de documents ou un dossier de section est dans
   `%LOCALAPPDATA%\Cortex` ;
-- les réglages sont illisibles et ce dossier contient quelque chose que Cortex
-  n'a pas créé ;
+- les réglages ne disent pas où sont vos documents (`config.toml` absent, abîmé
+  ou sans dossier), et ce dossier contient quelque chose que Cortex n'a pas
+  créé ;
 - `config.toml` ne peut pas être modifié (lecture seule, ou tenu par un
   programme) ;
 - `%LOCALAPPDATA%\Cortex` ou `%APPDATA%\Cortex` est un lien ou un volume monté ;

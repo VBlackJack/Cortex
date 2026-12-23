@@ -203,6 +203,11 @@ Published documents live under the ingestion root at
 successful publication the atomic publisher keeps at most that many
 generations; the default is `2`.
 
+These pages are copies. A later download replaces an edited page, and your edit
+disappears with the old download. A file of your own saved there is kept. It is
+not indexed, and it stays in the folder of that old download. To add notes, copy
+the page into your documents folder.
+
 Schema v1 remains supported without migration. A v1 space entry has no
 `selection` or `pages` field, continues to mean `whole_space`, and the file is
 not rewritten while loading.

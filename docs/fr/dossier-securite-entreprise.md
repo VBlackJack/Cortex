@@ -82,7 +82,7 @@ non fiables :
     (tout en préservant `kb_path`, `[section_roots]`, et par défaut `models/`
     sauf `--include-models`), puis émet un rapport JSON avec `verified_clean`.
   - Sans `--yes`, `cortex purge` liste ce qu'il supprimerait et garderait, puis
-    demande une confirmation ; avec `--json`, il refuse. Dans ses propres dossiers et dans ceux que les réglages nomment, seuls les fichiers que Cortex reconnaît sont supprimés ; les autres sont gardés et listés. Un emplacement injoignable est
+    demande une confirmation ; avec `--json`, il refuse. Dans ses propres dossiers et dans ceux que les réglages nomment, seuls les fichiers que Cortex reconnaît sont supprimés ; les autres sont gardés et listés. Quelques dossiers techniques où seuls Cortex et ses bibliothèques écrivent partent en entier (caches de modèles et téléchargements inachevés). Un emplacement injoignable est
     listé dans `failed_paths` et l'exécution sort avec `1`. Un dossier de données
     qui contient un dossier de documents est gardé en entier, avec les réglages.
   - L'état de Cortex Companion et les tâches planifiées Windows associées sont

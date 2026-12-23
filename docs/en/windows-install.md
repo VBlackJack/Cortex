@@ -191,16 +191,17 @@ choices:
   folder, the mode and the index stay, and nothing is indexed. An upgrade
   refreshes the AI tools that already use Cortex; an installation after an
   uninstall connects them all again.
-- `Reset configuration and clear the generated index` removes Cortex's
-  configuration and generated data, then applies the folder and mode chosen in
-  the wizard. It also deletes the downloaded Confluence pages, and says so.
+- `Reset configuration and clear the generated index` deletes `config.toml`, the index, the logs, the usage figures and the
+  downloaded Confluence pages. It says when pages are deleted. The Confluence
+  settings stay. The folder and mode chosen in the wizard are then applied.
 
 What a reset never touches:
 
 - your documents;
-- the model files;
+- the model files in use (`models`). Old copies in `models.retired*` are deleted;
 - files in `%LOCALAPPDATA%\Cortex` that Cortex does not recognize, even inside
-  its own folders: they are kept and named (`Kept (not created by Cortex)`);
+  its own folders: they are kept and named (`Kept (not created by Cortex)`). A file of yours in
+  `models` stays too, but is not named;
 - an index or downloaded pages that you placed outside that folder. The reset
   names a previous index (`The previous index was not deleted`). That folder can
   also hold your documents. To remove the index, delete only the files and
@@ -209,7 +210,8 @@ What a reset never touches:
 A reset is refused, and nothing is deleted, when:
 
 - your documents folder or a section folder is inside `%LOCALAPPDATA%\Cortex`;
-- the settings cannot be read and that folder holds something Cortex did not
+- the settings do not say where your documents are (`config.toml` missing,
+  damaged or without a folder), and that folder holds something Cortex did not
   create;
 - `config.toml` cannot be changed (read-only, or held by a program);
 - `%LOCALAPPDATA%\Cortex` or `%APPDATA%\Cortex` is a link or a mounted volume;
