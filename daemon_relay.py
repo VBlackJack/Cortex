@@ -367,6 +367,8 @@ class Relay:
                 if theirs == mine:
                     if self._same_settings(reply):
                         self._last_activity = time.monotonic()
+                        # A service that drains later outlives its lock: never wait for it.
+                        self._daemon_process = None
                         return connection
                     _LOG.warning("relay_configuration_mismatch fallback=per-client")
                     await connection.close()
