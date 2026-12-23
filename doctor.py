@@ -31,7 +31,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -44,6 +44,7 @@ from data_home import LOG_ROTATION_TEMP_SUFFIX, LOG_TIMESTAMP_FORMAT, migration_
 
 if TYPE_CHECKING:
     from daemon_command import DaemonStatusReport
+    from setup_config import ClientTarget
 from dependencies import REQUIRED_PACKAGES
 from index_contract import (
     COLLECTION_NAME,
@@ -82,6 +83,9 @@ SECTION_FOLDER_CHECK_ID = "kb.section"
 CONFLUENCE_TOKEN_CHECK_ID = "confluence.token"
 _CLIENT_ENTRY_MISSING = "Cortex MCP entry is missing"
 _CLAUDE_ENTRY_MISSING = "User-scope Cortex entry is missing or unreadable"
+_CLAUDE_PROBE_COMMAND = "claude mcp get cortex"
+# How long a probe that ran out of time gets to hand over its pipes once killed.
+_PROBE_STOP_SECONDS = 2.0
 # The status notices that each get a check of their own.
 _STATUS_NOTICE_CHECKS = frozenset({"private_config_copy", "environment_override"})
 # The client probes and the MCP handshake, which run concurrently.
@@ -130,6 +134,27 @@ RerankerProbe = Callable[[], DiagnosticCheck]
 DaemonStatusProbe = Callable[[Mapping[str, str]], "DaemonStatusReport"]
 
 
+def _run_bounded(
+    command: Sequence[str], *, timeout: float, capture_output: bool, **options: Any
+) -> subprocess.CompletedProcess[str]:
+    """Run a probe like subprocess.run, with a time limit that also holds on Windows.
+
+    There, subprocess.run waits without a limit, once it has killed the program,
+    for every process that program started and that still holds a pipe.
+    """
+    pipe = subprocess.PIPE if capture_output else None
+    process = subprocess.Popen(command, stdout=pipe, stderr=pipe, **options)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        # No context manager and no close: a reader thread may still use the pipes.
+        with suppress(subprocess.TimeoutExpired):
+            process.communicate(timeout=_PROBE_STOP_SECONDS)
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 @dataclass
 class DoctorContext:
     """Injectable environment for deterministic, side-effect-free tests."""
@@ -142,7 +167,7 @@ class DoctorContext:
     python_version: tuple[int, int, int]
     package_finder: PackageFinder = importlib.util.find_spec
     which: Which = shutil.which
-    runner: Runner = subprocess.run
+    runner: Runner = _run_bounded
     handshake_probe: HandshakeProbe | None = None
     contracts_provider: ContractsProvider | None = None
     lock_probe: LockProbe | None = None
@@ -1149,6 +1174,80 @@ def _claude_desktop_binary(context: DoctorContext) -> Path | None:
     return next((path for path in candidates if path.is_file()), None)
 
 
+def _claude_no_answer_message(timeout: float) -> str:
+    return f"No answer within {timeout:g} seconds; this computer may be busy"
+
+
+def _claude_code_checks(context: DoctorContext, target: ClientTarget) -> list[DiagnosticCheck]:
+    """Ask Claude Code itself for its entry, which also starts the Cortex server."""
+    if not target.executable:
+        return [
+            _check("client.claude-code.entry", "FAIL", "Claude CLI is missing"),
+            _check("client.claude-code.paths", "SKIP", "Entry probe failed"),
+            _check(
+                "client.claude-code.auth",
+                "UNKNOWN",
+                "Run Claude Code and verify sign-in manually",
+            ),
+        ]
+    limit = context.handshake_timeout_seconds
+    entry: DiagnosticCheck | None = None
+    paths: DiagnosticCheck | None = None
+    try:
+        probe_env = dict(context.environ)
+        probe_env["CORTEX_DOCTOR_READ_ONLY"] = "1"
+        probe_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        result = context.runner(
+            [target.executable, "mcp", "get", "cortex"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=limit,
+            env=probe_env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # No answer says nothing about the entry: neither missing nor stale.
+        result = subprocess.CompletedProcess([], 1, "", str(exc))
+        entry = _check(
+            "client.claude-code.entry",
+            "WARN",
+            _claude_no_answer_message(limit),
+            timeout_seconds=limit,
+        )
+        paths = _check("client.claude-code.paths", "SKIP", "Entry probe failed")
+    except (OSError, subprocess.SubprocessError) as exc:
+        result = subprocess.CompletedProcess([], 1, "", str(exc))
+    combined = (result.stdout or "") + (result.stderr or "")
+    entry_ok = result.returncode == 0
+    expected = [str(target.entry["command"]), *map(str, target.entry["args"])]
+    paths_ok = entry_ok and all(value in combined for value in expected)
+    return [
+        entry
+        or _check(
+            "client.claude-code.entry",
+            "OK" if entry_ok else "FAIL",
+            "User-scope Cortex entry is present" if entry_ok else _CLAUDE_ENTRY_MISSING,
+        ),
+        paths
+        or _check(
+            "client.claude-code.paths",
+            "OK" if paths_ok else "FAIL",
+            "Stored command and server paths are valid"
+            if paths_ok
+            else "Stored command or server path is stale",
+        ),
+        _check(
+            "client.claude-code.auth",
+            "OK" if entry_ok else "UNKNOWN",
+            f"Claude CLI responded to `{_CLAUDE_PROBE_COMMAND}`"
+            if entry_ok
+            else "Authentication could not be inferred; run Claude Code manually",
+            probe=_CLAUDE_PROBE_COMMAND,
+        ),
+    ]
+
+
 def _client_checks(context: DoctorContext) -> list[DiagnosticCheck]:
     import setup_config
 
@@ -1222,64 +1321,7 @@ def _client_checks(context: DoctorContext) -> list[DiagnosticCheck]:
             continue
 
         if name == "claude-code":
-            if not target.executable:
-                checks.extend(
-                    [
-                        _check("client.claude-code.entry", "FAIL", "Claude CLI is missing"),
-                        _check("client.claude-code.paths", "SKIP", "Entry probe failed"),
-                        _check(
-                            "client.claude-code.auth",
-                            "UNKNOWN",
-                            "Run Claude Code and verify sign-in manually",
-                        ),
-                    ]
-                )
-                continue
-            try:
-                probe_env = dict(context.environ)
-                probe_env["CORTEX_DOCTOR_READ_ONLY"] = "1"
-                probe_env["PYTHONDONTWRITEBYTECODE"] = "1"
-                result = context.runner(
-                    [target.executable, "mcp", "get", "cortex"],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=10,
-                    env=probe_env,
-                )
-            except (OSError, subprocess.SubprocessError) as exc:
-                result = subprocess.CompletedProcess([], 1, "", str(exc))
-            combined = (result.stdout or "") + (result.stderr or "")
-            entry_ok = result.returncode == 0
-            expected = [str(target.entry["command"]), *map(str, target.entry["args"])]
-            paths_ok = entry_ok and all(value in combined for value in expected)
-            checks.extend(
-                [
-                    _check(
-                        "client.claude-code.entry",
-                        "OK" if entry_ok else "FAIL",
-                        "User-scope Cortex entry is present"
-                        if entry_ok
-                        else _CLAUDE_ENTRY_MISSING,
-                    ),
-                    _check(
-                        "client.claude-code.paths",
-                        "OK" if paths_ok else "FAIL",
-                        "Stored command and server paths are valid"
-                        if paths_ok
-                        else "Stored command or server path is stale",
-                    ),
-                    _check(
-                        "client.claude-code.auth",
-                        "OK" if entry_ok else "UNKNOWN",
-                        "Claude CLI responded to `claude mcp get cortex`"
-                        if entry_ok
-                        else "Authentication could not be inferred; run Claude Code manually",
-                        probe="claude mcp get cortex",
-                    ),
-                ]
-            )
+            checks.extend(_claude_code_checks(context, target))
             continue
 
         try:
@@ -1695,6 +1737,7 @@ _FIX_REGISTER = "cortex register"
 _FIX_SETUP = "cortex setup"
 _FIX_INSTALL = "install Cortex again (from source: python -m pip install -e .)"
 _FIX_FOLDER = "restore the folder, or change kb_path in the configuration file"
+_FIX_WHEN_LESS_BUSY = "run cortex doctor again when the computer is less busy"
 
 FixRule = str | Callable[[Mapping[str, Any]], str | None]
 
@@ -1734,7 +1777,7 @@ def _fix_reranker(check: Mapping[str, Any]) -> str | None:
 
 def _fix_handshake(check: Mapping[str, Any]) -> str:
     if _handshake_timed_out(check):
-        return "run cortex doctor again when the computer is less busy"
+        return _FIX_WHEN_LESS_BUSY
     return f"run cortex doctor again; if it still fails, {_FIX_INSTALL}"
 
 
@@ -1745,7 +1788,19 @@ def _fix_lexical(check: Mapping[str, Any]) -> str:
     return _FIX_SYNC
 
 
+def _is_unanswered(check: Mapping[str, Any]) -> bool:
+    return (
+        fnmatch.fnmatchcase(check["id"], "client.*.entry")
+        and "timeout_seconds" in check["details"]
+    )
+
+
 def _fix_client_entry(check: Mapping[str, Any]) -> str:
+    if _is_unanswered(check):
+        return (
+            f"{_FIX_WHEN_LESS_BUSY}; if there is still no answer, "
+            f"run: {_CLAUDE_PROBE_COMMAND}"
+        )
     if check["message"] in (_CLIENT_ENTRY_MISSING, _CLAUDE_ENTRY_MISSING):
         return _FIX_REGISTER
     return f"repair the file named above, then run: {_FIX_REGISTER}"
@@ -1934,7 +1989,9 @@ def render_summary(report: Mapping[str, Any]) -> str:
     connected = any(
         fnmatch.fnmatchcase(c["id"], "client.*.entry") and c["status"] == "OK" for c in checks
     )
-    if unconnected and not connected:
+    # A tool that did not answer may well be connected: do not claim that none is.
+    maybe_connected = connected or any(_is_unanswered(c) for c in checks)
+    if unconnected and not maybe_connected:
         first_warning = next(
             (index for index, item in enumerate(items) if item[0] == "WARNING"), len(items)
         )
@@ -1956,7 +2013,7 @@ def render_summary(report: Mapping[str, Any]) -> str:
             lines.append(f"{'':<9}Fix: {fix}")
     if items:
         lines.append("")
-    if unconnected and connected:
+    if unconnected and maybe_connected:
         lines.append(
             f"Not connected to Cortex: {', '.join(unconnected)}. "
             f"To connect them: {_FIX_REGISTER}"
