@@ -66,13 +66,26 @@ def migration_state(legacy_path: Path, target_path: Path) -> str:
     return "empty"
 
 
+def refuse_absent_root(index_path: Path) -> None:
+    """Raise OSError when the drive or the share of ``index_path`` is not there.
+
+    Windows answers "not found" for a share that is off: an index that is only
+    offline must not be taken for one that does not exist.
+    """
+    anchor = Path(index_path).anchor
+    if anchor and not os.path.isdir(anchor):
+        raise OSError(f"The drive or share of the index cannot be reached: {anchor}")
+
+
 def ensure_index_location(legacy_path: Path, target_path: Path) -> None:
     """Refuse to open Chroma when migration is required or ambiguous."""
     state = migration_state(legacy_path, target_path)
+    if state == "empty":
+        refuse_absent_root(target_path)
     if state == "required":
         raise LegacyDataMigrationRequiredError(
             f"Legacy Cortex index found at '{legacy_path}', while the configured "
-            f"data home is '{target_path}'. Run `python setup_config.py "
+            f"data home is '{target_path}'. Run `cortex register "
             "--migrate-data` to move it before search or sync. Cortex will not "
             "create a second active index."
         )

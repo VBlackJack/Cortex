@@ -61,6 +61,9 @@ _LOG = logging.getLogger("cortex.daemon.transport")
 # Win32 error codes this module distinguishes.
 _ERROR_ACCESS_DENIED = 5
 _ERROR_PIPE_BUSY = 231
+# A listening instance that cannot be created is retried before giving up.
+_PIPE_CREATE_ATTEMPTS = 3
+_PIPE_CREATE_RETRY_DELAY_SECONDS = 0.2
 # Linux SO_PEERCRED and macOS LOCAL_PEERCRED layouts.
 _LINUX_PEERCRED_FORMAT = "3i"
 _MACOS_SOL_LOCAL = 0
@@ -262,9 +265,15 @@ def _create_pipe_instance(address: str, attributes: Any, *, first: bool) -> Any:
 class Listener:
     """Accepts connections on the endpoint until closed."""
 
-    def __init__(self, address: str, handler: ConnectionHandler) -> None:
+    def __init__(
+        self,
+        address: str,
+        handler: ConnectionHandler,
+        on_failure: Callable[[], None] | None = None,
+    ) -> None:
         self.address = address
         self._handler = handler
+        self._on_failure = on_failure
         self._closed = False
         self._task: asyncio.Task[None] | None = None
         self._pending: Any = None
@@ -278,6 +287,7 @@ class Listener:
             self._attributes = _windows_security_attributes()
             self._pending = _create_pipe_instance(self.address, self._attributes, first=True)
             self._task = asyncio.create_task(self._accept_pipes())
+            self._task.add_done_callback(self._accept_ended)
         else:
             await self._start_unix()
 
@@ -291,6 +301,28 @@ class Listener:
             await self._handler(connection)
         finally:
             await connection.close()
+
+    def _accept_ended(self, task: asyncio.Task[None]) -> None:
+        """Report an accept loop that stopped although nobody closed the listener."""
+        if self._closed:
+            return
+        error = asyncio.CancelledError() if task.cancelled() else task.exception()
+        _LOG.error("daemon_endpoint_lost error=%s", type(error).__name__)
+        self._close_pending()
+        if self._on_failure is not None:
+            self._on_failure()
+
+    async def _next_pipe_instance(self) -> Any:
+        """Create the next listening instance, retrying a few times."""
+        import pywintypes
+
+        for _attempt in range(_PIPE_CREATE_ATTEMPTS - 1):
+            try:
+                return _create_pipe_instance(self.address, self._attributes, first=False)
+            except (OSError, EndpointForeignError, pywintypes.error) as exc:
+                _LOG.warning("daemon_pipe_create_failed error=%s", type(exc).__name__)
+                await asyncio.sleep(_PIPE_CREATE_RETRY_DELAY_SECONDS)
+        return _create_pipe_instance(self.address, self._attributes, first=False)
 
     async def _accept_pipes(self) -> None:
         import win32pipe
@@ -306,12 +338,10 @@ class Listener:
                     return
                 _LOG.warning("daemon_pipe_accept_failed")
                 pipe.close()
-                self._pending = _create_pipe_instance(
-                    self.address, self._attributes, first=False
-                )
+                self._pending = await self._next_pipe_instance()
                 continue
             # A new listening instance before anything else keeps the name owned.
-            self._pending = _create_pipe_instance(self.address, self._attributes, first=False)
+            self._pending = await self._next_pipe_instance()
             try:
                 peer_pid = int(win32pipe.GetNamedPipeClientProcessId(pipe.handle))
             except Exception:  # noqa: BLE001 -- an unidentifiable client is refused.
@@ -383,8 +413,8 @@ class Listener:
         """Stop accepting and wait until the listening instance is released."""
         self.close()
         if self._task is not None:
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
+            # A loop that failed was reported when it ended; do not raise it again.
+            await asyncio.wait([self._task])
         self._close_pending()
 
     def close(self) -> None:

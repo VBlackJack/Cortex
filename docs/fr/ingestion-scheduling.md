@@ -27,9 +27,16 @@ uniquement lancer le CLI Cortex installé selon la cadence voulue.
 
 Utiliser `cortex ingestion due SOURCE_KIND` à l'ouverture de session. Le code de
 sortie `0` signifie que l'intervalle configuré est écoulé et que la commande de
-source doit s'exécuter. Le code `3` signifie qu'aucun rattrapage n'est requis.
+source doit s'exécuter. Le code `3` signifie
+que l'intervalle n'est pas écoulé. Il ne regarde pas les pages choisies : après un
+changement de sélection, lancer `cortex confluence sync`, qui télécharge alors
+tout de suite.
 Utiliser `cortex ingestion status SOURCE_KIND` pour lire le dernier snapshot de
 santé atomique. Une erreur de configuration ou de stockage renvoie le code `1`.
+`status` renvoie aussi `1` quand aucune tentative n'est encore enregistrée ou
+quand la dernière a fini en erreur. Quand le fichier de réglages de Cortex est
+illisible, les deux commandes le disent en une ligne et sortent avec le code
+`6`.
 Pour Confluence, le nom convivial `confluence` et le nom canonique `doc`
 consultent le même snapshot ; toute autre valeur est refusée avant l'accès au
 stockage.
@@ -57,10 +64,17 @@ backoff_initial_seconds = 1
 backoff_max_seconds = 60
 backoff_multiplier = 2
 backoff_jitter_ratio = 0.2
-schedule_interval_seconds = 86400
+schedule_interval_seconds = 72000
 ```
 
-Chaque clé ci-dessus est optionnelle ; le fichier lui-même peut être absent. La
+L'intervalle par défaut est de 72000 secondes (20 heures), pour qu'une tâche
+quotidienne télécharge chaque jour : le dernier succès est enregistré au début
+d'un téléchargement, il s'est donc écoulé un peu moins de 24 heures au contrôle
+du lendemain. Un fichier qui contient encore `86400` télécharge un jour sur deux
+avec une planification quotidienne.
+
+Chaque clé ci-dessus est optionnelle ; le fichier lui-même peut être absent, et il
+peut commencer par une marque d'ordre des octets. La
 valeur par défaut de `data_root` est `%LOCALAPPDATA%\Cortex\ingestion`.
 L'option globale `--config` permet d'inspecter un autre fichier sans changer le
 défaut :

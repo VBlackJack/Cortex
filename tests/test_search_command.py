@@ -79,6 +79,8 @@ def test_console_search_routes_the_explicit_strategy(
         return indexer.SearchResults([], mode="vector-only")
 
     monkeypatch.setattr(indexer, "search", search)
+    monkeypatch.setattr(indexer, "_cli_index_empty", lambda _hits: False)
+    monkeypatch.setattr(indexer, "_cli_search_notices", lambda _hits, _section: ([], ""))
     arguments = ["test", "--retrieval-mode", mode] + (["--json"] if json_output else [])
     assert indexer.search_main(arguments) == 0
     assert calls[0]["retrieval_mode"] == mode
@@ -90,6 +92,7 @@ def test_default_json_search_does_not_warm_the_unused_reranker(
 ) -> None:
     from tests.test_indexer_search import Collection, Lexical
 
+    monkeypatch.setattr(indexer, "index_exists", lambda: True)
     monkeypatch.setattr(indexer, "get_collection", Collection)
     monkeypatch.setattr(indexer, "warmup_reranker", lambda: pytest.fail("unused reranker"))
     monkeypatch.setattr(indexer, "LexicalIndex", Lexical)

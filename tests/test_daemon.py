@@ -21,6 +21,7 @@ are. The cross-process proofs live in test_daemon_processes.py.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
 import os
@@ -38,9 +39,17 @@ from typing import Any
 import anyio
 import pytest
 
+import daemon_command
 import daemon_contract
+import daemon_server
+import tool_runtime
 from _version import __version__
-from daemon_client import exchange_opening, opening_frame
+from daemon_client import (
+    DaemonRejectedError,
+    configuration_fingerprint,
+    exchange_opening,
+    opening_frame,
+)
 from daemon_contract import (
     MESSAGE_MAX_BYTES,
     OPENING_FRAME_MAX_BYTES,
@@ -288,14 +297,16 @@ async def test_drain_completes_within_sync_timeout_when_sync_lock_is_held(
     monkeypatch.setattr(daemon_server, "SYNC_DRAIN_TIMEOUT_SECONDS", 0.1)
     monkeypatch.setattr(daemon_server, "MONITOR_INTERVAL_SECONDS", 0.02)
     async with _Runtime(tmp_path) as runtime:
-        runtime.runtime.in_flight = 1
-        runtime.runtime.sync_lock.acquire()
+        # An update that no call is waiting for: it counts in in_flight.
+        request = tool_runtime.UpdateRequest(None, None, "all sections")
+        runtime.runtime._tools._run = tool_runtime._Run(request)
+        assert runtime.runtime.in_flight == 1
         try:
             runtime.runtime.request_drain("stop")
             assert runtime.task is not None
             assert await asyncio.wait_for(runtime.task, 5) == 0
         finally:
-            runtime.runtime.sync_lock.release()
+            runtime.runtime._tools._run = None
 
 
 async def test_draining_runtime_refuses_new_sessions(tmp_path: Path) -> None:
@@ -332,6 +343,9 @@ class _Index:
     def __init__(self) -> None:
         self.writers = 0
 
+    def reading(self) -> contextlib.AbstractContextManager[None]:
+        return contextlib.nullcontext()
+
     def begin_write(self) -> None:
         self.writers += 1
 
@@ -350,29 +364,39 @@ def _bare_runtime(tmp_path: Path) -> DaemonRuntime:
         config_path=config,
     )
     runtime._server = _FakeServer  # type: ignore[assignment]
-    runtime._index = _Index()
+    runtime._tools.index = _Index()
     return runtime
 
 
-async def test_second_concurrent_sync_is_refused_like_a_locked_index(tmp_path: Path) -> None:
+async def test_second_concurrent_sync_is_refused_like_a_locked_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     runtime = _bare_runtime(tmp_path)
     release = threading.Event()
     entered = threading.Event()
 
-    def slow_sync(section: str | None = None) -> str:
+    def slow_sync(*_args: object) -> tuple[str, str]:
         entered.set()
         release.wait(10)
-        return "done"
+        return "succeeded", "done"
 
-    tool = runtime._sync_tool(slow_sync)
-    first = asyncio.create_task(tool(section=None))
-    await asyncio.to_thread(entered.wait, 5)
-    assert await tool(section=None) == "locked"
+    runtime._tools.updates = tool_runtime.UpdateTool(
+        prepare=lambda section: tool_runtime.UpdateRequest(section, section, str(section)),
+        run=slow_sync,
+        unexpected=lambda _request: "unexpected",
+        still_running=lambda _request, _checked: "still running",
+        not_started=lambda: "locked",
+        joined_line=lambda: "joined",
+    )
+    first = asyncio.create_task(runtime._tools.update("first"))
+    assert await asyncio.to_thread(entered.wait, 5)
+    monkeypatch.setattr(tool_runtime, "SYNC_ANSWER_SECONDS", 0.2)
+    assert await asyncio.wait_for(runtime._tools.update("second"), 10) == "locked"
     assert runtime.status()["sync_running"] is True
     release.set()
     assert await first == "done"
     assert runtime.status()["sync_running"] is False
-    assert runtime._index.writers == 0
+    assert runtime.in_flight == 0
 
 
 async def test_read_tools_run_off_the_event_loop(tmp_path: Path) -> None:
@@ -390,7 +414,7 @@ async def test_read_tools_run_off_the_event_loop(tmp_path: Path) -> None:
             ticks += 1
 
     beating = asyncio.create_task(heartbeat())
-    assert await runtime._read_tool(slow_search)(query="q") == "q"
+    assert await runtime._tools.read(functools.partial(slow_search, query="q")) == "q"
     beating.cancel()
     # The loop kept turning while the tool slept in its thread (timer resolution
     # and machine load only lower the count, never to zero).
@@ -414,10 +438,9 @@ async def test_reads_share_one_compute_slot(tmp_path: Path) -> None:
             active -= 1
         return query
 
-    tool = runtime._read_tool(read)
     async with anyio.create_task_group() as group:
         for index in range(4):
-            group.start_soon(functools.partial(tool, query=str(index)))
+            group.start_soon(runtime._tools.read, functools.partial(read, query=str(index)))
     assert peak == daemon_contract.COMPUTE_CONCURRENCY
 
 
@@ -432,11 +455,24 @@ class _Client:
         self.closed = True
 
 
+def _log_write(database: Path) -> None:
+    """Record one more write in a database shaped like the one of Chroma."""
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("CREATE TABLE IF NOT EXISTS segments (id TEXT, scope TEXT)")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS max_seq_id (segment_id TEXT PRIMARY KEY, seq_id INTEGER)"
+        )
+        if connection.execute("SELECT COUNT(*) FROM segments").fetchone() == (0,):
+            connection.execute("INSERT INTO segments VALUES ('s', 'METADATA')")
+            connection.execute("INSERT INTO max_seq_id VALUES ('s', 0)")
+        connection.execute("UPDATE max_seq_id SET seq_id = seq_id + 1")
+
+
 def test_shared_index_reopens_only_after_an_observed_external_write(tmp_path: Path) -> None:
     chroma = tmp_path / "chroma"
     chroma.mkdir()
     database = chroma / "chroma.sqlite3"
-    database.write_bytes(b"a")
+    _log_write(database)
     lock_path = str(tmp_path / "write.lock")
     opened: list[_Client] = []
 
@@ -450,7 +486,7 @@ def test_shared_index_reopens_only_after_an_observed_external_write(tmp_path: Pa
 
     import filelock
 
-    database.write_bytes(b"ab")
+    _log_write(database)
     with filelock.FileLock(lock_path):
         # Another writer still holds the lock: keep the consistent old view.
         holder = threading.Thread(target=lambda: results.append(index.client()))
@@ -463,9 +499,9 @@ def test_shared_index_reopens_only_after_an_observed_external_write(tmp_path: Pa
     assert index.reopen_count == 1
 
     index.begin_write()
-    database.write_bytes(b"abc")
+    _log_write(database)
     assert index.client() is second
-    index.end_write()
+    index.end_write(True)
     # The daemon's own write went through this very client: no reopen after it.
     assert index.client() is second
     assert index.reopen_count == 1
@@ -541,3 +577,334 @@ def test_wake_gap_refreshes_active_sessions_and_drains_idle_sessions(
     runtime._check_monitor_tick(tick)
     assert runtime.draining is True
     assert runtime.stop_reason == "idle"
+
+
+# -- Configuration fingerprint -------------------------------------------------------
+
+
+def _configured_environ(tmp_path: Path, extra: str = "") -> dict[str, str]:
+    environ = {
+        "APPDATA": str(tmp_path / "appdata"),
+        "LOCALAPPDATA": str(tmp_path / "local"),
+    }
+    config = tmp_path / "appdata" / "Cortex" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(
+        f"schema_version = 1\nkb_path = {json.dumps(str(tmp_path / 'kb'))}\n{extra}",
+        encoding="utf-8",
+    )
+    return environ
+
+
+def test_the_configured_folder_written_otherwise_is_the_same_configuration(
+    tmp_path: Path,
+) -> None:
+    environ = _configured_environ(tmp_path)
+    spelled = str(tmp_path / "kb") + os.sep
+    if sys.platform == "win32":
+        spelled = spelled.replace("\\", "/").upper()
+    plain = configuration_fingerprint(environ)
+    assert plain is not None
+    assert configuration_fingerprint({**environ, "CORTEX_KB_PATH": spelled}) == plain
+
+
+def test_other_settings_give_another_configuration_fingerprint(tmp_path: Path) -> None:
+    environ = _configured_environ(tmp_path)
+    plain = configuration_fingerprint(environ)
+    other_folder = {**environ, "CORTEX_KB_PATH": str(tmp_path / "other")}
+    assert configuration_fingerprint(other_folder) != plain
+    _configured_environ(tmp_path, 'included_sections = ["knowledge"]\n')
+    assert configuration_fingerprint(environ) != plain
+
+
+def test_unread_variables_and_data_folders_still_separate_configurations(
+    tmp_path: Path,
+) -> None:
+    environ = {
+        "APPDATA": str(tmp_path / "appdata"),
+        "LOCALAPPDATA": str(tmp_path / "local"),
+    }
+    plain = configuration_fingerprint(environ)
+    assert plain is not None
+    assert configuration_fingerprint({**environ, "CORTEX_UNKNOWN": "1"}) != plain
+    moved = {**environ, "LOCALAPPDATA": str(tmp_path / "elsewhere")}
+    assert configuration_fingerprint(moved) != plain
+    assert configuration_fingerprint({**environ, "CORTEX_SERVER_MODE": "shared"}) == plain
+
+
+def test_an_invalid_configuration_has_no_fingerprint(tmp_path: Path) -> None:
+    environ = _configured_environ(tmp_path, "unknown_key = 1\n")
+    assert configuration_fingerprint(environ) is None
+
+
+def test_environment_fingerprint_keeps_the_value_other_programs_compare() -> None:
+    environ = {
+        "APPDATA": "C:/u/appdata",
+        "LOCALAPPDATA": "C:/u/local",
+        "XDG_DATA_HOME": "C:/u/xdg",
+        "CORTEX_KB_PATH": "C:/u/kb",
+        "CORTEX_SERVER_MODE": "shared",
+        "CORTEX_UNKNOWN": "1",
+        "PATH": "ignored",
+    }
+    assert environment_fingerprint(environ) == (
+        "c843c864713670a11ec59f5c49150b525766adece05dc9f60fae4c1ece3b9ec2"
+    )
+
+
+# -- Configuration edits and warm-up -------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["session", "desktop"])
+async def test_an_opening_after_a_configuration_edit_is_told_to_come_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    # The monitor never polls here: only the opening itself can see the edit.
+    monkeypatch.setattr(daemon_server, "CONFIG_POLL_INTERVAL_SECONDS", 3600.0)
+    async with _Runtime(tmp_path) as runtime:
+        runtime.config.write_text("schema_version = 1\n# changed\n", encoding="utf-8")
+        with pytest.raises(DaemonRejectedError) as rejected:
+            connection, _reply = await runtime.open(kind)
+            await connection.close()
+        assert rejected.value.reason == "draining"
+        assert runtime.runtime.stop_reason == "config_changed"
+
+
+async def test_sessions_open_during_the_warm_up_and_tools_wait_for_it(
+    tmp_path: Path,
+) -> None:
+    release = threading.Event()
+    events: list[str] = []
+
+    def warm_up() -> None:
+        release.wait(10)
+        events.append("warmed")
+
+    runtime = _Runtime(tmp_path)
+    runtime.runtime._warm_up = warm_up
+    async with runtime:
+        try:
+            connection, reply = await runtime.open("session")
+            assert reply["ready"] is False
+            assert reply["configuration"] == configuration_fingerprint(runtime.environ)
+            connection.writer.write(b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+            await connection.writer.drain()
+            answer = json.loads(await asyncio.wait_for(connection.reader.readline(), 5))
+            assert answer["id"] == 1
+
+            call = asyncio.create_task(
+                runtime.runtime._tools.read(lambda: events.append("tool"))
+            )
+            await asyncio.sleep(0.2)
+            assert events == []
+            release.set()
+            await asyncio.wait_for(call, 5)
+            assert events == ["warmed", "tool"]
+
+            status, reply = await runtime.open("status")
+            await status.close()
+            assert reply["ready"] is True
+            await connection.close()
+        finally:
+            release.set()
+
+
+async def test_a_failed_warm_up_leaves_the_daemon_serving(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def warm_up() -> None:
+        raise RuntimeError("no model")
+
+    runtime = _Runtime(tmp_path)
+    runtime.runtime._warm_up = warm_up
+    with caplog.at_level("WARNING", logger="cortex.daemon"):
+        async with runtime:
+            connection, _reply = await runtime.open("session")
+            connection.writer.write(b'{"jsonrpc":"2.0","id":2,"method":"ping"}\n')
+            await connection.writer.drain()
+            answer = json.loads(await asyncio.wait_for(connection.reader.readline(), 5))
+            assert answer["id"] == 2
+            status, reply = await runtime.open("status")
+            await status.close()
+            assert reply["ready"] is True
+            assert runtime.runtime.draining is False
+            await connection.close()
+    assert "daemon_warmup_failed error=RuntimeError" in caplog.text
+
+
+# -- Command line contracts ----------------------------------------------------------
+
+
+def test_a_silent_service_is_named_in_the_human_text_only(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environ = _configured_environ(tmp_path)
+
+    async def silent(*_args: Any, **_kwargs: Any) -> Any:
+        raise daemon_contract.DaemonNoReplyError("daemon sent no reply in time")
+
+    monkeypatch.setattr(daemon_command, "open_daemon", silent)
+    assert daemon_command.main(["status"], environ=environ) == 0
+    assert "unavailable (the service does not answer)" in capsys.readouterr().out
+    assert daemon_command.main(["stop"], environ=environ) == 1
+    assert "the service does not answer" in capsys.readouterr().err
+    assert daemon_command.main(["status", "--json"], environ=environ) == 0
+    assert json.loads(capsys.readouterr().out)["reason"] == "malformed_reply"
+    assert daemon_command.main(["stop", "--json"], environ=environ) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "malformed_reply"
+
+
+def test_daemon_status_and_stop_documents_keep_their_keys(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    environ = _configured_environ(tmp_path)
+    live = _bare_runtime(tmp_path)
+    reply = {**live._reply("accepted"), "daemon": live.status()}
+
+    class _ClosedConnection:
+        async def close(self) -> None:
+            return None
+
+    async def fake_open(*_args: Any, **_kwargs: Any) -> tuple[_ClosedConnection, Any]:
+        return _ClosedConnection(), reply
+
+    monkeypatch.setattr(daemon_command, "open_daemon", fake_open)
+    assert daemon_command.main(["status", "--json"], environ=environ) == 0
+    assert set(json.loads(capsys.readouterr().out)) == {
+        "contract_version",
+        "operation",
+        "state",
+        "reason",
+        "endpoint",
+        "configured_mode",
+        "protocol_version",
+        "pid",
+        "product_version",
+        "started_at",
+        "uptime_seconds",
+        "sessions",
+        "in_flight",
+        "sync_running",
+        "draining",
+        "idle_timeout_seconds",
+    }
+    assert daemon_command.main(["stop", "--json"], environ=environ) == 0
+    assert set(json.loads(capsys.readouterr().out)) == {
+        "contract_version",
+        "operation",
+        "outcome",
+        "reason",
+        "waited",
+        "endpoint",
+    }
+
+
+# -- A changed file that does not load ------------------------------------------------
+
+_CHANGED_SETTINGS = "schema_version = 1\n# changed\n"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"schema_version = 1\nnot valid [\n", b'schema_version = 1\nkb_path = "caf\xe9"\n'],
+    ids=["syntax", "cp1252"],
+)
+def test_a_changed_file_that_does_not_load_is_logged_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, content: bytes
+) -> None:
+    runtime = _Runtime(tmp_path)
+    runtime.config.write_bytes(content)
+
+    runtime.runtime._check_config()
+    runtime.runtime._check_config()
+
+    assert runtime.runtime.draining is False
+    assert caplog.text.count("daemon_config_invalid") == 1
+
+
+def test_a_load_that_fails_once_is_tried_again_with_the_same_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime = _Runtime(tmp_path)
+    runtime.config.write_text(_CHANGED_SETTINGS, encoding="utf-8")
+    load = daemon_server.load_user_config
+    failures = [PermissionError("held for an instant")]
+
+    def held_once(**kwargs: Any) -> Any:
+        if failures:
+            raise failures.pop()
+        return load(**kwargs)
+
+    monkeypatch.setattr(daemon_server, "load_user_config", held_once)
+    runtime.runtime._check_config()
+    assert runtime.runtime.draining is False
+    runtime.runtime._check_config()
+
+    assert runtime.runtime.stop_reason == "config_changed"
+
+
+def test_a_removed_file_drains_the_runtime(tmp_path: Path) -> None:
+    runtime = _Runtime(tmp_path)
+    runtime.config.unlink()
+
+    runtime.runtime._check_config()
+
+    assert runtime.runtime.stop_reason == "config_changed"
+
+
+# -- Index files ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("indexed", [False, True], ids=["no-index", "index"])
+def test_warm_up_never_creates_an_index(indexed: bool) -> None:
+    calls: list[str] = []
+    collection = SimpleNamespace(query=lambda **_kwargs: calls.append("query"))
+
+    def created() -> object:
+        calls.append("create")
+        return collection
+
+    indexer = SimpleNamespace(
+        open_index=lambda: collection if indexed else None,
+        get_collection=created,
+        get_embedding_function=lambda: lambda _texts: calls.append("model"),
+    )
+    daemon_server._warm_up_readers(indexer)  # type: ignore[arg-type]
+    assert calls == (["query"] if indexed else ["model"])
+
+
+async def test_a_drain_closes_the_index_before_the_runtime_ends(tmp_path: Path) -> None:
+    closed: list[int] = []
+    runtime = _Runtime(tmp_path)
+    runtime.runtime._close_readers = lambda: closed.append(runtime.runtime.in_flight)
+    async with runtime:
+        assert closed == []
+    assert closed == [0]
+
+
+async def test_a_drain_leaves_the_index_open_under_a_running_update(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(daemon_server, "DRAIN_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(daemon_server, "SYNC_DRAIN_TIMEOUT_SECONDS", 0.1)
+    closed: list[str] = []
+    runtime = _Runtime(tmp_path)
+    runtime.runtime._close_readers = lambda: closed.append("closed")
+    async with runtime:
+        request = tool_runtime.UpdateRequest(None, None, "all sections")
+        runtime.runtime._tools._run = tool_runtime._Run(request)
+    runtime.runtime._tools._run = None
+    assert closed == []
+
+
+def test_a_closed_shared_index_releases_its_client(tmp_path: Path) -> None:
+    index = SharedIndex(
+        chroma_path=tmp_path, write_lock_path=str(tmp_path / "write.lock"), factory=_Client
+    )
+    client = index.client()
+    index.close()
+    assert client.closed

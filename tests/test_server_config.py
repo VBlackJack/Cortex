@@ -147,10 +147,11 @@ def test_kb_path_change_preserves_the_server_table(tmp_path: Path) -> None:
     environment = _environment(tmp_path)
     path = _write(environment, _BASE + '\n[server]\nmode = "shared"\nidle_timeout_seconds = 5\n')
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
-    write_user_config_cas(path, kb_path="G:/other", expected_hash=digest, environ=environment)
+    other = str(tmp_path / "other")
+    write_user_config_cas(path, kb_path=other, expected_hash=digest, environ=environment)
     config = load_user_config(path=path, environ={})
     assert (config.kb_path, config.server_mode, config.server_idle_timeout_seconds) == (
-        "G:/other",
+        other,
         "shared",
         5,
     )

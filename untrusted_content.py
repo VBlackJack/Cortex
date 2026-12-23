@@ -35,6 +35,9 @@ _TAG_BREAKOUT_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 _ALLOWED_MARKDOWN_URI_SCHEMES: Final[frozenset[str]] = frozenset({"http", "https"})
+# U+009B and U+009D open terminal sequences on some terminals.
+_C1_CONTROLS: Final[range] = range(0x80, 0xA0)
+_NEXT_LINE: Final[str] = "\x85"
 _STEALTH_CODE_POINTS: Final[frozenset[int]] = frozenset(
     {
         0x200B,
@@ -52,14 +55,19 @@ _STEALTH_CODE_POINTS: Final[frozenset[int]] = frozenset(
 
 
 def strip_stealth_controls(value: str, *, preserve_newlines: bool) -> str:
-    """Remove C0 control bytes, bidi overrides, and Unicode tag characters."""
+    """Remove C0 and C1 control characters, bidi overrides, and Unicode tag characters.
+
+    Line ends, NEL (U+0085) included, become a line break when ``preserve_newlines``
+    is set and a space otherwise, as a tab does.
+    """
     normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    normalized = normalized.replace(_NEXT_LINE, "\n")
     out: list[str] = []
     for ch in normalized:
         code = ord(ch)
         if code in _STEALTH_CODE_POINTS:
             continue
-        if code == 0x7F:
+        if code == 0x7F or code in _C1_CONTROLS:
             continue
         if code < 0x20:
             if preserve_newlines and ch in ("\n", "\t"):
@@ -146,6 +154,16 @@ def frame_untrusted_excerpt(
     return "\n".join([open_tag, *body_lines, close_tag])
 
 
+def frame_compact_excerpt(text: str) -> str:
+    """Frame document text with the two boundary lines only.
+
+    Call it once on a whole text: a tag cut between two parts is only seen after
+    the parts are joined.
+    """
+    safe_text = escape_tag_breakouts(strip_stealth_controls(text, preserve_newlines=True))
+    return f"<{EXCERPT_TAG_NAME}>\n{safe_text}\n</{EXCERPT_TAG_NAME}>"
+
+
 __all__ = [
     "CONTENT_TRUST_UNTRUSTED",
     "EXCERPT_INLINE_WARNING",
@@ -153,6 +171,7 @@ __all__ = [
     "UNTRUSTED_CONTENT_NOTICE",
     "escape_tag_breakouts",
     "escape_xml_attribute",
+    "frame_compact_excerpt",
     "frame_untrusted_excerpt",
     "is_safe_markdown_uri",
     "sanitize_inline_metadata",

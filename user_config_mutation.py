@@ -23,6 +23,7 @@ import re
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import filelock
@@ -37,14 +38,20 @@ from user_config import (
     CortexConfigError,
     CortexUserConfig,
     load_user_config,
+    new_file_config,
     normalize_section_root,
     render_user_config,
+    unreadable_config_error,
 )
 
 _LOG = logging.getLogger("cortex.user_config_mutation")
 _LOG.addHandler(logging.NullHandler())
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _CONFIG_ENV_PREFIX = "CORTEX_"
+# A rebuild keeps the damaged bytes beside the file, under a name no later
+# change writes again.
+INVALID_BACKUP_SUFFIX = ".invalid.bak"
+_INVALID_BACKUP_TIME_FORMAT = "%Y%m%dT%H%M%S%fZ"
 
 
 class UserConfigMutationError(RuntimeError):
@@ -67,6 +74,18 @@ class UserConfigInvalidBaseError(UserConfigMutationError):
     """Raised when a change needs a valid existing configuration and there is none."""
 
 
+class UserConfigUnreadableError(UserConfigInvalidBaseError):
+    """Raised when a change meets a settings file that cannot be read."""
+
+
+class UserConfigReadError(CortexConfigError, OSError):
+    """The settings file is there and cannot be read.
+
+    It stays an OSError, which is what a caller of the snapshot reader expects
+    from a file system failure.
+    """
+
+
 @dataclass(frozen=True)
 class UserConfigSnapshot:
     """Exact bytes, raw CAS hash, and configuration validity for one read."""
@@ -87,6 +106,8 @@ class UserConfigMutationResult:
     changed: bool
     backup_written: bool
     rebuilt_from_defaults: bool
+    # The dated copy of the damaged file, after a rebuild only.
+    invalid_backup: Path | None = None
 
 
 def user_config_mutation_lock_path(path: Path) -> Path:
@@ -101,6 +122,11 @@ def user_config_backup_path(path: Path) -> Path:
     return target.with_name(target.name + CONFIG_BACKUP_SUFFIX)
 
 
+def _invalid_backup_path(target: Path) -> Path:
+    stamp = datetime.now(UTC).strftime(_INVALID_BACKUP_TIME_FORMAT)
+    return target.with_name(f"{target.name}.{stamp}{INVALID_BACKUP_SUFFIX}")
+
+
 def _file_environment(environ: Mapping[str, str] | None) -> dict[str, str]:
     values = dict(os.environ if environ is None else environ)
     return {key: value for key, value in values.items() if not key.startswith(_CONFIG_ENV_PREFIX)}
@@ -111,10 +137,16 @@ def read_user_config_snapshot(
     *,
     environ: Mapping[str, str] | None = None,
 ) -> UserConfigSnapshot:
-    """Read raw bytes and resolve file values without runtime Cortex overrides."""
+    """Read raw bytes and resolve file values without runtime Cortex overrides.
+
+    Only a file that is not there is absent. One that cannot be read raises
+    CortexConfigError, so that no caller takes it for a file it may create.
+    """
     source = Path(path)
     values = _file_environment(environ)
-    if not source.exists():
+    try:
+        content = source.read_bytes()
+    except FileNotFoundError:
         return UserConfigSnapshot(
             present=False,
             content=None,
@@ -122,7 +154,8 @@ def read_user_config_snapshot(
             config=load_user_config(path=source, environ=values),
             error=None,
         )
-    content = source.read_bytes()
+    except OSError as exc:
+        raise UserConfigReadError(str(unreadable_config_error(source, exc))) from exc
     try:
         config = load_user_config(path=source, environ=values)
     except CortexConfigError as exc:
@@ -156,6 +189,18 @@ def _validate_kb_path(kb_path: str) -> str:
     normalized = kb_path.strip()
     if not normalized:
         raise ValueError("kb_path must not be empty")
+    if '"' in normalized:
+        raise ValueError(
+            "The documents folder cannot contain a double quote. In cmd.exe, write "
+            "the folder without a final backslash."
+        )
+    # Every program starts in another folder: only a full path names one place.
+    if not Path(normalized).is_absolute():
+        full = os.path.abspath(os.path.expanduser(normalized))
+        raise ValueError(
+            f"The documents folder must be a full path. From this terminal, "
+            f"'{normalized}' is: {full}"
+        )
     return normalized
 
 
@@ -270,6 +315,63 @@ def write_section_root_cas(
     )
 
 
+def write_section_list_cas(
+    path: Path,
+    *,
+    add: str | None = None,
+    remove: str | None = None,
+    root: str | None = None,
+    expected_hash: str,
+    environ: Mapping[str, str] | None = None,
+    timeout_seconds: float = DEFAULT_CONFIG_MUTATION_LOCK_TIMEOUT_SECONDS,
+) -> UserConfigMutationResult:
+    """Add one searched section, or remove one together with its mount.
+
+    ``root`` mounts the added section outside the knowledge base. The existing
+    file must be valid. Whole-folder mode, an unknown section, the removal of
+    the last section and a relative root raise ValueError before anything is
+    written.
+    """
+    if (add is None) == (remove is None):
+        raise ValueError("exactly one section must be added or removed")
+
+    def transform(base: CortexUserConfig) -> CortexUserConfig:
+        if base.index_whole_folder:
+            raise ValueError("The whole documents folder is searched; there is no section list.")
+        sections = set(base.included_sections)
+        roots = dict(base.section_roots)
+        if remove is not None:
+            if remove not in sections:
+                raise ValueError(f"'{remove}' is not a searched section.")
+            sections.remove(remove)
+            if not sections:
+                raise ValueError("The last searched section cannot be removed.")
+            roots.pop(remove, None)
+        if add is not None:
+            sections.add(add)
+            if root is not None:
+                roots[add] = normalize_section_root(
+                    add,
+                    root,
+                    included_sections=frozenset(sections),
+                    index_whole_folder=False,
+                )
+        return replace(
+            base,
+            included_sections=frozenset(sections),
+            section_roots=dict(sorted(roots.items())),
+        )
+
+    return _mutate_user_config_cas(
+        path,
+        transform,
+        expected_hash=expected_hash,
+        environ=environ,
+        timeout_seconds=timeout_seconds,
+        rebuild_invalid=False,
+    )
+
+
 def write_server_settings_cas(
     path: Path,
     *,
@@ -337,6 +439,21 @@ def _check_section_roots_compatibility(
         )
 
 
+def profile_index_whole_folder(
+    current: bool,
+    requested: bool | None,
+    included_sections: Sequence[str] | frozenset[str] | None,
+) -> bool:
+    """Return the index mode one profile asks for.
+
+    A profile that lists sections without naming a mode means sections mode:
+    the list would otherwise be ignored by a whole-folder configuration.
+    """
+    if requested is not None:
+        return requested
+    return current if included_sections is None else False
+
+
 def write_profile_user_settings_cas(
     path: Path,
     *,
@@ -364,8 +481,8 @@ def write_profile_user_settings_cas(
                 "User configuration records no kb_path; run `cortex setup` "
                 "before applying a profile."
             )
-        next_whole = (
-            base.index_whole_folder if index_whole_folder is None else index_whole_folder
+        next_whole = profile_index_whole_folder(
+            base.index_whole_folder, index_whole_folder, included_sections
         )
         next_sections = (
             base.included_sections
@@ -428,7 +545,10 @@ def _mutate_user_config_cas(
     backup_temporary: Path | None = None
     try:
         with lock.acquire(timeout=timeout_seconds):
-            previous = read_user_config_snapshot(target, environ=values)
+            try:
+                previous = read_user_config_snapshot(target, environ=values)
+            except CortexConfigError as exc:
+                raise UserConfigUnreadableError(str(exc)) from exc
             _assert_cas(previous.content, expected_hash)
             rebuilt_from_defaults = previous.present and previous.config is None
             if previous.config is None and not rebuild_invalid:
@@ -436,6 +556,10 @@ def _mutate_user_config_cas(
                     "User configuration is absent or invalid; fix it before this change."
                 )
             base = previous.config or _load_defaults(values)
+            if not previous.present:
+                # An invalid file being rebuilt is not new: repairing it must
+                # never widen the index silently.
+                base = new_file_config(base, values)
             requested = transform(base)
             rendered = render_user_config(requested).encode("utf-8")
             if previous.content == rendered:
@@ -450,6 +574,16 @@ def _mutate_user_config_cas(
             config_temporary = _write_temporary(target, rendered, suffix=".tmp")
             _validate_rendered(config_temporary, requested, environ=values)
             backup_written = previous.content is not None
+            invalid_backup: Path | None = None
+            if rebuilt_from_defaults and previous.content is not None:
+                invalid_backup = _invalid_backup_path(target)
+                backup_temporary = _write_temporary(
+                    invalid_backup,
+                    previous.content,
+                    suffix=".tmp",
+                )
+                os.replace(backup_temporary, invalid_backup)
+                backup_temporary = None
             if previous.content is not None:
                 backup = user_config_backup_path(target)
                 backup_temporary = _write_temporary(
@@ -461,7 +595,10 @@ def _mutate_user_config_cas(
                 backup_temporary = None
             os.replace(config_temporary, target)
             config_temporary = None
-            current = read_user_config_snapshot(target, environ=values)
+            try:
+                current = read_user_config_snapshot(target, environ=values)
+            except CortexConfigError as exc:
+                raise UserConfigValidationError(str(exc)) from exc
             if current.content != rendered or current.config != requested:
                 raise UserConfigValidationError(
                     "Persisted user TOML did not match the validated temporary file."
@@ -478,6 +615,7 @@ def _mutate_user_config_cas(
                 changed=True,
                 backup_written=backup_written,
                 rebuilt_from_defaults=rebuilt_from_defaults,
+                invalid_backup=invalid_backup,
             )
     except filelock.Timeout as exc:
         _LOG.warning(
@@ -493,17 +631,21 @@ def _mutate_user_config_cas(
 
 
 __all__ = [
+    "INVALID_BACKUP_SUFFIX",
     "UserConfigConflictError",
     "UserConfigInvalidBaseError",
     "UserConfigLockedError",
     "UserConfigMutationError",
     "UserConfigMutationResult",
+    "UserConfigReadError",
     "UserConfigSnapshot",
+    "UserConfigUnreadableError",
     "UserConfigValidationError",
     "read_user_config_snapshot",
     "user_config_backup_path",
     "user_config_mutation_lock_path",
     "write_profile_user_settings_cas",
+    "write_section_list_cas",
     "write_section_root_cas",
     "write_user_config_cas",
     "write_server_settings_cas",

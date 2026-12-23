@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+import config_command
 from confluence_writer.constants import (
     EXIT_CONFLICT,
     EXIT_INVALID_INPUT,
@@ -169,7 +170,7 @@ def test_set_expect_absent_creates_canonical_config(tmp_path: Path) -> None:
         "--json",
         "--expect-absent",
         "--kb-path",
-        "G:/Created",
+        str(tmp_path / "Created"),
     )
     payload = _payload(completed)
 
@@ -182,7 +183,7 @@ def test_set_expect_absent_creates_canonical_config(tmp_path: Path) -> None:
     assert payload["rebuilt_from_defaults"] is False
     assert payload["restart_required"] is True
     assert payload["reindex_required"] is True
-    assert load_user_config(path=path, environ=environment).kb_path == "G:/Created"
+    assert load_user_config(path=path, environ=environment).kb_path == str(tmp_path / "Created")
 
 
 def test_set_valid_config_updates_path_and_preserves_exact_backup(tmp_path: Path) -> None:
@@ -200,7 +201,7 @@ def test_set_valid_config_updates_path_and_preserves_exact_backup(tmp_path: Path
         "--expected-hash",
         hashlib.sha256(previous).hexdigest(),
         "--kb-path",
-        "G:/After",
+        str(tmp_path / "After"),
     )
     payload = _payload(completed)
 
@@ -212,7 +213,7 @@ def test_set_valid_config_updates_path_and_preserves_exact_backup(tmp_path: Path
     assert payload["restart_required"] is True
     assert payload["reindex_required"] is True
     assert user_config_backup_path(path).read_bytes() == previous
-    assert load_user_config(path=path, environ=environment).kb_path == "G:/After"
+    assert load_user_config(path=path, environ=environment).kb_path == str(tmp_path / "After")
 
 
 def test_set_stale_hash_reports_conflict_and_preserves_external_bytes(
@@ -233,7 +234,7 @@ def test_set_stale_hash_reports_conflict_and_preserves_external_bytes(
         "--expected-hash",
         hashlib.sha256(initial).hexdigest(),
         "--kb-path",
-        "G:/Caller",
+        str(tmp_path / "Caller"),
     )
     payload = _payload(completed)
 
@@ -267,7 +268,7 @@ def test_set_invalid_config_rebuilds_and_preserves_invalid_backup(
         "--expected-hash",
         hashlib.sha256(invalid).hexdigest(),
         "--kb-path",
-        "G:/Repaired",
+        str(tmp_path / "Repaired"),
     )
     payload = _payload(completed)
 
@@ -276,13 +277,13 @@ def test_set_invalid_config_rebuilds_and_preserves_invalid_backup(
     assert payload["rebuilt_from_defaults"] is True
     assert payload["reindex_required"] is True
     assert user_config_backup_path(path).read_bytes() == invalid
-    assert load_user_config(path=path, environ=environment).kb_path == "G:/Repaired"
+    assert load_user_config(path=path, environ=environment).kb_path == str(tmp_path / "Repaired")
 
 
 def test_set_identical_value_is_unchanged_without_backup(tmp_path: Path) -> None:
     environment = _environment(tmp_path)
     path = _config_path(environment)
-    content = _rendered_config(path, environment, "G:/Stable")
+    content = _rendered_config(path, environment, str(tmp_path / "Stable"))
     path.parent.mkdir(parents=True)
     path.write_bytes(content)
 
@@ -294,7 +295,7 @@ def test_set_identical_value_is_unchanged_without_backup(tmp_path: Path) -> None
         "--expected-hash",
         hashlib.sha256(content).hexdigest(),
         "--kb-path",
-        "G:/Stable",
+        str(tmp_path / "Stable"),
     )
     payload = _payload(completed)
 
@@ -391,7 +392,7 @@ def test_set_while_real_process_holds_lock_is_locked_without_mutation(
             "--json",
             "--expect-absent",
             "--kb-path",
-            "G:/Locked",
+            str(tmp_path / "Locked"),
         )
         payload = _payload(completed)
 
@@ -407,3 +408,274 @@ def test_set_while_real_process_holds_lock_is_locked_without_mutation(
     finally:
         release.write_text("release\n", encoding="utf-8")
         holder.wait(timeout=15)
+
+
+def _seed(tmp_path: Path, **changes: object) -> tuple[dict[str, str], Path, bytes]:
+    environment = _environment(tmp_path)
+    path = _config_path(environment)
+    base = load_user_config(path=path, environ=environment)
+    config = replace(
+        base,
+        kb_path=str(tmp_path / "kb"),
+        included_sections=frozenset({"knowledge", "operations"}),
+        **changes,
+    )
+    content = render_user_config(config).encode("utf-8")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(content)
+    return environment, path, content
+
+
+def test_get_json_bytes_are_the_recorded_contract(tmp_path: Path) -> None:
+    environment, path, content = _seed(
+        tmp_path,
+        excluded_dirs=frozenset({"_trash"}),
+        exclude_files=frozenset({"00_INDEX.md"}),
+    )
+    data_home = Path(environment["LOCALAPPDATA"]) / "Cortex"
+    expected = {
+        "contract_version": 1,
+        "operation": "config_get",
+        "status": "succeeded",
+        "present": True,
+        "content_hash": hashlib.sha256(content).hexdigest(),
+        "valid": True,
+        "error": None,
+        "values": {
+            "schema_version": 1,
+            "kb_path": str(tmp_path / "kb"),
+            "chroma_path": str(data_home / "chroma_db"),
+            "index_whole_folder": False,
+            "included_sections": ["knowledge", "operations"],
+            "excluded_dirs": ["_trash"],
+            "exclude_files": ["00_INDEX.md"],
+            "max_markdown_file_size_bytes": 1000000,
+            "max_pdf_size_bytes": 50000000,
+            "write_lock_path": str(data_home / "chroma_db.write.lock"),
+            "write_lock_timeout_seconds": 30.0,
+        },
+        "restart_required": False,
+        "reindex_required": False,
+    }
+
+    completed = _run_cli(environment, "config", "get", "--json")
+
+    assert completed.returncode == EXIT_OK
+    assert completed.stdout == json.dumps(expected, indent=2) + "\n"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ("set-root", "knowledge", "C:/elsewhere"),
+        ("clear-root", "knowledge"),
+        ("set-server-mode", "shared"),
+    ],
+)
+def test_json_mutation_without_hash_is_still_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    arguments: tuple[str, ...],
+) -> None:
+    environment, path, content = _seed(tmp_path)
+
+    with pytest.raises(SystemExit) as refusal:
+        config_command.main([*arguments, "--json"], environ=environment)
+
+    assert refusal.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "the following arguments are required: --expected-hash" in captured.err
+    assert path.read_bytes() == content
+
+
+@pytest.mark.parametrize("arguments", [(), ("get",)])
+def test_get_without_json_reads_as_sentences(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], arguments: tuple[str, ...]
+) -> None:
+    environment, path, _content = _seed(tmp_path)
+
+    assert config_command.main(list(arguments), environ=environment) == EXIT_OK
+
+    out = capsys.readouterr().out
+    assert f"Settings file: {path}" in out
+    assert f"Documents folder: {tmp_path / 'kb'} (from the settings file)" in out
+    assert "Searched folders: knowledge, operations" in out
+    assert "Server mode: per-client" in out
+    overridden = {**environment, "CORTEX_KB_PATH": "D:/elsewhere"}
+    assert config_command.main(list(arguments), environ=overridden) == EXIT_OK
+    assert "D:/elsewhere (from the CORTEX_KB_PATH variable)" in capsys.readouterr().out
+
+
+def test_invalid_file_without_json_gives_reason_and_path(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environment, path, _content = _seed(tmp_path)
+    path.write_text("schema_version = 99\n", encoding="utf-8")
+
+    assert config_command.main(["get"], environ=environment) == EXIT_INVALID_INPUT
+
+    err = capsys.readouterr().err
+    assert "schema_version=99" in err
+    assert str(path) in err
+
+
+def test_human_mutations_need_no_hash_and_say_what_is_next(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environment, path, _content = _seed(tmp_path)
+    moved = tmp_path / "moved"
+
+    steps = [
+        (["set-root", "knowledge", str(moved)], "Next: cortex sync"),
+        (["clear-root", "knowledge"], "Next: cortex sync"),
+        (["set", "--kb-path", str(moved)], "Next: cortex sync"),
+        (["set-server-mode", "shared"], "Restart your AI tools."),
+    ]
+    for arguments, expected in steps:
+        assert config_command.main(arguments, environ=environment) == EXIT_OK
+        assert expected in capsys.readouterr().out
+    written = load_user_config(path=path, environ=environment)
+    assert (written.kb_path, written.server_mode) == (str(moved), "shared")
+
+
+def test_human_mutation_of_an_absent_file_says_to_run_setup(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environment = _environment(tmp_path)
+
+    code = config_command.main(["clear-root", "knowledge"], environ=environment)
+
+    assert code == EXIT_INVALID_INPUT
+    assert "cortex setup" in capsys.readouterr().err
+    assert not _config_path(environment).exists()
+
+
+# A full path on every platform: "C:/other" is none on Linux and is refused before
+# the file is read.
+_FULL_PATH = str(Path(Path.cwd().anchor) / "elsewhere")
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["set", "--kb-path", _FULL_PATH],
+        ["set-root", "knowledge", _FULL_PATH],
+        ["set-server-mode", "shared"],
+    ],
+)
+def test_human_mutation_of_a_file_changing_meanwhile_writes_nothing(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+) -> None:
+    environment, path, content = _seed(tmp_path)
+    real_read = config_command.read_user_config_snapshot
+    meanwhile = content + b"# edited by hand\n"
+
+    def read_then_edit(*args: object, **kwargs: object) -> object:
+        snapshot = real_read(*args, **kwargs)
+        path.write_bytes(meanwhile)
+        return snapshot
+
+    monkeypatch.setattr(config_command, "read_user_config_snapshot", read_then_edit)
+
+    assert config_command.main(arguments, environ=environment) == EXIT_CONFLICT
+    assert "Nothing was written" in capsys.readouterr().err
+    assert path.read_bytes() == meanwhile
+
+
+def test_a_rebuild_names_the_copy_that_keeps_the_damaged_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environment = _environment(tmp_path)
+    path = _config_path(environment)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"not = valid = toml\n")
+
+    assert (
+        config_command.main(["set", "--kb-path", str(tmp_path)], environ=environment)
+        == EXIT_OK
+    )
+
+    (kept,) = path.parent.glob("*.invalid.bak")
+    assert f"the old one is kept in {kept}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("repeated", [False, True], ids=["changed", "unchanged"])
+def test_set_says_when_the_new_folder_is_not_the_one_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], repeated: bool
+) -> None:
+    environment = _environment(tmp_path)
+    old = tmp_path / "old"
+    old.mkdir()
+    environment["CORTEX_KB_PATH"] = str(old)
+    arguments = ["set", "--kb-path", str(tmp_path / "typo")]
+    if repeated:
+        assert config_command.main(arguments, environ=environment) == EXIT_OK
+        capsys.readouterr()
+
+    assert config_command.main(arguments, environ=environment) == EXIT_OK
+
+    out = capsys.readouterr().out
+    assert f"CORTEX_KB_PATH is set to {old} and wins over this setting" in out
+    assert f"This folder does not exist yet: {tmp_path / 'typo'}" in out
+
+
+def test_set_gives_no_warning_for_the_same_folder_written_otherwise(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environment = _environment(tmp_path)
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    environment["CORTEX_KB_PATH"] = str(folder) + os.sep
+
+    assert (
+        config_command.main(["set", "--kb-path", str(folder)], environ=environment)
+        == EXIT_OK
+    )
+
+    out = capsys.readouterr().out
+    assert "wins over" not in out
+    assert "does not exist" not in out
+
+
+def test_roots_answers_for_a_folder_on_a_share_that_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environment, path, _content = _seed(tmp_path)
+    gone = tmp_path / "share"
+    assert (
+        config_command.main(["set-root", "knowledge", str(gone)], environ=environment)
+        == EXIT_OK
+    )
+    capsys.readouterr()
+    real = Path.is_dir
+
+    def dropped(folder: Path, *arguments: object, **options: object) -> bool:
+        if folder == gone:
+            raise OSError(0, "network name no longer available", str(folder), 64)
+        return real(folder)
+
+    monkeypatch.setattr(Path, "is_dir", dropped)
+
+    assert config_command.main(["roots"], environ=environment) == EXIT_OK
+    assert "folder missing" in capsys.readouterr().out
+    assert config_command.main(["roots", "--json"], environ=environment) == EXIT_OK
+    entries = json.loads(capsys.readouterr().out)["sections"]
+    assert [item["exists"] for item in entries if item["section"] == "knowledge"] == [False]
+
+
+def test_roots_gives_the_sentence_of_a_wrong_variable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environment, _path, _content = _seed(tmp_path)
+    environment["CORTEX_MAX_MARKDOWN_FILE_SIZE_BYTES"] = "2MB"
+
+    assert config_command.main(["roots"], environ=environment) == EXIT_INVALID_INPUT
+
+    assert (
+        "CORTEX_MAX_MARKDOWN_FILE_SIZE_BYTES must be an integer"
+        in capsys.readouterr().err
+    )

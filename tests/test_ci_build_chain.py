@@ -151,3 +151,14 @@ def test_rehearsal_publishes_and_signs_nothing() -> None:
     text = yaml.safe_dump(dict(_ci_job()))
     for forbidden in _FORBIDDEN_IN_REHEARSAL:
         assert forbidden not in text, forbidden
+
+
+def test_interoperability_runs_the_status_contract_proof() -> None:
+    steps = [
+        step
+        for job in _workflow("interop.yml")["jobs"].values()
+        for step in job["steps"]
+        if step.get("run") == "python tests/interop/status_contract_proof.py"
+    ]
+
+    assert [step["working-directory"] for step in steps] == ["CortexCompanion"]

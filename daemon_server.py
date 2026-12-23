@@ -17,13 +17,16 @@ Lifecycle:
 - one instance per user, through the dedicated `<data home>/daemon/daemon.lock`;
 - a fresh random token in `<data home>/daemon/token` at each start;
 - the endpoint is taken before the server modules load, so a relay connects within
-  the interpreter start-up; sessions wait for the model warm-up, as a per-client
-  server does in its lifespan;
+  the interpreter start-up; sessions are served once the tools are loaded, while the
+  model warms up in the background holding the read slot, so an early search waits
+  for it;
 - each accepted session runs on the single FastMCP instance, its synchronous tools
-  executed in worker threads (read tools one at a time, a sync beside them under a
-  process-level lock that fails immediately, like the cross-process write lock);
+  executed by `tool_runtime` (read tools one at a time in worker threads, one index
+  update at a time in a thread of its own);
 - it drains and exits after the idle delay without a session, when `config.toml`
-  changes, on `cortex daemon stop`, or when a newer relay asks for it.
+  changes to a file that loads or disappears (checked again each time a session
+  opens), on `cortex daemon stop`, or when a newer relay asks for it. A changed file
+  that does not load leaves the settings in use and is tried again at every check.
 
 The token is never logged.
 """
@@ -38,9 +41,8 @@ import json
 import logging
 import os
 import sys
-import threading
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -52,9 +54,14 @@ import filelock
 
 from _version import __version__
 from confluence_writer.constants import EXIT_INVALID_INPUT, EXIT_OK
-from daemon_client import DaemonPaths, daemon_address, write_token
+from daemon_client import (
+    DaemonPaths,
+    configuration_fingerprint,
+    daemon_address,
+    write_token,
+)
 from daemon_contract import (
-    COMPUTE_CONCURRENCY,
+    ABSENT_CONFIG_FINGERPRINT,
     CONFIG_POLL_INTERVAL_SECONDS,
     DAEMON_EXIT_ENDPOINT_FOREIGN,
     DESKTOP_MAX_CONCURRENT_REQUESTS,
@@ -104,11 +111,11 @@ from daemon_transport import (
 )
 from index_contract import DEFAULT_RETRIEVAL_MODE, RETRIEVAL_MODES, SOURCE_KINDS
 from search_command import DEFAULT_TOP_K, QUERY_LIMIT
+from tool_runtime import ToolRuntime, install
 from user_config import CortexConfigError, load_user_config, user_config_path
 
 _LOG = logging.getLogger("cortex.daemon")
 
-ToolFunction = Callable[..., Any]
 _ALLOWED_DESKTOP_SEARCH_KEYS = frozenset(
     {"query", "section", "top_k", "source_kind", "retrieval_mode"}
 )
@@ -139,6 +146,15 @@ def _oversized_reply(message: Any) -> bytes | None:
         },
     }
     return json.dumps(error).encode("utf-8") + b"\n"
+
+
+def _warm_up_readers(indexer: ModuleType) -> None:
+    """Load the model, and the index when there is one; never create a database."""
+    collection = indexer.open_index()
+    if collection is None:
+        indexer.get_embedding_function()(["warmup"])
+        return
+    collection.query(query_texts=["warmup"], n_results=1)
 
 
 def _desktop_request_key(request_id: Any) -> str | None:
@@ -212,27 +228,42 @@ class DaemonRuntime:
         self.idle_timeout_seconds = idle_timeout_seconds
         self._config_path = config_path
         self._config_unreadable = False
+        self._refused_config: str | None = None
         self._config_fingerprint: str | None = None
         self._config_fingerprint = self._read_config_fingerprint()
         self._config_checked = time.monotonic()
         self.environment = environment_fingerprint(environ)
+        self.configuration = configuration_fingerprint(environ)
+        self._warm_up: Callable[[], None] = lambda: None
+        self._close_readers: Callable[[], None] = lambda: None
+        self._warmed = False
         self.started_at = datetime.now(UTC)
         self._started = time.monotonic()
         self.last_activity = time.monotonic()
         self.sessions = 0
-        self.in_flight = 0
         self.draining = False
         self.stop_reason: str | None = None
-        self.sync_lock = threading.Lock()
-        self._limiter = anyio.CapacityLimiter(COMPUTE_CONCURRENCY)
+        # Exists before the server modules load: status, drain and warm-up use it.
+        self._tools = ToolRuntime(
+            environ=self._environ,
+            before_call=self._check_config,
+            call_ended=self._note_activity,
+        )
         self._session_scopes: set[anyio.CancelScope] = set()
         self._ready = asyncio.Event()
         self._server: ModuleType | None = None
-        self._index: Any = None
         self._desktop_search: Callable[..., dict[str, Any]] | None = None
         self._stop = asyncio.Event()
 
     # -- Status ----------------------------------------------------------------
+
+    @property
+    def in_flight(self) -> int:
+        """Return the tool calls in progress; an update that nobody awaits counts as one."""
+        return self._tools.in_flight
+
+    def _note_activity(self) -> None:
+        self.last_activity = time.monotonic()
 
     def status(self) -> dict[str, Any]:
         """Return the live counters reported by `cortex daemon status`."""
@@ -243,7 +274,7 @@ class DaemonRuntime:
             "uptime_seconds": round(time.monotonic() - self._started, 3),
             "sessions": self.sessions,
             "in_flight": self.in_flight,
-            "sync_running": self.sync_lock.locked(),
+            "sync_running": self._tools.update_running,
             "draining": self.draining,
             "idle_timeout_seconds": self.idle_timeout_seconds,
         }
@@ -282,72 +313,35 @@ class DaemonRuntime:
             return
         if self._config_fingerprint is None:
             self._config_fingerprint = fingerprint  # first readable state is the baseline
-        elif fingerprint != self._config_fingerprint:
+        elif fingerprint != self._config_fingerprint and (
+            fingerprint == ABSENT_CONFIG_FINGERPRINT or self._config_loads(fingerprint)
+        ):
             self.request_drain("config_changed")
+
+    def _config_loads(self, fingerprint: str) -> bool:
+        """Return whether the changed file is one a new daemon could start with.
+
+        Nothing may escape into the monitor loop. A failure can be passing (a file
+        held for an instant), so only the log line is limited to once per content.
+        """
+        try:
+            load_user_config(path=self._config_path, environ=self._environ)
+        except (CortexConfigError, OSError, UnicodeDecodeError) as exc:
+            if fingerprint != self._refused_config:
+                self._refused_config = fingerprint
+                _LOG.warning("daemon_config_invalid action=keep_settings error=%s", exc)
+            return False
+        return True
 
     # -- Server preparation ----------------------------------------------------
 
     @asynccontextmanager
     async def _session_lifespan(self, _server: Any) -> AsyncIterator[dict[str, Any]]:
-        # The index and the model are already open and warm for the whole process.
+        # The index and the model belong to the whole process, warmed once in it.
         yield {"shared_daemon": True}
 
-    def _read_tool(self, original: ToolFunction) -> Callable[..., Awaitable[Any]]:
-        @functools.wraps(original)
-        async def run(**arguments: Any) -> Any:
-            self._check_config()
-            self.in_flight += 1
-            try:
-                return await anyio.to_thread.run_sync(
-                    functools.partial(original, **arguments), limiter=self._limiter
-                )
-            finally:
-                self.in_flight -= 1
-                self.last_activity = time.monotonic()
-
-        return run
-
-    def _sync_tool(self, original: ToolFunction) -> Callable[..., Awaitable[Any]]:
-        @functools.wraps(original)
-        async def run(**arguments: Any) -> Any:
-            self._check_config()
-            server = self._server
-            assert server is not None
-            # The file lock is reentrant inside one process, so two sessions of the
-            # daemon would not exclude each other through it: this lock does.
-            if not self.sync_lock.acquire(blocking=False):
-                _LOG.info("daemon_sync_refused reason=sync_running")
-                from usage_metrics import record_sync_event
-
-                record_sync_event(
-                    surface="mcp",
-                    status="locked",
-                    latency_ms=0.0,
-                    published_files=0,
-                    removed_files=0,
-                    added_chunks=0,
-                    error_count=0,
-                    environ=self._environ,
-                )
-                return server.SYNC_LOCKED_MESSAGE
-            self.in_flight += 1
-            try:
-                await anyio.to_thread.run_sync(self._index.begin_write)
-                try:
-                    return await anyio.to_thread.run_sync(
-                        functools.partial(original, **arguments)
-                    )
-                finally:
-                    self._index.end_write()
-            finally:
-                self.in_flight -= 1
-                self.sync_lock.release()
-                self.last_activity = time.monotonic()
-
-        return run
-
     def _prepare(self) -> ModuleType:
-        """Load the server, share the index readers, offload tools and warm the model."""
+        """Load the server, share the index readers and give the tools their runtime."""
         from offline_models import activate_if_embedded
 
         activate_if_embedded()
@@ -363,21 +357,32 @@ class DaemonRuntime:
             factory=lambda: create_persistent_client(CHROMA_PATH),
         )
         lexical = HeldLexicalIndex()
-        indexer.install_shared_resources(index.client, lambda: lexical)
-        self._index = index
+        indexer.install_shared_resources(
+            index.client, lambda: lexical, index.begin_write, index.end_write
+        )
+        self._tools.index = index
+        self._tools.updates = server.SYNC_UPDATES
         server.mcp._mcp_server.lifespan = self._session_lifespan
-        for tool in server.mcp._tool_manager.list_tools():
-            if tool.is_async:
-                continue
-            wrap = self._sync_tool if tool.name == "cortex_sync" else self._read_tool
-            tool.fn = wrap(tool.fn)
-            tool.is_async = True
-        try:
-            collection = indexer.get_collection()
-            collection.query(query_texts=["warmup"], n_results=1)
-        except Exception as exc:  # noqa: BLE001 -- tools report index errors per call.
-            _LOG.warning("daemon_warmup_failed error=%s", type(exc).__name__)
+        install(server.mcp, self._tools)
+
+        def close_readers() -> None:
+            lexical.close()
+            index.close()
+
+        self._warm_up = functools.partial(_warm_up_readers, indexer)
+        self._close_readers = close_readers
         return server
+
+    async def _warm_up_holding_read_slot(self) -> None:
+        """Open the sessions, then warm the model before any tool can use the slot."""
+        async with self._tools.slot:
+            self._ready.set()
+            try:
+                await anyio.to_thread.run_sync(self._tools.run_reading, self._warm_up)
+            except Exception as exc:  # noqa: BLE001 -- tools report index errors per call.
+                _LOG.warning("daemon_warmup_failed error=%s", type(exc).__name__)
+        self._warmed = True
+        _LOG.info("daemon_ready pid=%s", os.getpid())
 
     async def _prepare_in_background(self) -> None:
         try:
@@ -389,7 +394,7 @@ class DaemonRuntime:
             _LOG.critical("daemon_start_failed", exc_info=True)
             self.request_drain("startup_failed")
         else:
-            _LOG.info("daemon_ready pid=%s", os.getpid())
+            await self._warm_up_holding_read_slot()
         finally:
             self._ready.set()
 
@@ -402,6 +407,8 @@ class DaemonRuntime:
             "status": status,
             "reason": reason,
             "environment": self.environment,
+            "configuration": self.configuration,
+            "ready": self._warmed,
             "pid": os.getpid(),
         }
 
@@ -449,6 +456,8 @@ class DaemonRuntime:
         if kind not in (FRAME_KIND_SESSION, FRAME_KIND_DESKTOP):
             await self._send(connection, self._reply(FRAME_REJECTED, REJECT_MALFORMED))
             return
+        # A client that already read an edited configuration must be told to come back.
+        self._check_config()
         if self.draining:
             await self._send(connection, self._reply(FRAME_REJECTED, REJECT_DRAINING))
             return
@@ -558,20 +567,17 @@ class DaemonRuntime:
         params: dict[str, Any],
         scope: anyio.CancelScope,
     ) -> None:
-        self._check_config()
         response: dict[str, Any] | None = None
         try:
             with scope:
                 async with request_limiter:
-                    self.in_flight += 1
                     try:
-                        payload = await anyio.to_thread.run_sync(
+                        payload = await self._tools.read(
                             functools.partial(
                                 self._run_desktop_search_sync,
                                 **params,
                                 environ=self._environ,
-                            ),
-                            limiter=self._limiter,
+                            )
                         )
                         response = _desktop_jsonrpc_result(request_id, payload)
                     except ValueError:
@@ -585,9 +591,6 @@ class DaemonRuntime:
                         response = _desktop_jsonrpc_error(
                             request_id, JSONRPC_ERROR_SERVER, "Cortex search failed."
                         )
-                    finally:
-                        self.in_flight -= 1
-                        self.last_activity = time.monotonic()
         finally:
             active_scopes.pop(request_key, None)
         if scope.cancelled_caught or response is None:
@@ -749,16 +752,29 @@ class DaemonRuntime:
         sync_deadline = now + SYNC_DRAIN_TIMEOUT_SECONDS
         while self.in_flight > 0 and (
             time.monotonic() < deadline
-            or (self.sync_lock.locked() and time.monotonic() < sync_deadline)
+            or (self._tools.update_running and time.monotonic() < sync_deadline)
         ):
             await asyncio.sleep(MONITOR_INTERVAL_SECONDS)
-        if self.in_flight > 0 and self.sync_lock.locked():
+        if self.in_flight > 0 and self._tools.update_running:
             _LOG.warning("daemon_drain_sync_timeout timeout_s=%s", SYNC_DRAIN_TIMEOUT_SECONDS)
         for scope in list(self._session_scopes):
             scope.cancel()
         pending = list(listener.connections)
         if pending:
             await asyncio.wait(pending, timeout=HANDSHAKE_TIMEOUT_SECONDS)
+
+    async def _release_index_files(self) -> None:
+        """Close the index before the lock is released: purge and reset delete it next.
+
+        A tool call still running after the drain keeps its readers; its process
+        holds the files until it ends.
+        """
+        if self.in_flight > 0:
+            return
+        try:
+            await anyio.to_thread.run_sync(self._close_readers)
+        except Exception as exc:  # noqa: BLE001 -- the process ends next in any case.
+            _LOG.warning("daemon_index_close_failed error=%s", type(exc).__name__)
 
     def _check_monitor_tick(self, last_tick: float) -> float:
         """Detect host sleep/wake jumps, trigger config check, and drain when idle."""
@@ -777,7 +793,11 @@ class DaemonRuntime:
 
     async def main(self) -> int:
         """Serve until a drain is requested; return the process exit code."""
-        listener = Listener(self.address, self.handle)
+        listener = Listener(
+            self.address,
+            self.handle,
+            functools.partial(self.request_drain, "endpoint_lost"),
+        )
         try:
             await listener.start()
         except EndpointForeignError:
@@ -801,6 +821,7 @@ class DaemonRuntime:
             # The interpreter cannot interrupt an import in a thread; let it end.
             with contextlib.suppress(Exception):
                 await preparation
+        await self._release_index_files()
         _LOG.info("daemon_stopped reason=%s", self.stop_reason)
         return EXIT_OK
 

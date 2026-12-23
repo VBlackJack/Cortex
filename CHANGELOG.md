@@ -7,8 +7,56 @@ available in [French](docs/fr/notes-de-version.md) and
 
 ## [Unreleased]
 
+**Upgrade notes.**
+
+- Update your documents after the install (`cortex sync`, or "Update my documents" in Companion): the installer indexes nothing.
+- Until that first complete update, `cortex status` cannot confirm that the index is up to date.
+- Restart your AI tools. They may stay open during the install.
+- A script that reads the answers of the MCP tools must be changed: `cortex_search`, `cortex_list_sections` and `cortex_freshness` now answer with text only (`cortex_freshness` puts its JSON in that text and lists only the files that need an action, 50 at most), and `cortex_sync` answers in sentences (files updated, removed, nothing to do; no passage counts), or `Index update still running` after 40 seconds.
+- `cortex search --json` and `cortex sync --json` keep their contracts.
+- Nothing is rebuilt: the index format does not change, and search keeps working during the update.
+- As before, an update reads every document and computes vectors again only for what changed.
+- Passages that the current settings would no longer index are not shown any more.
+- If your `ingestion.toml` holds `schedule_interval_seconds = 86400`, a daily task downloads every second day: set `72000`.
+
+### Added
+- `cortex status`, with `--json` (contract version 1): says whether the index is up to date, what changed, which files could not be read and what to do next. Every update now leaves a record in the lexical index for it.
+- `cortex_read`, a fifth MCP tool: an AI tool can read the rest of a document from the index, without opening a file.
+- `cortex sections`, `sections add` and `sections remove`, a readable `cortex config`, and `cortex config roots`, `set-root` and `clear-root` without any option.
+- `cortex confluence store-credential` asks for the last day the new token is valid and records it (`--expires` without a terminal), so renewing a token no longer needs a file edit.
+
+### Changed
+- A first run works on an ordinary folder: `cortex setup` asks for the folder, then the AI tools, then indexes, and a new configuration indexes the whole folder. Before, it created a sections configuration that indexed nothing on such a folder and still reported success. A new configuration also excludes `node_modules`, `venv`, `site-packages`, `__pycache__`, `$RECYCLE.BIN` and `System Volume Information`. Existing configurations are not rewritten.
+- `cortex sync` and `cortex search` print a readable result (`--verbose` shows the log lines again). Without `--json`, `cortex search` now exits with 6 for an unknown section, 2 when the index is busy and 1 for another failure. `cortex doctor` shows the problems first, each with its fix (`--all` lists every check). `cortex --help` groups the commands by task.
+- Search answers are shorter and plain text: title, path, part, date, heading and a freshness line, without scores or hashes. They say when the index is old, when the documents folder cannot be reached, and why an answer is empty.
+- The MCP server answers at once. With one server per AI tool, it loads the model on the first search (in our measurements, about 1.1 GB of memory before, about 100 MB at rest now). The shared service, the default of the Windows installer, still loads the model when it starts, now in the background. Searches answer while an update runs, and `cortex_sync` returns after 40 seconds with "Index update still running" instead of blocking.
+- When a document is edited, passages whose text did not change keep their vectors instead of computing them again.
+- The daily Confluence download now runs every day: the default interval is 72000 seconds instead of 86400.
+- The Windows installer upgrades with AI tools open, restores the previous version when something blocks, keeps your settings and index, and names the reason of a failure. Silent installs report exit codes 3, 7 and 20 (see the installation guide).
+- `cortex register` keeps the keys you added to an AI tool entry and no longer waits without limit on a slow client. It reads the comments of the Gemini and VS Code files, as these tools do, and never edits such a file (what to add is printed); a commented file of another tool is reported as invalid JSON. `cortex unregister` asks you to remove the entry by hand from a file with comments.
+- A team profile that lists `included_sections` without `index_whole_folder` now selects sections, even on a configuration that indexed the whole folder. The dry run and the apply say so.
+- `cortex config set --kb-path` refuses a folder that is not a full path or that contains a double quote (exit code 6).
+- `cortex sync --json` has two new error codes, `folder_unreadable` and `vault_empty`, and exits with 1 when the documents folder is empty while the index is not.
+- `cortex init`, `register`, `unregister` and `check` refuse options that belong to another command (exit code 6). For example, use `cortex doctor --json` instead of `cortex register --doctor --json`.
+
+### Fixed
+- A reset (`cortex setup --reset`, or Reset in the installer) deleted everything in the Cortex data folder except the models, your own files and documents kept there included. It now deletes only what Cortex recognizes as its own, keeps the rest and lists it (a file in `models` is kept without being listed), stops the shared service first, and is refused when a documents folder is inside that folder.
+- `cortex purge` deleted whole folders, your own files included: the data folder, the settings folder, a custom index folder and a custom folder of downloaded pages. A second run, or a settings file that could not be read, could delete documents kept inside the data folder. It asked for confirmation without listing anything, and could report as clean a place it could not reach. It now lists what it deletes, keeps and cannot reach, deletes only what Cortex recognizes as its own and then the folders left empty, and stops on an unreadable settings file.
+- An update deleted from the index the content of a folder it could not read, and of a documents folder that was empty (for example the empty folder left by a drive that is not mounted). That content is now kept and the update says which folder to check.
+- An update started from an AI tool after another program had written to the index could damage the vector index. The index is now reopened before writing.
+- Drives that stop answering, refused dates and unreadable settings no longer stop or freeze `cortex doctor`, `cortex sync` or the MCP tools. `config.toml`, `confluence.toml` and `ingestion.toml` may start with a byte order mark.
+- The shared service keeps working after two quick configuration changes or a broken settings file, waits longer for a slow start, and a client only attaches to a service that uses the same settings.
+- `cortex serve` reports invalid settings in one line instead of a traceback, and `cortex profile apply` names the command that stores the Confluence token (it named one that does not exist).
+- `cortex doctor` no longer reports a slow Claude Code as a missing connection, and says what to do when the server answers slowly or the index is locked.
+- Removing the last Confluence source ends cleanly, another collection no longer overwrites the health of a source, and a success dated in the future no longer blocks the next download.
+- The clean-up that follows each Confluence download deleted any older folder among the downloaded pages, also one that Cortex did not create, and with an old download the files that you had saved in it. It now deletes only the pages it downloaded, then the folders left empty, and keeps the rest.
+
+### Security
+- Always open ChromaDB with the embedded implementation and read no `.env` file, so no environment variable or stray file can turn the client into a network client.
+- Record the assessment of five more advisories, in `orjson` and `pillow`, none of which this use reaches ([Ignored vulnerabilities](docs/en/security.md#ignored-vulnerabilities)).
+
 ### Documentation
-- Document the in-place upgrade in the Windows installation guide (EN and FR): quit every MCP client first, because an open client restarts `cortex serve` while the installer closes it, locks `cortex.exe`, and makes a silent install abort with exit code 5 and roll back (measured on the 2026.0909.04 to 2026.1205.00 upgrade).
+- Rewrite the user documentation around the first run, the states of the index, search results, the upgrade, reset and removal, in English and French. The installation guide has an upgrade section: AI tools may stay open.
 
 ## [2026.1205.00] - 2026-12-05
 

@@ -26,6 +26,7 @@ from typing import get_args
 
 import pytest
 
+import cortex_logging
 import indexer
 from confluence_writer.constants import (
     EXIT_ERROR,
@@ -58,7 +59,7 @@ SUBPROCESS_TIMEOUT_SECONDS = 120
 
 @pytest.fixture(autouse=True)
 def _disable_logging_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("cortex_logging.configure_logging", lambda: None)
+    monkeypatch.setattr("cortex_logging.configure_logging", lambda **_kwargs: None)
 
 
 def _report(
@@ -448,7 +449,7 @@ def test_every_recommendation_has_one_human_sentence() -> None:
     assert set(SYNC_RECOMMENDATION_ADVICE) == set(get_args(SyncRecommendation))
 
 
-def test_human_sync_prints_the_recommendation_on_stderr(
+def test_human_sync_prints_the_next_step_after_the_problems(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -458,22 +459,24 @@ def test_human_sync_prints_the_recommendation_on_stderr(
     assert indexer.main([]) == EXIT_ERROR
     captured = capsys.readouterr()
 
-    assert captured.out == ""
     advice = SYNC_RECOMMENDATION_ADVICE["fix_configuration"]
-    assert f"Cortex sync recommendation: {advice}\n" in captured.err
+    assert f"\nNext: {advice[0].lower()}{advice[1:]}\n" in captured.out
+    assert captured.err == ""
 
 
 def test_human_sync_prints_no_recommendation_after_success(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    monkeypatch.setattr(indexer, "sync_report", lambda **_kwargs: _report())
+    report = _report(counters={**_NO_MUTATION_ONE_ERROR, "errors": 0})
+    monkeypatch.setattr(indexer, "sync_report", lambda **_kwargs: report)
 
     assert indexer.main([]) == EXIT_OK
-    assert "Cortex sync recommendation" not in capsys.readouterr().err
+    captured = capsys.readouterr()
+    assert "Next:" not in captured.out + captured.err
 
 
-def test_human_sync_keeps_stdout_empty(
+def test_human_sync_writes_its_result_on_stdout(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -494,7 +497,8 @@ def test_human_sync_keeps_stdout_empty(
     assert indexer.main([]) == EXIT_OK
     captured = capsys.readouterr()
 
-    assert captured.out == ""
+    assert captured.out.startswith("No Markdown or PDF document was found")
+    assert captured.err == ""
     assert calls == [(None, True)]
 
 
@@ -526,6 +530,10 @@ def test_search_main_renders_hits_and_exits_zero(
 
     monkeypatch.setattr(indexer, "warmup_reranker", lambda: None)
     monkeypatch.setattr(indexer, "search", fake_search)
+    monkeypatch.setattr(indexer, "INCLUDED_SECTIONS", frozenset({"knowledge"}))
+    monkeypatch.setattr(indexer, "INDEX_WHOLE_FOLDER", False)
+    monkeypatch.setattr(indexer, "_cli_index_empty", lambda _hits: False)
+    monkeypatch.setattr(indexer, "_cli_search_notices", lambda _hits, _section: ([], ""))
 
     assert (
         indexer.search_main(["alpha", "--section", "knowledge", "--top-k", "3"])
@@ -534,8 +542,7 @@ def test_search_main_renders_hits_and_exits_zero(
     rendered = capsys.readouterr().out
 
     assert calls == [("alpha", "knowledge", 3)]
-    assert "[1] Alpha (dist=0.250)" in rendered
-    assert "Section: knowledge | Intro" in rendered
+    assert rendered == '1 result for "alpha"\n\n1. Alpha\n   Intro\n   alpha body\n'
 
 
 def test_human_sync_exit_code_reports_partial_failures(
@@ -564,7 +571,7 @@ def test_human_sync_exit_code_reports_partial_failures(
     monkeypatch.setattr(indexer, "sync_report", lambda **_kwargs: report)
 
     assert indexer.main([]) == EXIT_ERROR
-    assert capsys.readouterr().out == ""
+    assert capsys.readouterr().out.startswith("Updated 1 file, ")
 
 
 def test_human_sync_exit_code_reports_invalid_section(
@@ -703,26 +710,38 @@ def test_json_exception_funnel_maps_known_failures(
     assert payload["changed"] is False
 
 
+_RETRY_NEXT = SYNC_RECOMMENDATION_ADVICE["retry_sync"]
+_NEXT_RETRY_LINE = f"Next: {_RETRY_NEXT[0].lower()}{_RETRY_NEXT[1:]}\n"
+
+
 @pytest.mark.parametrize(
-    ("error", "expected_code", "advice"),
+    ("error", "expected_code", "expected"),
     [
         pytest.param(
             CortexWriteLockedError("index busy"),
             EXIT_LOCKED,
-            f"Cortex sync recommendation: {SYNC_RECOMMENDATION_ADVICE['retry_sync']}\n",
+            "Another update or a Confluence download is running (Cortex Companion, a "
+            "scheduled update or an AI tool). Nothing was changed.\n"
+            "Next: run cortex sync again in a few minutes\n",
             id="write-lock",
         ),
-        pytest.param(CortexConfigError("bad config"), EXIT_INVALID_INPUT, "", id="config"),
+        pytest.param(
+            CortexConfigError("bad config"),
+            EXIT_INVALID_INPUT,
+            "The index was not updated: bad config\n",
+            id="config",
+        ),
         pytest.param(
             IngestionStorageError("bad generation"),
             EXIT_ERROR,
-            f"Cortex sync recommendation: {SYNC_RECOMMENDATION_ADVICE['retry_sync']}\n",
+            "The index was not updated: bad generation\n" + _NEXT_RETRY_LINE,
             id="storage",
         ),
         pytest.param(
             RuntimeError("boom"),
             EXIT_ERROR,
-            f"Cortex sync recommendation: {SYNC_RECOMMENDATION_ADVICE['retry_sync']}\n",
+            "The index was not updated: it stopped on an unexpected error. "
+            "The details are in the Cortex log.\n" + _NEXT_RETRY_LINE + "Details: {log}\n",
             id="unexpected",
         ),
     ],
@@ -730,7 +749,7 @@ def test_json_exception_funnel_maps_known_failures(
 def test_human_sync_shares_the_exception_funnel(
     error: Exception,
     expected_code: int,
-    advice: str,
+    expected: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -742,8 +761,9 @@ def test_human_sync_shares_the_exception_funnel(
     assert indexer.main([]) == expected_code
     captured = capsys.readouterr()
 
+    log = Path(cortex_logging.CORTEX_LOG_DIR) / cortex_logging.LOG_FILE_NAME
     assert captured.out == ""
-    assert captured.err == f"Cortex sync error: {error}\n{advice}"
+    assert captured.err == expected.replace("{log}", str(log))
 
 
 def test_mcp_sync_survives_ingestion_lock_contention(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -751,9 +771,9 @@ def test_mcp_sync_survives_ingestion_lock_contention(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(server, "_resolve_section", lambda section: (section, None))
 
-    def locked_sync(*_args: object, **_kwargs: object) -> dict[str, int]:
+    def locked_sync(*_args: object, **_kwargs: object) -> object:
         raise IngestionLockedError("busy")
 
-    monkeypatch.setattr(server, "sync", locked_sync)
+    monkeypatch.setattr(indexer, "sync_report", locked_sync)
 
-    assert "Cortex sync locked" in server.cortex_sync()
+    assert server.cortex_sync() == server.SYNC_LOCKED_MESSAGE

@@ -17,23 +17,28 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import importlib
 import json
 import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import tomllib
+import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
+from bounded_process import run_bounded
 from data_home import (
     CortexDataHomeError,
     DataHomeConflictError,
@@ -42,11 +47,14 @@ from data_home import (
     move_legacy_index,
 )
 from dependencies import REQUIRED_PACKAGES
+from folder_guard import is_link, made_by_cortex
 from offline_models import MODEL_CACHE_DIRNAME
 from user_config import (
     CortexConfigError,
+    CortexUserConfig,
     load_user_config,
     local_data_home,
+    new_file_config,
     require_kb_path,
     user_config_path,
     write_user_config_atomic,
@@ -57,6 +65,31 @@ logger = logging.getLogger("cortex.setup")
 SCRIPT_DIR = Path(__file__).parent.resolve()
 SERVER_PY = SCRIPT_DIR / "server.py"
 CORTEX_CONFIG_PATH = user_config_path()
+# The vector index of the data home, and the file an open index keeps held.
+_INDEX_DIRNAME: Final = "chroma_db"
+_INDEX_DATABASE: Final = "chroma.sqlite3"
+_INDEX_IN_USE: Final = (
+    "Nothing of the index or the settings was deleted. A program is using the "
+    "index: close your AI tools, then try again."
+)
+_RESET_UNFINISHED: Final = (
+    "Could not finish the reset: a part of the index may already be deleted. Close "
+    "your AI tools and any program that has this file open, run: cortex daemon stop "
+    "--wait, then try again. Failed path: '{path}'."
+)
+_INDEX_REFUSED: Final = (
+    "Nothing of the index or the settings was deleted. Cannot delete '{path}': "
+    "{reason}. Give your account access to this file, then try again."
+)
+_RESET_REFUSED: Final = (
+    "Could not finish the reset: a part of the index may already be deleted. Cannot "
+    "delete '{path}': {reason}. Give your account access to it, then try again."
+)
+# The Windows errors of a file that another program holds, and of a refused access.
+_SHARING_ERRORS: Final = frozenset({32, 33})
+_ACCESS_DENIED: Final = 5
+# What a held file of these folders holds is no reason to stop a reset.
+_HELD_FILES_STAY: Final = ("logs", "metrics")
 CLIENT_NAMES = (
     "claude-desktop",
     "claude-code",
@@ -68,6 +101,30 @@ CLIENT_NAMES = (
     "windsurf",
     "vscode",
 )
+# Selection keywords of --clients, next to the client names.
+_SELECT_ALL = "all"
+_SELECT_NONE = "none"
+_SELECT_REGISTERED = "registered"
+_CLIENTS_HELP = "all, none, registered (only clients that already have a Cortex entry), "
+# Unregistration refuses `registered`, so its help does not offer it.
+_UNREGISTER_CLIENTS_HELP = "all, none, "
+_NOTHING_REGISTERED = "[OK] No client has a Cortex entry; nothing to {action}."
+# Codex abandons a server that takes longer than 10 s to start unless told otherwise.
+CODEX_STARTUP_TIMEOUT_SECONDS: Final = 60
+_NOT_INSTALLED: Final = "client not installed"
+_IS_WINDOWS = os.name == "nt"
+_NEEDS_TERMINAL: Final = (
+    "cortex init needs a terminal to ask for the folder: run it in one, "
+    "or set CORTEX_KB_PATH."
+)
+# One sentence for the help of each command that has its own options.
+_COMMAND_DESCRIPTIONS: Final = {
+    "cortex init": "Create the Cortex configuration file for your document folder.",
+    "cortex register": "Add Cortex to the AI tools found on this computer.",
+    "cortex unregister": "Remove Cortex from your AI tools without deleting any data.",
+    "cortex check": "Verify the installation and the AI tool entries without changing anything.",
+}
+_NOTHING_WRITTEN_NOTES = ("; Cortex did not write anything.", " Cortex did not write anything.")
 
 
 class _SetupPrompt(str, Enum):
@@ -121,16 +178,17 @@ _SETUP_PROMPT_EXPLANATIONS: Final[dict[_SetupPrompt, _SetupPromptExplanation]] =
         default="yes, which makes documents searchable immediately.",
         consequence=(
             "Choosing no keeps configuration and client registration, and you can build the "
-            "index later with cortex sync, sync.bat, or the cortex_sync MCP tool."
+            "index later with `cortex sync` or the cortex_sync MCP tool."
         ),
     ),
     _SetupPrompt.RESET: _SetupPromptExplanation(
         option="Remove the current Cortex configuration and generated data before setup.",
         default="no, which preserves the current configuration, index, models, and logs.",
         consequence=(
-            "Choosing yes removes Cortex state under %APPDATA%\\Cortex and "
-            "%LOCALAPPDATA%\\Cortex, but keeps the installed model payload in "
-            "%LOCALAPPDATA%\\Cortex\\models and never deletes knowledge-base documents."
+            "Choosing yes deletes config.toml and, in %LOCALAPPDATA%\\Cortex, what "
+            "Cortex recognizes as its own: the index, the logs, the usage figures and "
+            "the downloaded Confluence pages. It keeps the installed model payload, "
+            "the Confluence settings, your documents and any other file."
         ),
     ),
 }
@@ -139,11 +197,31 @@ _TABLE_HEADER_RE = re.compile(r"^\s*\[\s*([^\]]+)\s*\]\s*(?:#.*)?$")
 # standard table "[x]" or an array-of-tables element "[[x]]".
 _TABLE_BOUNDARY_RE = re.compile(r"^\s*\[")
 _CORTEX_TABLE_NAME: Final = "mcp_servers.cortex"
+# A sub-table of the Cortex one: [mcp_servers.cortex.env], [[mcp_servers.cortex.x]].
+_CORTEX_SUBTABLE_RE = re.compile(r"^\s*\[\[?\s*mcp_servers\s*\.\s*cortex\s*\.")
 _TOML_ASSIGNMENT_RE = re.compile(r"^(\s*)(command|args)(\s*=).*$")
+_TOML_BOM: Final = codecs.BOM_UTF8.decode("utf-8")
+# A string, which is kept, or what VS Code also accepts around it: a comment, then
+# a comma before a closing bracket.
+_JSON_STRING = r'("(?:\\.|[^"\\\n])*")'
+_JSON_COMMENT_RE = re.compile(_JSON_STRING + r"|//[^\n]*|/\*.*?\*/", re.DOTALL)
+_JSON_TRAILING_COMMA_RE = re.compile(_JSON_STRING + r"|,(?=\s*[}\]])")
+# The `claude mcp` commands that change its settings.
+_CLAUDE_WRITING_ACTIONS: Final = frozenset({"add", "remove"})
+# What `claude mcp remove` answers when there is nothing to remove. Any other
+# failure is a failure. A second wording is accepted too.
+_CLAUDE_NOT_FOUND_RE = re.compile(
+    r'No (?:MCP server named "cortex"|user-scoped MCP server found with name: "?cortex\b)',
+    re.IGNORECASE,
+)
 
 
 class ClientConfigError(RuntimeError):
     """Raised when a client configuration cannot be changed safely."""
+
+
+class _CommentedFileError(ClientConfigError):
+    """A client file with comments needs a change that Cortex does not make."""
 
 
 @dataclass(frozen=True)
@@ -152,6 +230,8 @@ class ResetResult:
 
     config_removed: bool
     data_home_removed: bool
+    # Files of the logs or the metrics that another program held.
+    held: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -171,6 +251,11 @@ class ClientTarget:
     entry: Mapping[str, Any]
     executable: str | None = None
     detect_path: Path | None = None
+    # TOML keys written when missing and never overwritten.
+    toml_defaults: Mapping[str, Any] = field(default_factory=dict)
+    # What the tool itself reads in its JSON file beyond strict JSON.
+    accepts_comments: bool = False
+    accepts_trailing_commas: bool = False
 
 
 @dataclass(frozen=True)
@@ -240,6 +325,16 @@ def _resolved_entry(python_exe: str) -> dict[str, Any]:
     )
 
 
+def configured_home_value(values: Mapping[str, str]) -> str | None:
+    """Return the profile folder named by the environment, if any.
+
+    Windows programs follow USERPROFILE; HOME is set there by some shells and
+    may point elsewhere, so it only comes second.
+    """
+    first, second = ("USERPROFILE", "HOME") if _IS_WINDOWS else ("HOME", "USERPROFILE")
+    return values.get(first) or values.get(second)
+
+
 def client_registry(
     python_exe: str,
     *,
@@ -249,7 +344,7 @@ def client_registry(
 ) -> dict[str, ClientTarget]:
     """Build the supported-client registry for the current user."""
     values = os.environ if environ is None else environ
-    configured_home = values.get("HOME") or values.get("USERPROFILE")
+    configured_home = configured_home_value(values)
     user_home = (
         Path(configured_home) if home is None and configured_home else Path.home()
     )
@@ -282,6 +377,7 @@ def client_registry(
             config_format="toml-table:mcp_servers.cortex",
             entry=entry,
             executable=which("codex"),
+            toml_defaults={"startup_timeout_sec": CODEX_STARTUP_TIMEOUT_SECONDS},
         ),
         "gemini": ClientTarget(
             name="gemini",
@@ -289,6 +385,7 @@ def client_registry(
             config_format="json",
             entry=entry,
             executable=which("gemini"),
+            accepts_comments=True,
         ),
         "antigravity": ClientTarget(
             name="antigravity",
@@ -323,6 +420,8 @@ def client_registry(
             config_format="json-servers",
             entry=vscode_entry,
             executable=which("code"),
+            accepts_comments=True,
+            accepts_trailing_commas=True,
         ),
     }
 
@@ -345,13 +444,18 @@ def _client_is_detected(target: ClientTarget) -> bool:
     if target.name == "claude-code":
         return target.executable is not None
     config_path = _file_config_path(target)
-    if target.detect_path is not None:
-        return target.detect_path.is_dir() or config_path.exists()
-    return (
-        config_path.exists()
-        or config_path.parent.exists()
-        or target.executable is not None
-    )
+    try:
+        if target.detect_path is not None:
+            return target.detect_path.is_dir() or config_path.exists()
+        return (
+            config_path.exists()
+            or config_path.parent.exists()
+            or target.executable is not None
+        )
+    except OSError:
+        # A location that refuses says nothing: "not installed" would be a guess.
+        # Reading the file then reports the refusal.
+        return True
 
 
 def _json_servers_key(config_format: str) -> str:
@@ -364,15 +468,12 @@ def _json_servers_key(config_format: str) -> str:
 
 
 def _read_json_config(path: Path, key: str = "mcpServers") -> dict[str, Any]:
-    if not path.exists():
-        return {}
     try:
+        if not path.exists():
+            return {}
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
-        raise ClientConfigError(
-            f"Invalid or unreadable JSON at '{path}': {exc}. Fix or restore the "
-            "client configuration, then retry; Cortex did not write anything."
-        ) from exc
+        raise _unreadable_json(path, exc) from exc
     if not text.strip():
         # An existing but empty client file (for example Antigravity's global
         # mcp_config.json before any server is added) is a valid empty config.
@@ -380,30 +481,83 @@ def _read_json_config(path: Path, key: str = "mcpServers") -> dict[str, Any]:
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise ClientConfigError(
-            f"Invalid or unreadable JSON at '{path}': {exc}. Fix or restore the "
-            "client configuration, then retry; Cortex did not write anything."
-        ) from exc
+        raise _unreadable_json(path, exc) from exc
+    return _checked_json_config(data, path, key)
+
+
+def _unreadable_json(path: Path, reason: object) -> ClientConfigError:
+    return ClientConfigError(
+        f"Invalid or unreadable JSON at '{path}': {reason}. Fix or restore the "
+        "client configuration, then retry; Cortex did not write anything."
+    )
+
+
+def _shape_fault(data: object, key: str) -> str | None:
+    """Name the value that keeps `data` from being a client configuration."""
     if not isinstance(data, dict):
-        raise ClientConfigError(
-            f"Invalid JSON root at '{path}': expected an object. Cortex did not "
-            "write anything."
-        )
+        return "JSON root"
     servers = data.get(key)
     if servers is not None and not isinstance(servers, dict):
+        return f"'{key}' value"
+    return None
+
+
+def _checked_json_config(data: object, path: Path, key: str) -> dict[str, Any]:
+    """Return `data` when it has the shape of a client configuration."""
+    fault = _shape_fault(data, key)
+    if fault is not None:
         raise ClientConfigError(
-            f"Invalid '{key}' value at '{path}': expected an object. Cortex "
-            "did not write anything."
+            f"Invalid {fault} at '{path}': expected an object. Cortex did not "
+            "write anything."
         )
-    return data
+    return cast("dict[str, Any]", data)
+
+
+def _read_commented_config(
+    path: Path, key: str, *, trailing_commas: bool
+) -> dict[str, Any] | None:
+    """Read a file with comments, or return None when it holds none.
+
+    A file that is still wrong beside its comments raises, with the line and
+    column of that fault. What is read this way is never written back: the
+    comments would be lost.
+    """
+    text = _readable_text(path)
+    if text is None or not any(m.group(1) is None for m in _JSON_COMMENT_RE.finditer(text)):
+        return None
+    # What is taken out leaves blanks, so that positions stay those of the file.
+    bare = _JSON_COMMENT_RE.sub(
+        lambda m: m.group(1) or re.sub(r"[^\n]", " ", m.group(0)), text
+    )
+    if trailing_commas:
+        bare = _JSON_TRAILING_COMMA_RE.sub(lambda m: m.group(1) or " ", bare)
+    try:
+        data = json.loads(bare)
+    except json.JSONDecodeError as exc:
+        raise _unreadable_json(path, exc) from exc
+    fault = _shape_fault(data, key)
+    if fault is not None:
+        raise _unreadable_json(path, f"invalid {fault}, expected an object")
+    return cast("dict[str, Any]", data)
+
+
+def _is_registered_entry(current: object, entry: Mapping[str, Any]) -> bool:
+    """True when `current` starts the same server as `entry`."""
+    return (
+        isinstance(current, Mapping)
+        and isinstance(current.get("args"), list)
+        and current.get("command") == entry.get("command")
+        and current["args"] == list(entry.get("args", []))
+    )
 
 
 def _read_toml_config(path: Path) -> tuple[str, dict[str, Any]]:
-    if not path.exists():
-        return "", {}
     try:
+        if not path.exists():
+            return "", {}
+        # The text keeps a byte order mark, so that a rewrite can put it back.
         text = path.read_bytes().decode("utf-8")
-        data = tomllib.loads(text)
+        data = tomllib.loads(text.removeprefix(_TOML_BOM))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ClientConfigError(
             f"Invalid or unreadable TOML at '{path}': {exc}. Fix or restore the "
@@ -436,6 +590,7 @@ def _replace_atomically(path: Path, content: bytes) -> Path | None:
     path.parent.mkdir(parents=True, exist_ok=True)
     backup: Path | None = None
     temporary: Path | None = None
+    replaced = False
     try:
         if path.exists():
             backup = _backup_path(path)
@@ -452,19 +607,42 @@ def _replace_atomically(path: Path, content: bytes) -> Path | None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
+        replaced = True
         return backup
     finally:
         if temporary is not None and temporary.exists():
             temporary.unlink()
+        if not replaced and backup is not None:
+            _discard_backup(backup)
+
+
+def _discard_backup(backup: Path) -> None:
+    """Remove the copy made for a write that did not happen.
+
+    It may hold access tokens, and one more would be left by each attempt. The
+    copy carries the read-only attribute of its source, cleared first.
+    """
+    with suppress(OSError):
+        backup.chmod(stat.S_IREAD | stat.S_IWRITE)
+        backup.unlink()
 
 
 def _json_with_entry(
     config: dict[str, Any], entry: Mapping[str, Any], key: str = "mcpServers"
 ) -> bytes | None:
-    servers = config.setdefault(key, {})
-    if servers.get("cortex") == dict(entry):
+    servers = config.get(key)
+    if servers is None:
+        servers = config[key] = {}
+    existing = servers.get("cortex")
+    updated = dict(existing) if isinstance(existing, dict) else {}
+    for name, value in entry.items():
+        # The command line and the transport type are ours; anything else the
+        # user tuned (timeout, env, disabled...) is kept.
+        if name in ("command", "args", "type") or name not in updated:
+            updated[name] = value
+    if existing == updated:
         return None
-    servers["cortex"] = dict(entry)
+    servers["cortex"] = updated
     return (json.dumps(config, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
 
 
@@ -482,24 +660,49 @@ def _toml_value(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _trailing_comment(line: str) -> str:
+    """Return the comment ending an assignment whose value fits on the line.
+
+    A "#" opens a comment only when what precedes it is already a whole
+    assignment: inside a string or an array, it is not.
+    """
+    for match in re.finditer("#", line):
+        head = line[: match.start()]
+        try:
+            tomllib.loads(head)
+        except tomllib.TOMLDecodeError:
+            continue
+        return line[len(head.rstrip()) :]
+    return ""
+
+
 def _toml_with_entry(
     text: str,
     parsed: dict[str, Any],
     entry: Mapping[str, Any],
     *,
     path: Path,
+    defaults: Mapping[str, Any] | None = None,
 ) -> bytes | None:
     servers = parsed.get("mcp_servers", {})
     existing = servers.get("cortex") if isinstance(servers, dict) else None
-    if isinstance(existing, dict) and all(
+    current = existing if isinstance(existing, dict) else {}
+    missing = {
+        key: value for key, value in (defaults or {}).items() if key not in current
+    }
+    entry_is_current = isinstance(existing, dict) and all(
         existing.get(key) == value for key, value in entry.items()
-    ):
+    )
+    if entry_is_current and not missing:
         return None
 
     lines = text.splitlines(keepends=True)
     header_index, end_index = _cortex_table_bounds(lines)
 
     if header_index is None:
+        if entry_is_current:
+            # Correct entry in a form that cannot be extended in place.
+            return None
         if existing is not None:
             raise ClientConfigError(
                 f"The Cortex entry in '{path}' uses an unsupported inline or dotted "
@@ -514,14 +717,19 @@ def _toml_with_entry(
             "[mcp_servers.cortex]" + newline
             + f"command = {_toml_value(entry['command'])}" + newline
             + f"args = {_toml_value(entry['args'])}" + newline
+            + "".join(
+                f"{key} = {_toml_value(value)}{newline}" for key, value in missing.items()
+            )
         )
         return _verified_toml_rewrite(
-            parsed, text + separator + block, dict(entry), path=path
+            parsed, text + separator + block, {**entry, **missing}, path=path
         )
 
     newline = "\r\n" if any(line.endswith("\r\n") for line in lines) else "\n"
     found: set[str] = set()
-    for index in range(header_index + 1, end_index):
+    # A correct command line is not rewritten, only completed.
+    rewritable = range(0) if entry_is_current else range(header_index + 1, end_index)
+    for index in rewritable:
         raw = lines[index].rstrip("\r\n")
         match = _TOML_ASSIGNMENT_RE.match(raw)
         if not match:
@@ -536,21 +744,30 @@ def _toml_with_entry(
         if not lines[index].endswith(("\n", "\r")):
             ending = ""
         lines[index] = (
-            f"{match.group(1)}{key}{match.group(3)} {_toml_value(entry[key])}{ending}"
+            f"{match.group(1)}{key}{match.group(3)} {_toml_value(entry[key])}"
+            f"{_trailing_comment(raw)}{ending}"
         )
         found.add(key)
 
     insertions = [
         f"{key} = {_toml_value(entry[key])}{newline}"
         for key in ("command", "args")
-        if key not in found
+        if key not in found and not entry_is_current
     ]
     if insertions and end_index > header_index + 1 and not lines[end_index - 1].endswith(
         ("\n", "\r")
     ):
         lines[end_index - 1] += newline
     lines[end_index:end_index] = insertions
-    expected = {**(existing if isinstance(existing, dict) else {}), **entry}
+    if missing:
+        # Right after the header: the one position that cannot fall inside a
+        # multi-line value.
+        if not lines[header_index].endswith(("\n", "\r")):
+            lines[header_index] += newline
+        lines[header_index + 1 : header_index + 1] = [
+            f"{key} = {_toml_value(value)}{newline}" for key, value in missing.items()
+        ]
+    expected = {**current, **entry, **missing}
     return _verified_toml_rewrite(parsed, "".join(lines), expected, path=path)
 
 
@@ -566,22 +783,56 @@ def _toml_without_entry(
         return None
 
     lines = text.splitlines(keepends=True)
-    header_index, end_index = _cortex_table_bounds(lines)
+    regions = _cortex_regions(lines)
 
-    if header_index is None:
-        raise ClientConfigError(
-            f"The Cortex entry in '{path}' uses an unsupported inline or dotted "
-            "TOML form. Convert it to [mcp_servers.cortex], then retry; Cortex "
-            "did not write anything."
-        )
+    if not regions:
+        raise _unremovable_entry(path)
 
-    # Blank lines before the next table are separators, not Cortex settings.
-    # Preserve them byte-for-byte with the surrounding user configuration.
-    content_end = end_index
-    while content_end > header_index + 1 and not lines[content_end - 1].strip():
-        content_end -= 1
-    del lines[header_index:content_end]
+    for start, end in reversed(regions):
+        # Blank lines and comments before the next table belong to what follows.
+        # Preserve them byte-for-byte with the surrounding user configuration.
+        content_end = end
+        while content_end > start + 1 and (
+            not lines[content_end - 1].strip()
+            or lines[content_end - 1].lstrip().startswith("#")
+        ):
+            content_end -= 1
+        del lines[start:content_end]
     return _verified_toml_rewrite(parsed, "".join(lines), None, path=path)
+
+
+def _is_cortex_header(line: str) -> bool:
+    match = _TABLE_HEADER_RE.match(line.rstrip("\r\n"))
+    if match and match.group(1).strip() == _CORTEX_TABLE_NAME:
+        return True
+    return _CORTEX_SUBTABLE_RE.match(line) is not None
+
+
+def _cortex_regions(lines: Sequence[str]) -> list[tuple[int, int]]:
+    """Return the line ranges of the Cortex table and of its sub-tables.
+
+    Neighbouring Cortex tables form one range, which ends where another opens.
+    """
+    regions: list[tuple[int, int]] = []
+    start: int | None = None
+    for index, line in enumerate(lines):
+        if not _TABLE_BOUNDARY_RE.match(line):
+            continue
+        if _is_cortex_header(line):
+            start = index if start is None else start
+        elif start is not None:
+            regions.append((start, index))
+            start = None
+    if start is not None:
+        regions.append((start, len(lines)))
+    return regions
+
+
+def _unremovable_entry(path: Path) -> ClientConfigError:
+    return ClientConfigError(
+        f"The Cortex entry in '{path}' has a form that Cortex cannot remove. "
+        "Remove it by hand, then retry; Cortex did not write anything."
+    )
 
 
 def _cortex_table_bounds(lines: Sequence[str]) -> tuple[int | None, int]:
@@ -628,6 +879,8 @@ def _verified_toml_rewrite(
     try:
         updated = tomllib.loads(rendered)
     except tomllib.TOMLDecodeError as exc:
+        if expected_cortex is None:
+            raise _unremovable_entry(path) from exc
         raise ClientConfigError(
             f"Cortex could not produce a valid update of '{path}': {exc}. The file "
             "was left unchanged; edit the Cortex entry by hand, then retry."
@@ -639,6 +892,8 @@ def _verified_toml_rewrite(
         _without_cortex_table(updated) != _without_cortex_table(original)
         or actual_cortex != expected
     ):
+        if expected_cortex is None:
+            raise _unremovable_entry(path)
         raise ClientConfigError(
             f"Updating '{path}' would change TOML content outside "
             f"[{_CORTEX_TABLE_NAME}]. The file was left unchanged; edit the Cortex "
@@ -652,25 +907,110 @@ def _prepare_file_target(target: ClientTarget) -> bytes | None:
     config_path = _file_config_path(target)
     if target.config_format in ("json", "json-servers"):
         key = _json_servers_key(target.config_format)
-        return _json_with_entry(
-            _read_json_config(config_path, key), target.entry, key
-        )
+        try:
+            config = _read_json_config(config_path, key)
+        except ClientConfigError as exc:
+            if not target.accepts_comments:
+                raise
+            commented = _read_commented_config(
+                config_path, key, trailing_commas=target.accepts_trailing_commas
+            )
+            if commented is None:
+                raise
+            servers = commented.get(key) or {}
+            if _is_registered_entry(servers.get("cortex"), target.entry):
+                return None
+            # The member alone: braces pasted beside other servers break the file.
+            entry = json.dumps({"cortex": dict(target.entry)}, ensure_ascii=False)[1:-1]
+            action = (
+                'Replace the command and args of the "cortex" entry'
+                if "cortex" in servers
+                else "Add this"
+            )
+            raise _CommentedFileError(
+                f"Cortex does not edit a file with comments: '{config_path}'. "
+                f"{action} under \"{key}\": {entry}. Cortex did not write anything."
+            ) from exc
+        return _json_with_entry(config, target.entry, key)
     if target.config_format.startswith("toml-table:"):
         text, parsed = _read_toml_config(config_path)
-        return _toml_with_entry(text, parsed, target.entry, path=config_path)
+        body = text.removeprefix(_TOML_BOM)
+        return _with_mark_of(
+            text,
+            _toml_with_entry(
+                body,
+                parsed,
+                target.entry,
+                path=config_path,
+                defaults=target.toml_defaults,
+            ),
+        )
     raise ClientConfigError(f"Unsupported client format: {target.config_format}")
 
 
 def _prepare_file_unregistration(target: ClientTarget) -> bytes | None:
     """Parse and render removal of only the Cortex entry."""
     config_path = _file_config_path(target)
-    if target.config_format in ("json", "json-servers"):
-        key = _json_servers_key(target.config_format)
-        return _json_without_entry(_read_json_config(config_path, key), key)
-    if target.config_format.startswith("toml-table:"):
-        text, parsed = _read_toml_config(config_path)
-        return _toml_without_entry(text, parsed, path=config_path)
+    try:
+        if target.config_format in ("json", "json-servers"):
+            key = _json_servers_key(target.config_format)
+            try:
+                config = _read_json_config(config_path, key)
+            except ClientConfigError as exc:
+                # "Already unregistered" and "remove by hand" hold whether or not
+                # the tool reads comments, so every file is read tolerantly here.
+                try:
+                    commented = _read_commented_config(
+                        config_path, key, trailing_commas=True
+                    )
+                except ClientConfigError:
+                    if target.accepts_comments:
+                        raise
+                    raise exc from None
+                if commented is None:
+                    raise
+                if "cortex" not in (commented.get(key) or {}):
+                    return None
+                raise _CommentedFileError(
+                    f"Cortex does not edit a file with comments: '{config_path}'. "
+                    "Remove the Cortex entry by hand. Cortex did not write anything."
+                ) from exc
+            return _json_without_entry(config, key)
+        if target.config_format.startswith("toml-table:"):
+            text, parsed = _read_toml_config(config_path)
+            body = text.removeprefix(_TOML_BOM)
+            return _with_mark_of(
+                text, _toml_without_entry(body, parsed, path=config_path)
+            )
+    except _CommentedFileError:
+        raise
+    except ClientConfigError:
+        if _cannot_hold_cortex(config_path):
+            return None
+        raise
     raise ClientConfigError(f"Unsupported client format: {target.config_format}")
+
+
+def _with_mark_of(original: str, content: bytes | None) -> bytes | None:
+    """Put the byte order mark of the original text back in front of a rewrite."""
+    if content is None or not original.startswith(_TOML_BOM):
+        return content
+    return codecs.BOM_UTF8 + content
+
+
+def _readable_text(path: Path) -> str | None:
+    """Return the text of a settings file, or None when it cannot be read as text."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return None
+    # A file in UTF-16 without a mark decodes, with a NUL between the letters.
+    return None if "\0" in text else text
+
+
+def _cannot_hold_cortex(path: Path) -> bool:
+    text = _readable_text(path)
+    return text is not None and "cortex" not in text.casefold()
 
 
 def _register_file_target(target: ClientTarget, content: bytes | None) -> ClientResult:
@@ -709,17 +1049,30 @@ def _run_claude(
         [executable, *args],
         capture_output=True,
         text=True,
+        # Claude writes UTF-8; the Windows code page cannot read every user name.
+        encoding="utf-8",
+        errors="replace",
         timeout=30,
     )
 
 
-def _register_claude_code(target: ClientTarget, runner: Runner) -> ClientResult:
+def _register_claude_code(
+    target: ClientTarget, runner: Runner, *, explicit: bool = True
+) -> ClientResult:
     expected = [str(target.entry["command"]), *map(str, target.entry["args"])]
     current = _run_claude(target, ["mcp", "get", "cortex"], runner=runner)
     combined = current.stdout + current.stderr
     if current.returncode == 0:
         if all(value in combined for value in expected):
             return ClientResult(target.name, "OK", "already registered at user scope")
+        if not explicit:
+            return ClientResult(
+                target.name,
+                "SKIP",
+                "a different user-scope Cortex entry was left unchanged; inspect it "
+                "with `claude mcp get cortex`, remove it with `claude mcp remove "
+                "--scope user cortex`, then run `cortex register --clients claude-code`",
+            )
         return ClientResult(
             target.name,
             "FAIL",
@@ -747,15 +1100,16 @@ def _register_claude_code(target: ClientTarget, runner: Runner) -> ClientResult:
 
 
 def _unregister_claude_code(target: ClientTarget, runner: Runner) -> ClientResult:
-    current = _run_claude(target, ["mcp", "get", "cortex"], runner=runner)
-    if current.returncode != 0:
-        return ClientResult(target.name, "OK", "already unregistered at user scope")
+    # No `mcp get` first: it starts the server, and it fails for other reasons
+    # than a missing entry.
     removed = _run_claude(
         target,
         ["mcp", "remove", "--scope", "user", "cortex"],
         runner=runner,
     )
     if removed.returncode != 0:
+        if _CLAUDE_NOT_FOUND_RE.search(removed.stdout + removed.stderr):
+            return ClientResult(target.name, "OK", "already unregistered at user scope")
         detail = (removed.stderr or removed.stdout).strip() or "unknown Claude CLI error"
         return ClientResult(target.name, "FAIL", f"claude mcp remove failed: {detail}")
     logger.info("Unregistered Cortex from Claude Code at user scope")
@@ -767,9 +1121,15 @@ def _unregister_claude_code(target: ClientTarget, runner: Runner) -> ClientResul
     )
 
 
+def client_result_label(result: ClientResult) -> str:
+    """Return the human label of one client outcome."""
+    if result.status == "SKIP" and result.message == _NOT_INSTALLED:
+        return "SKIP not installed"
+    return result.status
+
+
 def _format_result(result: ClientResult) -> str:
-    label = result.status if result.status != "SKIP" else "SKIP not installed"
-    return f"[{label}] {result.client}: {result.message}"
+    return f"[{client_result_label(result)}] {result.client}: {result.message}"
 
 
 def parse_client_selection(value: str | None, registry: Mapping[str, ClientTarget]) -> list[str]:
@@ -777,17 +1137,98 @@ def parse_client_selection(value: str | None, registry: Mapping[str, ClientTarge
     if value is None:
         return [name for name, target in registry.items() if _client_is_detected(target)]
     requested = [item.strip().lower() for item in value.split(",") if item.strip()]
-    if requested == ["none"]:
+    if requested == [_SELECT_NONE]:
         return []
-    if requested == ["all"]:
+    if requested == [_SELECT_ALL]:
         return list(registry)
     unknown = sorted(set(requested) - set(registry))
     if unknown:
         raise ClientConfigError(
             f"Unknown client(s): {', '.join(unknown)}. Choose from: "
-            f"{', '.join(CLIENT_NAMES)}, all, or none."
+            f"{', '.join(registry)}, all, or none."
         )
     return list(dict.fromkeys(requested))
+
+
+def _has_cortex_entry(target: ClientTarget, runner: Runner) -> bool:
+    if target.name == "claude-code":
+        current = _run_claude(target, ["mcp", "get", "cortex"], runner=runner)
+        return current.returncode == 0
+    return _entry_from_file(target) is not None
+
+
+def _registered_clients(
+    registry: Mapping[str, ClientTarget], runner: Runner
+) -> tuple[list[str], dict[str, ClientResult]]:
+    """Return the clients holding a Cortex entry, and those that could not say."""
+    selected: list[str] = []
+    unknown: dict[str, ClientResult] = {}
+    for name, target in registry.items():
+        if not _client_is_detected(target):
+            continue
+        try:
+            if _has_cortex_entry(target, runner):
+                selected.append(name)
+        except (ClientConfigError, OSError, subprocess.SubprocessError) as exc:
+            selected.append(name)
+            unknown[name] = _skipped_client(target, exc)
+    return selected, unknown
+
+
+def _skipped_client(target: ClientTarget, error: Exception) -> ClientResult:
+    """Describe one client left untouched while the others are processed."""
+    if isinstance(error, _CommentedFileError):
+        # Setup cuts a long line: one instruction, and no entry to read halfway.
+        return ClientResult(
+            target.name,
+            "SKIP",
+            "the file has comments, so Cortex does not edit it. Run "
+            f"`cortex register --clients {target.name}` to see the entry to write by hand.",
+        )
+    reason = str(error)
+    for note in _NOTHING_WRITTEN_NOTES:
+        reason = reason.replace(note, ".")
+    reason = f"{reason.rstrip('.')}."
+    location = target.config_path or "the Claude CLI user scope"
+    # A command that writes may have written before the time limit stopped it.
+    outcome = (
+        "may not have been updated"
+        if isinstance(error, subprocess.TimeoutExpired)
+        and not _CLAUDE_WRITING_ACTIONS.isdisjoint(error.cmd)
+        else "was left unchanged"
+    )
+    return ClientResult(
+        target.name,
+        "SKIP",
+        f"{location} {outcome}: {reason} After the repair, run "
+        f"`cortex register --clients {target.name}`.",
+    )
+
+
+def _register_target(
+    target: ClientTarget, runner: Runner, *, explicit: bool
+) -> ClientResult:
+    """Register one client, reading its file again just before writing it.
+
+    The AI tool may have saved a setting since the preflight, during the Claude
+    CLI call for instance: preparing from the present bytes keeps it.
+    """
+    try:
+        if target.name == "claude-code":
+            return _register_claude_code(target, runner, explicit=explicit)
+        try:
+            content = _prepare_file_target(target)
+        except ClientConfigError as exc:
+            if explicit:
+                raise
+            return _skipped_client(target, exc)
+        return _register_file_target(target, content)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if explicit:
+            return ClientResult(target.name, "FAIL", str(exc))
+        return _skipped_client(target, exc)
+    except (ClientConfigError, subprocess.SubprocessError) as exc:
+        return ClientResult(target.name, "FAIL", str(exc))
 
 
 def register_clients(
@@ -797,19 +1238,34 @@ def register_clients(
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
     which: Callable[[str], str | None] = shutil.which,
-    runner: Runner = subprocess.run,
+    runner: Runner = run_bounded,
     quiet: bool = False,
 ) -> list[ClientResult]:
-    """Register Cortex after fail-closed preflight of all selected files."""
+    """Register Cortex after a preflight of all selected files.
+
+    Clients named explicitly are all or nothing: one unreadable file aborts
+    before any write. Otherwise (default, ``all``, ``registered``) the client
+    that cannot be changed is skipped and the others are registered.
+    """
     registry = client_registry(
         python_exe, environ=environ, home=home, which=which
     )
-    selected = parse_client_selection(clients, registry)
+    keyword = None if clients is None else clients.strip().lower()
+    explicit = keyword not in (None, _SELECT_ALL, _SELECT_REGISTERED)
+    skipped: dict[str, ClientResult] = {}
+    if keyword == _SELECT_REGISTERED:
+        selected, skipped = _registered_clients(registry, runner)
+    else:
+        selected = parse_client_selection(clients, registry)
     if not quiet:
         print("\n=== Cortex client registration ===")
     if not selected:
         if not quiet:
-            print("[SKIP not installed] No supported clients detected.")
+            print(
+                _NOTHING_REGISTERED.format(action="update")
+                if keyword == _SELECT_REGISTERED
+                else "[SKIP not installed] No supported clients detected."
+            )
         return []
     if not quiet:
         for name in selected:
@@ -817,35 +1273,34 @@ def register_clients(
             destination = target.config_path or "Claude CLI user scope"
             print(f"  - {name}: {destination}")
 
-    prepared: dict[str, bytes | None] = {}
     results: list[ClientResult] = []
-    try:
-        for name in selected:
-            target = registry[name]
-            if not _client_is_detected(target):
-                results.append(ClientResult(name, "SKIP", "client not installed"))
-            elif target.config_path is not None:
-                prepared[name] = _prepare_file_target(target)
-    except ClientConfigError as exc:
-        failure = ClientResult(name, "FAIL", str(exc))
-        if not quiet:
-            print(_format_result(failure))
-            print("[FAIL] Registration aborted before any client configuration was written.")
-        return [failure]
+    for name in selected:
+        target = registry[name]
+        if name in skipped:
+            results.append(skipped[name])
+        elif not _client_is_detected(target):
+            results.append(ClientResult(name, "SKIP", _NOT_INSTALLED))
+        elif target.config_path is not None:
+            try:
+                # A check only: the bytes written are prepared just before.
+                _prepare_file_target(target)
+            except ClientConfigError as exc:
+                if not explicit:
+                    results.append(_skipped_client(target, exc))
+                    continue
+                failure = ClientResult(name, "FAIL", str(exc))
+                if not quiet:
+                    print(_format_result(failure))
+                    print(
+                        "[FAIL] Registration aborted before any client "
+                        "configuration was written."
+                    )
+                return [failure]
 
     for name in selected:
         if any(result.client == name for result in results):
             continue
-        target = registry[name]
-        try:
-            result = (
-                _register_claude_code(target, runner)
-                if target.name == "claude-code"
-                else _register_file_target(target, prepared[name])
-            )
-        except (ClientConfigError, OSError, subprocess.SubprocessError) as exc:
-            result = ClientResult(name, "FAIL", str(exc))
-        results.append(result)
+        results.append(_register_target(registry[name], runner, explicit=explicit))
     if not quiet:
         for result in results:
             print(_format_result(result))
@@ -884,7 +1339,7 @@ def unregister_clients(
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
     which: Callable[[str], str | None] = shutil.which,
-    runner: Runner = subprocess.run,
+    runner: Runner = run_bounded,
 ) -> list[ClientResult]:
     """Remove only Cortex MCP entries while preserving every other setting."""
     registry = client_registry(python_exe, environ=environ, home=home, which=which)
@@ -932,25 +1387,137 @@ def _guard_reset_paths(config_path: Path, data_home: Path) -> tuple[Path, Path]:
 
 
 def _is_linked_directory(path: Path) -> bool:
-    is_junction = getattr(path, "is_junction", lambda: False)
-    return path.is_symlink() or is_junction()
+    return is_link(path)
 
 
-def _reset_data_home(data_target: Path) -> bool:
+def _held_by_a_program(error: OSError) -> bool:
+    return getattr(error, "winerror", None) in _SHARING_ERRORS
+
+
+def _reason(error: OSError) -> str:
+    return str(error.strerror or error).rstrip(".")
+
+
+def _unfinished(path: object, error: OSError) -> str:
+    """Say why a reset stopped once something may already be gone."""
+    # Without a Windows error nobody knows better than to look for a program.
+    if getattr(error, "winerror", None) is None or _held_by_a_program(error):
+        return _RESET_UNFINISHED.format(path=path)
+    return _RESET_REFUSED.format(path=path, reason=_reason(error))
+
+
+def _delete(path: Path, remove: Callable[[Path], object]) -> None:
+    """Delete one entry of Cortex, clearing a read-only mark that stops it.
+
+    The mark of a link, or of what it leads to, is never touched.
+    """
+    cleared: set[str] = set()
+    while True:
+        try:
+            remove(path)
+            return
+        except OSError as exc:
+            # A folder deleted whole names the file that stopped it.
+            marked = str(exc.filename or path)
+            if (
+                getattr(exc, "winerror", None) != _ACCESS_DENIED
+                or marked in cleared
+                or _is_linked_directory(Path(marked))
+            ):
+                raise
+            cleared.add(marked)
+            with suppress(OSError):
+                Path(marked).chmod(stat.S_IREAD | stat.S_IWRITE)
+
+
+def _delete_or_leave(
+    path: Path,
+    remove: Callable[[Path], object],
+    data_target: Path,
+    held: list[Path],
+) -> bool:
+    """Delete one entry, leaving a log or a metrics file that a program holds."""
+    try:
+        _delete(path, remove)
+    except OSError as exc:
+        if not (
+            _held_by_a_program(exc)
+            and any(path.is_relative_to(data_target / name) for name in _HELD_FILES_STAY)
+        ):
+            raise
+        held.append(path)
+        return False
+    return True
+
+
+def _delete_index_databases(
+    data_target: Path, keep: Sequence[str], also: Sequence[Path]
+) -> bool:
+    """Delete every database of a vector index before anything else.
+
+    A program that has an index open holds this file, so a refusal of the first
+    one leaves the index and the settings as they were.
+    """
+    databases = [path for path in also if path.name == _INDEX_DATABASE]
+    folder = data_target / _INDEX_DIRNAME
+    kept = os.path.normcase(_INDEX_DIRNAME) in map(os.path.normcase, keep)
+    if not (kept or _is_linked_directory(folder)):
+        databases.insert(0, folder / _INDEX_DATABASE)
+    removed = False
+    for database in databases:
+        try:
+            _delete(database, Path.unlink)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            if removed:
+                raise CortexConfigError(_unfinished(database, exc)) from exc
+            if _held_by_a_program(exc):
+                raise CortexConfigError(_INDEX_IN_USE) from exc
+            raise CortexConfigError(
+                _INDEX_REFUSED.format(path=database, reason=_reason(exc))
+            ) from exc
+        removed = True
+    return removed
+
+
+def _reset_data_home(
+    data_target: Path,
+    held: list[Path],
+    keep: Sequence[str] = (),
+    also: Sequence[Path] = (),
+    emptied: Sequence[Path] = (),
+) -> bool:
     """Remove generated state but keep the installer-owned model payload.
 
-    Returns whether anything was removed. The data home itself is removed only
-    when nothing remains in it.
+    Only the files Cortex writes and what the caller names are removed: a folder
+    never goes because of its name. Returns whether anything was removed. The data
+    home itself is removed only when nothing remains in it. A link is removed,
+    never entered. ``held`` receives the files that a program kept.
     """
-    removed = False
-    for child in data_target.iterdir():
-        if child.name == MODEL_CACHE_DIRNAME:
-            continue
-        if child.is_dir() and not _is_linked_directory(child):
-            shutil.rmtree(child)
+    removed = _delete_index_databases(data_target, keep, also)
+    spared = {os.path.normcase(name) for name in (MODEL_CACHE_DIRNAME, *keep)}
+    targets = [
+        child
+        for child in data_target.iterdir()
+        if made_by_cortex(child.name)
+        and os.path.normcase(child.name) not in spared
+        and (_is_linked_directory(child) or not child.is_dir())
+    ]
+    for child in (*targets, *also):
+        # The link test comes first: asking a target that refuses raises.
+        if _is_linked_directory(child):
+            remove: Callable[[Path], object] = Path.unlink
+        elif child.is_dir():
+            remove = shutil.rmtree
+        elif child.exists():
+            remove = Path.unlink
         else:
-            child.unlink()
-        removed = True
+            continue
+        removed = _delete_or_leave(child, remove, data_target, held) or removed
+    for folder in emptied:
+        if not _is_linked_directory(folder) and folder.is_dir() and not any(folder.iterdir()):
+            removed = _delete_or_leave(folder, Path.rmdir, data_target, held) or removed
     if not any(data_target.iterdir()):
         data_target.rmdir()
         removed = True
@@ -962,8 +1529,16 @@ def reset_user_state(
     config_path: Path | None = None,
     data_home: Path | None = None,
     environ: Mapping[str, str] | None = None,
+    keep: Sequence[str] = (),
+    also: Sequence[Path] = (),
+    emptied: Sequence[Path] = (),
 ) -> ResetResult:
-    """Delete only Cortex's generated state, never the knowledge-base folder."""
+    """Delete only Cortex's generated state, never the knowledge-base folder.
+
+    ``keep`` names further entries of the data home to leave in place, ``also``
+    lists files of Cortex that lie inside one of them, and ``emptied`` the folders
+    to remove when nothing is left in them.
+    """
     values = dict(os.environ if environ is None else environ)
     config_target, data_target = _guard_reset_paths(
         user_config_path(values) if config_path is None else Path(config_path),
@@ -988,32 +1563,77 @@ def reset_user_state(
 
     data_home_removed = False
     config_removed = False
+    held: list[Path] = []
     try:
         if data_target.exists():
-            data_home_removed = _reset_data_home(data_target)
+            data_home_removed = _reset_data_home(data_target, held, keep, also, emptied)
         if config_target.exists() or config_target.is_symlink():
             config_target.unlink()
             config_removed = True
     except OSError as exc:
-        raise CortexConfigError(
-            "Could not reset Cortex configuration and generated index. Close all AI "
-            f"clients using Cortex, then retry. Failed path: '{exc.filename or 'unknown'}'."
-        ) from exc
+        raise CortexConfigError(_unfinished(exc.filename or "unknown", exc)) from exc
     return ResetResult(
         config_removed=config_removed,
         data_home_removed=data_home_removed,
+        held=tuple(held),
     )
 
 
+def full_folder_path(text: str) -> str:
+    """Return the one place a folder typed in this terminal names."""
+    return os.path.abspath(os.path.expanduser(text))
+
+
+def resolve_new_config(
+    environ: Mapping[str, str], *, config_path: Path
+) -> CortexUserConfig:
+    """Resolve the configuration a new file would hold, without writing anything.
+
+    Nothing of a present ``config_path`` is read; it only names the file in the
+    messages.
+    """
+    absent = config_path.with_name(f"{config_path.name}.{uuid.uuid4().hex}.absent")
+    try:
+        loaded = load_user_config(path=absent, environ=environ, script_dir=SCRIPT_DIR)
+    except CortexConfigError as exc:
+        raise CortexConfigError(str(exc).replace(str(absent), str(config_path))) from exc
+    return new_file_config(loaded, environ)
+
+
+def create_section_folders(
+    config: CortexUserConfig, environ: Mapping[str, str]
+) -> bool:
+    """Create the folders of the sections chosen for a new configuration."""
+    if environ.get("CORTEX_INDEX_MODE", "").strip().lower() != "sections":
+        return False
+    kb_root = Path(require_kb_path(config.kb_path))
+    for section in sorted(config.included_sections):
+        try:
+            (kb_root / section).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise CortexConfigError(
+                f"The folder of the section '{section}' cannot be created: {exc}. "
+                "Nothing was deleted."
+            ) from exc
+    return True
+
+
 def init_user_config(
-    path: Path = CORTEX_CONFIG_PATH,
+    path: Path | None = None,
     environ: dict[str, str] | None = None,
     input_fn: Callable[[str], str] = input,
     *,
     output_fn: OutputFn = print,
     assume_yes: bool = False,
+    require_folder: bool = False,
 ) -> bool:
-    """Create schema-v1 user config atomically without overwriting."""
+    """Create schema-v1 user config atomically without overwriting.
+
+    ``path`` defaults to the present ``CORTEX_CONFIG_PATH``. With
+    ``require_folder``, a folder that does not exist is refused and nothing is
+    written.
+    """
+    path = CORTEX_CONFIG_PATH if path is None else path
     if path.exists():
         print(f"[OK] Cortex user config already exists: {path}")
         return False
@@ -1027,13 +1647,16 @@ def init_user_config(
             "Cannot initialize Cortex config without kb_path. Set "
             "CORTEX_KB_PATH or provide a path interactively."
         )
+    kb_path = full_folder_path(kb_path)
+    if require_folder and not Path(kb_path).is_dir():
+        raise CortexConfigError(
+            f"The folder '{kb_path}' does not exist. Nothing was written."
+        )
     values["CORTEX_KB_PATH"] = kb_path
-    config = load_user_config(path=path, environ=values, script_dir=SCRIPT_DIR)
-    sections_mode = values.get("CORTEX_INDEX_MODE", "").strip().lower() == "sections"
-    if sections_mode:
-        kb_root = Path(require_kb_path(config.kb_path))
-        for section in sorted(config.included_sections):
-            (kb_root / section).mkdir(parents=True, exist_ok=True)
+    config = new_file_config(
+        load_user_config(path=path, environ=values, script_dir=SCRIPT_DIR), values
+    )
+    sections_mode = create_section_folders(config, values)
     created = write_user_config_atomic(path, config)
     if created:
         print(f"[OK] Created Cortex user config: {path}")
@@ -1047,7 +1670,7 @@ def init_user_config(
 
 def offer_legacy_data_migration(
     *,
-    config_path: Path = CORTEX_CONFIG_PATH,
+    config_path: Path | None = None,
     script_dir: Path = SCRIPT_DIR,
     environ: Mapping[str, str] | None = None,
     input_fn: Callable[[str], str] = input,
@@ -1055,7 +1678,7 @@ def offer_legacy_data_migration(
 ) -> bool:
     """Offer an explicit atomic move from the repository to the data home."""
     config = load_user_config(
-        path=config_path,
+        path=CORTEX_CONFIG_PATH if config_path is None else config_path,
         environ=environ,
         script_dir=script_dir,
     )
@@ -1107,7 +1730,8 @@ def _prompt_client_selection(
         default_clients="detected clients only (press Enter)",
     )
     answer = input_fn(
-        "MCP clients [detected/all/none/name,...] (default: detected): "
+        f"MCP clients [detected/all/none/registered/{','.join(CLIENT_NAMES)}] "
+        "(default: detected): "
     ).strip()
     return None if not answer or answer.casefold() == "detected" else answer
 
@@ -1176,6 +1800,9 @@ def check_user_config() -> bool:
     except (CortexConfigError, CortexDataHomeError) as exc:
         print(f"[FAIL] Cortex user config: {exc}")
         return False
+    except OSError as exc:
+        print(f"[FAIL] Cortex user config: a location it names cannot be reached: {exc}")
+        return False
     print(f"[OK] Cortex user config: {CORTEX_CONFIG_PATH}")
     print(f"     kb_path: {kb_path}")
     print(f"     chroma_path: {config.chroma_path}")
@@ -1187,7 +1814,17 @@ def _entry_from_file(target: ClientTarget) -> Mapping[str, Any] | None:
     config_path = _file_config_path(target)
     if target.config_format in ("json", "json-servers"):
         key = _json_servers_key(target.config_format)
-        config = _read_json_config(config_path, key)
+        try:
+            config = _read_json_config(config_path, key)
+        except ClientConfigError:
+            if not target.accepts_comments:
+                raise
+            commented = _read_commented_config(
+                config_path, key, trailing_commas=target.accepts_trailing_commas
+            )
+            if commented is None:
+                raise
+            config = commented
         servers = config.get(key, {})
     else:
         _, config = _read_toml_config(config_path)
@@ -1200,14 +1837,18 @@ def _validate_entry_paths(entry: Mapping[str, Any] | None) -> str | None:
         return "Cortex MCP entry is missing"
     command = entry.get("command")
     args = entry.get("args")
-    if not isinstance(command, str) or not Path(command).is_file():
-        return f"Server command does not exist: {command!r}"
-    if not isinstance(args, list) or not args or not isinstance(args[0], str):
-        return "server argument is missing"
-    if args == ["serve"]:
-        return None
-    if not Path(args[0]).is_file():
-        return f"server.py does not exist: {args[0]!r}"
+    try:
+        if not isinstance(command, str) or not Path(command).is_file():
+            return f"Server command does not exist: {command!r}"
+        if not isinstance(args, list) or not args or not isinstance(args[0], str):
+            return "server argument is missing"
+        # The server ignores anything after "serve".
+        if args[0] == "serve":
+            return None
+        if not Path(args[0]).is_file():
+            return f"server.py does not exist: {args[0]!r}"
+    except OSError as exc:
+        return f"The server cannot be checked: {exc}"
     return None
 
 
@@ -1218,11 +1859,19 @@ def check_clients(
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
     which: Callable[[str], str | None] = shutil.which,
-    runner: Runner = subprocess.run,
+    runner: Runner = run_bounded,
 ) -> list[ClientResult]:
     """Validate registration and stored executable paths for selected clients."""
     registry = client_registry(python_exe, environ=environ, home=home, which=which)
-    selected = parse_client_selection(clients, registry)
+    registered_only = (
+        clients is not None and clients.strip().lower() == _SELECT_REGISTERED
+    )
+    selected = (
+        # A client that cannot say is checked too, so that its fault is reported.
+        _registered_clients(registry, runner)[0]
+        if registered_only
+        else parse_client_selection(clients, registry)
+    )
     results: list[ClientResult] = []
     for name in selected:
         target = registry[name]
@@ -1257,7 +1906,11 @@ def check_clients(
         print(_format_result(result))
         results.append(result)
     if not selected:
-        print("[SKIP not installed] No supported clients detected.")
+        print(
+            _NOTHING_REGISTERED.format(action="check")
+            if registered_only
+            else "[SKIP not installed] No supported clients detected."
+        )
     return results
 
 
@@ -1283,52 +1936,118 @@ def run_check(
     return 1
 
 
+def _clients_help(prog: str) -> str:
+    keywords = _UNREGISTER_CLIENTS_HELP if prog.endswith("unregister") else _CLIENTS_HELP
+    return (
+        f"{keywords}or a comma-separated list of {', '.join(CLIENT_NAMES)} "
+        "(default: detected clients)"
+    )
+
+
 def build_parser(prog: str = "cortex register") -> argparse.ArgumentParser:
-    """Build the client setup and registration parser shared with surface proofs."""
-    parser = argparse.ArgumentParser(prog=prog, description="Cortex MCP setup helper")
-    parser.add_argument(
-        "--python", default=None, help="Python executable (default: current interpreter)"
+    """Build the parser of one setup command, shared with surface proofs.
+
+    ``cortex init``, ``register``, ``unregister`` and ``check`` each accept their
+    own options only. Any other ``prog`` (a direct run of this file) gets all.
+    """
+    description = _COMMAND_DESCRIPTIONS.get(prog)
+    complete = description is None
+    parser = argparse.ArgumentParser(
+        prog=prog, description=description or "Cortex MCP setup helper"
     )
-    parser.add_argument(
-        "--clients",
-        default=None,
-        help="all, none, or a comma-separated list (default: detected clients)",
+    parser.set_defaults(
+        python=None,
+        clients=None,
+        check=False,
+        init=False,
+        unregister=False,
+        migrate_data=False,
+        doctor=False,
+        json=False,
+        yes=False,
     )
-    parser.add_argument(
-        "--check", action="store_true", help="Validate without modifying anything"
-    )
-    parser.add_argument(
-        "--init", action="store_true", help="Create per-user Cortex config"
-    )
-    parser.add_argument(
+
+    def mode(flag: str, command: str, text: str) -> None:
+        # The dispatcher adds the flag of its own command, which help hides.
+        if complete or prog == command:
+            parser.add_argument(
+                flag, action="store_true", help=text if complete else argparse.SUPPRESS
+            )
+
+    if complete or prog != "cortex init":
+        parser.add_argument(
+            "--python", help="Python executable (default: current interpreter)"
+        )
+        parser.add_argument("--clients", help=_clients_help(prog))
+    mode("--check", "cortex check", "Validate without modifying anything")
+    mode("--init", "cortex init", "Create per-user Cortex config")
+    mode(
         "--unregister",
-        action="store_true",
-        help="Remove Cortex MCP entries without deleting user data",
+        "cortex unregister",
+        "Remove Cortex MCP entries without deleting user data",
     )
-    parser.add_argument(
-        "--migrate-data",
-        action="store_true",
-        help="Offer migration of a legacy repository-local Chroma index",
-    )
-    parser.add_argument(
-        "--doctor",
-        action="store_true",
-        help="Run layered strictly read-only support diagnostics",
-    )
-    parser.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit the doctor or register report as stable JSON",
-    )
-    parser.add_argument(
-        "--yes",
-        action="store_true",
-        help=(
-            "Non-interactive: no prompts. Requires CORTEX_KB_PATH for --init and "
-            "never moves a legacy index (use --migrate-data explicitly)."
-        ),
-    )
+    if complete or prog == "cortex register":
+        parser.add_argument(
+            "--migrate-data",
+            action="store_true",
+            help="Offer migration of a legacy repository-local Chroma index",
+        )
+        parser.add_argument(
+            "--json",
+            action="store_true",
+            help=(
+                "Emit the doctor or register report as stable JSON"
+                if complete
+                else "Emit the report as stable JSON (with --yes)"
+            ),
+        )
+    if complete:
+        parser.add_argument(
+            "--doctor",
+            action="store_true",
+            help="Run layered strictly read-only support diagnostics",
+        )
+    if prog != "cortex check":
+        parser.add_argument(
+            "--yes",
+            action="store_true",
+            help=(
+                "Non-interactive: no prompts. Requires CORTEX_KB_PATH for --init and "
+                "never moves a legacy index (use --migrate-data explicitly)."
+                if complete
+                else {
+                    "cortex init": "Ask nothing; the folder comes from CORTEX_KB_PATH",
+                    "cortex register": "Ask nothing and never move a legacy index",
+                    "cortex unregister": "Ask nothing",
+                }[prog]
+            ),
+        )
     return parser
+
+
+def _closed_input(_prompt: str) -> str:
+    raise EOFError
+
+
+def _init_from_command(
+    input_fn: Callable[[str], str], output_fn: OutputFn, *, assume_yes: bool
+) -> None:
+    """Run ``init``, which needs a folder that exists and someone to name it."""
+    if input_fn is input:
+        if sys.stdin is None:
+            input_fn = _closed_input
+        elif not sys.stdin.isatty():
+            # A piped path is still read; the guidance and prompt are for a person.
+            input_fn, output_fn = lambda _prompt: input(), lambda _message: None
+    try:
+        init_user_config(
+            input_fn=input_fn,
+            output_fn=output_fn,
+            assume_yes=assume_yes,
+            require_folder=True,
+        )
+    except EOFError as exc:
+        raise CortexConfigError(_NEEDS_TERMINAL) from exc
 
 
 def main(
@@ -1362,11 +2081,7 @@ def main(
                 doctor_args.append("--json")
             raise SystemExit(doctor_main(doctor_args))
         if args.init:
-            init_user_config(
-                input_fn=input_fn,
-                output_fn=output_fn,
-                assume_yes=args.yes,
-            )
+            _init_from_command(input_fn, output_fn, assume_yes=args.yes)
             raise SystemExit(0)
         if args.migrate_data:
             offer_legacy_data_migration(input_fn=input_fn, output_fn=output_fn)

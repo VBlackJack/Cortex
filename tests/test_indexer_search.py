@@ -22,11 +22,21 @@ import pytest
 
 import indexer
 from config import SEARCH_HYBRID_CANDIDATES
+from console_report import SearchAsked, SearchFacts, render_search
 
 
 @pytest.fixture(autouse=True)
 def isolated_reranker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(indexer, "warmup_reranker", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def existing_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The collections are stubs: an index exists, and every path of theirs is served."""
+    monkeypatch.setattr(indexer, "index_exists", lambda: True)
+    monkeypatch.setattr(indexer, "INDEX_WHOLE_FOLDER", True)
+    monkeypatch.setattr(indexer, "EXCLUDED_DIRS", frozenset())
+    monkeypatch.setattr(indexer, "EXCLUDE_FILES", frozenset())
 
 
 class Collection:
@@ -360,12 +370,15 @@ def test_search_renderer_escapes_characters_a_cp1252_console_lacks() -> None:
         }
     ]
 
-    indexer._render_search_hits(hits, indexer._lossless_console(stream))
+    result = render_search(SearchAsked("note", None, None, 5), hits, SearchFacts(), width=80)
+    indexer._lossless_console(stream).write(result.text + "\n")
 
     stream.flush()
-    rendered = buffer.getvalue().decode("cp1252")
-    assert "[1] Note \\U0001f9e0 (dist=0.500)" in rendered
-    assert "corps \\u2192 emoji \\U0001f600..." in rendered
+    rendered = buffer.getvalue().decode("cp1252").replace("\r\n", "\n")
+    assert "1. Note \\U0001f9e0\n" in rendered
+    assert "corps \\u2192 emoji \\U0001f600\n" in rendered
+    assert "0.500" not in rendered
+    assert "..." not in rendered
 
 
 def test_hybrid_search_skips_chroma_get_for_vector_known_lexical_hits(

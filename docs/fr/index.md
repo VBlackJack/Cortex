@@ -9,14 +9,14 @@ interne sans consommer inutilement leur fenêtre de contexte.
 
 ## Modèle mental
 
-Cortex est le bibliothécaire de ta base de connaissance : il a tout lu et
+Cortex est le bibliothécaire de votre base de connaissance : il a tout lu et
 retrouve les bons passages même quand la question est formulée autrement que
-dans le texte d'origine. La recherche est sémantique (par sens, pas par
-mot-clé), en français comme en anglais, grâce au modèle ONNX multilingue
+dans le texte d'origine. La recherche combine le sens et les mots
+exacts, en français comme en anglais. Le sens vient du modèle ONNX multilingue
 `paraphrase-multilingual-MiniLM-L12-v2`.
 
 L'index vectoriel (ChromaDB), l'index lexical (SQLite FTS5) et le traitement
-Cortex restent sur ton poste. Le writer Confluence optionnel ne télécharge que
+Cortex restent sur votre poste. Le writer Confluence optionnel ne télécharge que
 les espaces explicitement autorisés. Cortex n'envoie pas le contenu de la base ;
 le client MCP peut toutefois transmettre au modèle les passages qu'il a
 demandés, selon sa propre politique.
@@ -30,9 +30,10 @@ demandés, selon sa propre politique.
   builds PyInstaller locaux et artefacts de release.
 - [Installation](setup.md) : prérequis, installation éditable de développement depuis un
   clone, connexion des clients MCP (Claude, Codex, Gemini).
-- [Guide d'utilisation](user-guide.md) : indexation et sync, recherche, les
-  quatre outils MCP, le doctor, les logs.
-- [FAQ](faq.md) : installation, données locales, sync, diagnostic et sécurité.
+- [Guide d'utilisation](user-guide.md) : commandes, mise à jour, recherche, les
+  cinq outils MCP, le doctor, les logs.
+- [FAQ](faq.md) : connecter un outil d'IA, documents à jour, mise à jour en échec,
+  recherche sans résultat, données locales.
 - [Notes de version](notes-de-version.md) : changements visibles par version et
   avis sur l'historique publié.
 - [Configuration](configuration.md) : `config.toml`, variables

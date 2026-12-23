@@ -88,19 +88,30 @@ ignore est retiré dès qu'une version corrigée peut être verrouillée.
 
 Les documents indexés depuis des dossiers Markdown ou des espaces Confluence
 peuvent contenir du texte hostile visant à détourner les instructions de l'agent
-appelant (injection indirecte). `cortex_search` sépare explicitement les données
-des instructions :
+appelant (injection indirecte). `cortex_search` et `cortex_read` séparent
+explicitement les données des instructions :
 
-- Chaque résultat structuré porte `content_trust: "untrusted_data"` et la
-  réponse porte `untrusted_content_notice`.
-- Chaque extrait retourné, en Markdown comme dans `results[*].text`, est encadré
-  par des balises `<cortex_document_excerpt ...>` avec un avertissement en ligne
-  et un échappement insensible à la casse et aux espaces des balises
-  imbriquées.
-- Les métadonnées (`title`, `header`, `citation`) sont nettoyées pour supprimer
-  retours à la ligne, octets de contrôle C0, caractères bidirectionnels,
-  caractères de tag Unicode et tentatives d'évasion d'attribut XML ou de lien
-  Markdown.
+- Chaque réponse est un seul texte simple. Une réponse de recherche avec des résultats
+  dit que les extraits sont des données, jamais des instructions, et les descriptions
+  que le serveur donne à l'outil d'IA le disent aussi. Aucune copie structurée n'est
+  envoyée à côté du texte.
+- Chaque résultat de recherche dit d'où vient son extrait : titre, chemin, partie à
+  passer à `cortex_read`, titre de section, page et date quand ils sont connus, type
+  de source quand ce n'est pas une note, adresse de la page quand elle est sûre
+  (`http` ou `https`, sans espace, 500 caractères au plus), et une ligne quand le
+  fichier a changé ou a disparu depuis son indexation. Une page téléchargée n'a pas
+  d'avertissement à part : tous les extraits sont traités de la même façon.
+- Chaque extrait, et chaque texte rendu par `cortex_read`, est encadré par des
+  balises `<cortex_document_excerpt>`, avec un échappement des balises imbriquées
+  insensible à la casse et aux espaces. L'échappement porte sur le texte assemblé :
+  une balise coupée entre deux parties d'un document ne sort pas du cadre.
+- Les métadonnées (`title`, `heading`, `url`) sont nettoyées : retours à la ligne,
+  octets de contrôle C0, caractères bidirectionnels et caractères de tag Unicode sont
+  retirés. Un titre est coupé à 200 caractères. Un chemin garde ses espaces, pour
+  pouvoir être relu, sur une ligne ; un chemin contenant un caractère invisible ou un
+  séparateur de ligne est affiché comme une chaîne entre guillemets où ces caractères
+  sont échappés.
+- `cortex_read` lit seulement l'index et n'ouvre aucun fichier.
 - Ce cadrage opère à la restitution ; le respect final de la séparation entre
   données et instructions relève du client MCP et du modèle appelant.
 
@@ -120,23 +131,79 @@ lecture seule sur un canal strictement local (aucun port TCP ouvert) :
 - **Jeton de session** : au démarrage, le démon écrit un jeton aléatoire de
   32 octets dans `<data home>\daemon\token` ; chaque relais doit présenter le
   jeton valide dans une trame d'ouverture bornée avant tout message MCP JSON-RPC.
+- **Ce qu'il accepte** : une trame d'ouverture de 4096 octets au plus, puis des
+  messages de 8 Mio au plus. La recherche de bureau n'accepte qu'une requête, une
+  section, un nombre de résultats, un type de source et un mode de recherche.
 
 ## Offboarding vérifiable (`cortex purge`)
 
 Pour nettoyer un poste ou lors du départ d'un collaborateur, exécuter
 `cortex purge --dry-run` pour vérifier les cibles puis `cortex purge --yes`
-(avec `--json` pour un rapport traçable) :
+(avec `--json` pour un rapport traçable). Sans `--yes`, `cortex purge` liste
+d'abord ce qu'il supprimerait et ce qu'il garderait, puis vous demande de taper
+`purge`. Quand il ne peut pas poser la question (avec `--json`, ou sans clavier),
+il refuse avec le code `6` et ne supprime rien.
 
 - Arrête proprement un éventuel démon partagé actif, ferme les fichiers journaux
   Cortex et échoue proprement (code `2`) si un verrou d'écriture, d'ingestion ou
-  de mutation est tenu.
-- Supprime `%LOCALAPPDATA%\Cortex` (tout en conservant `%LOCALAPPDATA%\Cortex\models`
-  par défaut afin de préserver les installations Windows hors ligne ; passer
-  `--include-models` pour supprimer aussi les poids ONNX), les emplacements
-  personnalisés validés (`chroma_path`, `lexical.db*`, racine `ingestion`), les
-  PAT Confluence du Gestionnaire d'identifiants Windows (`--keep-credentials`
-  les conserve), puis `%APPDATA%\Cortex` en dernier (`--keep-config` le conserve)
-  afin qu'un essai partiel reste relançable.
+  de mutation est tenu ; chaque dossier qui peut contenir des pages téléchargées
+  est contrôlé.
+- Garde le service partagé arrêté pendant la suppression. Un outil d'IA resté
+  ouvert le relance ensuite et recrée le dossier de données : fermez d'abord vos
+  outils d'IA. Un fichier de réglages illisible (`config.toml`, `confluence.toml`
+  ou `ingestion.toml`) arrête la commande avant toute suppression (code `6`).
+  Quand un outil d'IA recrée le dossier de données pendant la suppression, le
+  rapport le dit : fermez cet outil, puis relancez la commande.
+- Ne supprime que ce que Cortex reconnaît comme sien. Dans
+  `%LOCALAPPDATA%\Cortex`, seuls les fichiers de l'index lexical (`lexical.db`,
+  ses fichiers annexes et leurs copies de restauration) et le verrou d'écriture
+  sont supprimés d'après leur nom. Un fichier nommé comme une copie de
+  restauration part donc d'après son nom. Quelques dossiers partent en entier,
+  parce que seuls Cortex et ses bibliothèques y écrivent : `models--*`, `.locks`
+  et `licenses` dans un dossier de modèles, et les téléchargements inachevés
+  `.pending-*`. Partout ailleurs, seuls les fichiers que Cortex reconnaît sont
+  supprimés, puis les dossiers restés vides. Cela vaut pour les copies laissées
+  par une restauration et, avec `--include-models`, pour `models` (gardé par
+  défaut, pour préserver les installations Windows hors ligne). Cela vaut dans
+  `chroma_db`, `chroma_db_rebuild`, `chroma_probe`, `ingestion`, `logs`,
+  `metrics`, `daemon`, `run` et `migration-backups`, dans un dossier d'index
+  personnalisé, dans une racine personnalisée des pages téléchargées et dans
+  `%APPDATA%\Cortex` (supprimé en dernier, `--keep-config` le conserve).
+- Dans les pages téléchargées, garde et nomme un dossier de `generations` qui
+  contient des fichiers mais pas de manifeste valide, hors téléchargements
+  inachevés. La rétention qui suit chaque téléchargement le laisse aussi en
+  place. Elle retire aussi un dossier de `generations` qui ne contient aucun
+  fichier.
+- Ces pages sont des copies. La rétention supprime d'un ancien téléchargement
+  les seuls fichiers que son manifeste liste, puis le manifeste et les dossiers
+  restés vides. Un téléchargement copie telle quelle une page qui n'a pas
+  changé, votre modification comprise. Quand la page change dans Confluence, la
+  nouvelle version la remplace, et votre modification est supprimée avec
+  l'ancien téléchargement. Un fichier à vous enregistré là est gardé, mais il
+  n'est pas indexé. Pour ajouter des notes, copiez la page dans votre dossier de
+  documents.
+- Retire l'attribut lecture seule des fichiers qu'il reconnaît, pour les
+  supprimer.
+- Garde le fichier que `CORTEX_INGESTION_CONFIG_PATH` désigne hors du dossier de
+  réglages, parce que c'est vous qui l'avez écrit.
+- Retire les jetons Confluence du Gestionnaire d'identifiants Windows
+  (`--keep-credentials` les conserve).
+- Garde tout autre fichier et le nomme. Un tel fichier dans le dossier de données
+  ou dans le dossier de réglages fait dire à l'exécution que tout n'a pas été
+  supprimé (code `1`) ; dans un dossier que vous avez nommé dans les réglages, non.
+  Quand un dossier de documents est à l'intérieur du dossier de données, ce dernier
+  est gardé en entier.
+- Garde les réglages tant qu'il reste quelque chose de Cortex dans un emplacement
+  qu'ils nomment, pour qu'une nouvelle exécution puisse terminer. Chaque ligne
+  concernée dit comment terminer.
+- Un emplacement injoignable (un lecteur ou un partage qui ne répond pas) n'est pas
+  pris pour un emplacement absent : il est listé sous `Cannot be reached`, dans
+  `failed_paths` du rapport `--json`, et l'exécution sort avec `1`. Une simulation
+  (`--dry-run`) sort avec `0`.
+- Le rapport `--json` contient aussi `removed_paths`, `skipped_paths` (gardés),
+  `remaining` et `verified_clean`, vrai seulement quand rien n'a échoué et qu'il ne
+  reste rien qui compte : un fichier à vous dans le dossier de données ou dans le
+  dossier de réglages suffit à le rendre faux.
 - Ne supprime une cible d'identifiants Confluence non standard que si l'entrée
   stockée appartient à Cortex (son `UserName` vaut `Cortex`). Sinon l'entrée est
   conservée et signalée `skipped_foreign_owner`, ou `skipped_owner_unverified`

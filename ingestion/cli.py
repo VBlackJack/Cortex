@@ -82,7 +82,7 @@ def _retry_policy(settings: IngestionSettings) -> RetryPolicy:
     )
 
 
-def _failed_health(
+def _failed_report(
     storage: IngestionStorage,
     *,
     now: datetime,
@@ -91,7 +91,7 @@ def _failed_health(
     auth_expires_at: datetime | None = None,
 ) -> SourceHealth:
     previous = storage.load_health()
-    health = SourceHealth(
+    return SourceHealth(
         schema_version=SCHEMA_VERSION,
         source_kind=storage.source_kind,
         last_attempt_at=now,
@@ -104,6 +104,23 @@ def _failed_health(
         counts=HealthCounts(),
         selection_fingerprint=(None if previous is None else previous.selection_fingerprint),
         scope_summaries=() if previous is None else previous.scope_summaries,
+    )
+
+
+def _failed_health(
+    storage: IngestionStorage,
+    *,
+    now: datetime,
+    error_code: str,
+    action_required: str,
+    auth_expires_at: datetime | None = None,
+) -> SourceHealth:
+    health = _failed_report(
+        storage,
+        now=now,
+        error_code=error_code,
+        action_required=action_required,
+        auth_expires_at=auth_expires_at,
     )
     storage.write_health(health)
     return health
@@ -144,6 +161,7 @@ def execute_scheduled_attempt(
 
     try:
         with source_sync_lock(storage, timeout_seconds=settings.lock_timeout_seconds):
+            storage.purge_pending_generations()
             credential_check = None
             if credential_reader is not None:
                 if credential_target is None or auth_expires_at is None:
@@ -256,7 +274,8 @@ def execute_scheduled_attempt(
                 )
             return result
     except IngestionLockedError:
-        health = _failed_health(
+        # Reported, never written: the health file belongs to the running collection.
+        health = _failed_report(
             storage,
             now=observed_at,
             error_code=ERROR_LOCKED,

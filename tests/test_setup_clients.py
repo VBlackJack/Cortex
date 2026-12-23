@@ -427,7 +427,7 @@ def test_unregistration_failure_does_not_block_other_clients(tmp_path: Path) -> 
         json.dumps({"mcpServers": {"cortex": {"command": "old"}}}),
         encoding="utf-8",
     )
-    codex.write_text("not = valid = toml", encoding="utf-8")
+    codex.write_text("cortex = valid = toml", encoding="utf-8")
 
     results = _unregister(tmp_path, "codex,claude-desktop")
     updated = json.loads(claude.read_text(encoding="utf-8"))
@@ -435,7 +435,7 @@ def test_unregistration_failure_does_not_block_other_clients(tmp_path: Path) -> 
     assert [result.status for result in results] == ["FAIL", "OK"]
     assert results[1].changed
     assert "cortex" not in updated["mcpServers"]
-    assert codex.read_text(encoding="utf-8") == "not = valid = toml"
+    assert codex.read_text(encoding="utf-8") == "cortex = valid = toml"
 
 
 def test_absent_client_is_clean_skip(tmp_path: Path) -> None:
@@ -500,6 +500,10 @@ def test_claude_code_unregistration_uses_user_scope_and_is_idempotent(
                 "" if state["registered"] else "missing",
             )
         assert command[1:6] == ["mcp", "remove", "--scope", "user", "cortex"]
+        if not state["registered"]:
+            return setup_config.subprocess.CompletedProcess(
+                command, 1, "", 'No MCP server named "cortex" in user scope'
+            )
         state["registered"] = False
         return setup_config.subprocess.CompletedProcess(command, 0, "removed", "")
 
@@ -513,7 +517,8 @@ def test_claude_code_unregistration_uses_user_scope_and_is_idempotent(
             "claude-code", "OK", "already unregistered at user scope"
         )
     ]
-    assert sum(call[1:3] == ["mcp", "remove"] for call in calls) == 1
+    # The removal is asked for directly each time, never after `mcp get`.
+    assert [call[1:3] for call in calls] == [["mcp", "remove"], ["mcp", "remove"]]
 
 
 def test_check_reports_entry_and_valid_paths(tmp_path: Path) -> None:

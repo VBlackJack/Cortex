@@ -15,6 +15,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from mcp_answers import shown_path
 from untrusted_content import (
     EXCERPT_INLINE_WARNING,
     EXCERPT_TAG_NAME,
@@ -109,3 +112,19 @@ def test_is_safe_markdown_uri_allows_only_http_https_without_userinfo() -> None:
     assert is_safe_markdown_uri("https://user:pass@wiki.test/x") is False
     assert is_safe_markdown_uri("https://@wiki.test/x") is False
     assert is_safe_markdown_uri("") is False
+
+
+@pytest.mark.parametrize("preserve_newlines", [True, False])
+def test_the_c1_controls_are_removed_and_nel_ends_a_line(preserve_newlines: bool) -> None:
+    every_other = "".join(chr(code) for code in range(0x80, 0xA0) if code != 0x85)
+    value = f"a{every_other}b\x85c\xa0d"
+
+    cleaned = strip_stealth_controls(value, preserve_newlines=preserve_newlines)
+
+    end = "\n" if preserve_newlines else " "
+    assert cleaned == f"ab{end}c\xa0d"
+    assert sanitize_inline_metadata(value) == "ab c d"
+
+
+def test_a_path_to_give_back_keeps_its_c1_characters() -> None:
+    assert shown_path("notes/l\x92index\x1b.md") == '"notes/l\\u0092index\\u001b.md"'

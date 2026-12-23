@@ -20,8 +20,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 from packaging.version import Version
 
 from _version import __version__
@@ -36,6 +38,14 @@ _PUBLISH_SCRIPT = _ROOT / "scripts" / "mcp_registry_publish.sh"
 _DEV_LOCK = _ROOT / "requirements-dev.lock"
 _MODEL_LOCK = _ROOT / "requirements-model.lock"
 _WORKFLOW_DIRECTORY = _ROOT / ".github" / "workflows"
+_PEER_STEP_ID = "peer"
+_PEER_CHECKOUT_NAME = "Checkout the peer contract"
+_GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Cortex tests",
+    "GIT_AUTHOR_EMAIL": "tests@users.noreply.github.com",
+    "GIT_COMMITTER_NAME": "Cortex tests",
+    "GIT_COMMITTER_EMAIL": "tests@users.noreply.github.com",
+}
 
 
 def _find_gnu_bash() -> str:
@@ -311,6 +321,92 @@ def test_every_runner_job_has_a_timeout() -> None:
             if "uses" in job:
                 continue
             assert isinstance(job.get("timeout-minutes"), int), f"{name}:{job_name}"
+
+
+def _interop_steps() -> list[dict[str, object]]:
+    import yaml
+
+    workflow = yaml.safe_load((_WORKFLOW_DIRECTORY / "interop.yml").read_text("utf-8"))
+    steps: list[dict[str, object]] = workflow["jobs"]["contracts"]["steps"]
+    return steps
+
+
+def test_peer_checkout_uses_the_revision_chosen_before_it() -> None:
+    steps = _interop_steps()
+    ids = [step.get("id") for step in steps]
+    names = [step.get("name") for step in steps]
+    chooser = ids.index(_PEER_STEP_ID)
+    checkout = names.index(_PEER_CHECKOUT_NAME)
+
+    assert chooser < checkout
+    options = steps[checkout]["with"]
+    assert isinstance(options, dict)
+    assert options["ref"] == f"${{{{ steps.{_PEER_STEP_ID}.outputs.ref }}}}"
+    assert "${{" not in str(steps[chooser]["run"])
+
+
+@pytest.mark.parametrize(
+    ("requested", "branch", "peer", "expected"),
+    [
+        pytest.param("v1.2.3", "paired", "peer", "v1.2.3", id="requested-wins"),
+        pytest.param("", "paired", "peer", "paired", id="same-name"),
+        pytest.param("", "absent", "peer", "main", id="no-such-branch"),
+        pytest.param("", "paired", "missing", None, id="unreachable"),
+    ],
+)
+def test_peer_revision_step(
+    tmp_path: Path, requested: str, branch: str, peer: str, expected: str | None
+) -> None:
+    # A surrounding git hook exports GIT_DIR and friends, which would redirect these commands.
+    environment = {
+        key: value for key, value in os.environ.items() if not key.startswith("GIT_")
+    }
+    environment.update(_GIT_IDENTITY)
+    repository = tmp_path / "peer"
+    for arguments in (
+        ["init", "--initial-branch=main", str(repository)],
+        ["-C", str(repository), "commit", "--allow-empty", "-m", "seed"],
+        ["-C", str(repository), "branch", "paired"],
+    ):
+        subprocess.run(
+            ["git", *arguments],
+            env=environment,
+            capture_output=True,
+            check=True,
+            timeout=SUBPROCESS_TIMEOUT_SECONDS,
+        )
+    script = tmp_path / "choose_peer.py"
+    run = next(step for step in _interop_steps() if step.get("id") == _PEER_STEP_ID)["run"]
+    script.write_text(str(run), encoding="utf-8")
+    output = tmp_path / "output.txt"
+    summary = tmp_path / "summary.txt"
+    environment.update(
+        REQUESTED=requested,
+        BRANCH=branch,
+        PEER_REPOSITORY=str(tmp_path / peer),
+        GITHUB_OUTPUT=str(output),
+        GITHUB_STEP_SUMMARY=str(summary),
+    )
+
+    completed = subprocess.run(
+        [sys.executable, str(script)],
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=SUBPROCESS_TIMEOUT_SECONDS,
+    )
+
+    if expected is None:
+        assert completed.returncode != 0
+        assert "does not appear to be a git repository" in completed.stderr
+        assert not output.exists()
+        return
+    assert completed.returncode == 0, completed.stderr
+    assert output.read_text(encoding="utf-8") == f"ref={expected}\n"
+    line = f"Peer revision: {tmp_path / peer} {expected}"
+    assert line in summary.read_text(encoding="utf-8")
+    assert line in completed.stdout
 
 
 def test_release_signing_material_and_notes_are_contained() -> None:

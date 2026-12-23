@@ -20,10 +20,11 @@ numériques `occurred_at_epoch_ms` et `updated_at_epoch_ms`. L'index SQLite FTS5
 dérivé transporte les mêmes champs de filtre que la branche vectorielle.
 
 `cortex_search` accepte `source_kinds`, `authors`, `occurred_at_from`,
-`occurred_at_to`, `updated_at_from` et `updated_at_to`. La réponse structurée a
-`schema_version = 2`, rappelle les filtres effectifs et reconstruit chaque clé
-commune pour chaque résultat. Les lignes du vault portent `source_kind=note` ;
-les documents de la génération d'ingestion courante portent `source_kind=doc`.
+`occurred_at_to`, `updated_at_from` et `updated_at_to`. La réponse est un
+texte : elle montre le chemin, la partie, la date et, quand il y en a une, l'adresse de
+chaque extrait. Les lignes du vault portent `source_kind=note` ; les documents de la
+génération d'ingestion courante portent `source_kind=doc`. `cortex search --json`
+garde son contrat JSON.
 
 Pour le Markdown du vault, `occurred_at` est lu depuis `occurred_at`, `date` ou
 `created`, dans cet ordre. La valeur reste null si aucun champ n'existe. Le
@@ -76,4 +77,6 @@ python scripts/migrate_metadata_v2.py --restore <BACKUP_DIRECTORY> --yes
 ```
 
 Conserver les chemins `recovery_chroma` et `recovery_lexical` rapportés tant que
-le service restauré n'a pas été validé.
+le service restauré n'a pas été validé. Le dossier de récupération est votre
+ancien dossier d'index avec tout son contenu. Si vous y gardiez des fichiers à
+vous, remettez-les en place avant de le supprimer.

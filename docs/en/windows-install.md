@@ -13,24 +13,29 @@ supported MCP clients.
 
 1. Download `Cortex-Setup.exe` and `SHA256SUMS` from the matching
    [GitHub Release](https://github.com/VBlackJack/Cortex/releases).
-2. In PowerShell, run `Get-FileHash .\Cortex-Setup.exe -Algorithm SHA256`, then
-   verify that the digest exactly matches the `Cortex-Setup.exe` line in
-   `SHA256SUMS`.
+2. Check the file before you run it. In PowerShell, run
+   `Get-FileHash "$HOME\Downloads\Cortex-Setup.exe" -Algorithm SHA256` (change
+   the folder if you saved it elsewhere). Open `SHA256SUMS` with Notepad and find
+   the line that ends with `Cortex-Setup.exe`. The two codes must be the same;
+   capital or small letters do not matter.
 3. Double-click only after that check. Until the binary is signed, SmartScreen
    may still show an unknown-publisher warning; then select `More info` and
    `Run anyway`.
-4. Choose the knowledge-base folder. The default is
+4. On the `Knowledge base folder` page, choose your folder. The default is
    `%USERPROFILE%\Documents\Cortex-KB`; it may start empty.
-5. By default, Cortex uses `Index everything in this folder` and the shared
-   background service. Check `Customize advanced options` on the folder page
-   only if you want to switch to `Organize into sections` (`knowledge`,
-   `projects`, `notes`) or change the startup mode.
-6. On the completion page, keep `Launch Cortex Companion` selected and click
+5. On the same page, leave `Customize advanced options (sections, startup mode)`
+   unchecked: Cortex will search the whole folder and use one shared background
+   service. Check it only to choose, on the next pages,
+   `Organize into sections (advanced)` (`knowledge`, `projects`, `notes`) or
+   `Separate instance per AI app`.
+6. If your team gave you a profile file, choose it on the
+   `Team profile (optional)` page. Otherwise leave it blank.
+7. On the `Select Destination Location` page, change nothing: this is the folder
+   of the program, not of your documents. Click `Next`, then `Install`.
+8. On the last page, keep `Launch Cortex Companion` selected and click
    `Finish`. Installation never starts indexing.
-7. In Companion, click `Update my documents` on the `Home` screen when ready
-   (or open `Synchronization`). Duration depends on the number and size of
-   your documents; follow the result there. Then restart the registered AI
-   applications.
+9. In Companion, click `Update my documents` on `Home` (or open
+   `Synchronization`). Then close your AI tools and open them again.
 
 Installation does not require administrator privileges. Cortex is installed
 under `%LOCALAPPDATA%\Programs\Cortex`. New terminals opened after installation
@@ -50,48 +55,41 @@ generated index remain local.
 
 ### First Confluence configuration
 
-After Companion connects to Cortex:
+One route, in Companion:
 
-1. Save the masked Confluence PAT under `Settings`.
-2. Open `My sources`, select `Add a source`, and paste a full page URL.
-3. Choose the PAT expiry and classification, then verify the inferred space key.
-4. Select `View the documents to add`, then confirm the page.
+1. Open `My sources`.
+2. Click `Add Confluence pages`.
+3. Paste the link of a page or a space, check `Type of documents`
+   (`Work - confidential` or `Personal - not sensitive`), then click
+   `View the documents to add`.
+4. Enter your Confluence access token and its expiry date, then click
+   `Save and continue`.
+5. Choose what to add, then click `Save and update`. Companion downloads the
+   pages and updates the search.
+6. Only if you clicked `Save for later`: click `Update my documents` in
+   `My sources` when you are ready.
 
-Companion creates and validates `%APPDATA%\Cortex\confluence.toml`; manual
-editing is not required. The PAT stays in the DPAPI-protected Windows
-Credential Manager and is never copied into TOML.
-The delivered converter is selected and validated automatically. Advanced
-options exist only for developers who need to test another binary.
+Companion writes the settings itself. Windows keeps the token safe; Cortex writes
+it to no file.
 
 ## Terminal-free use
 
-Cortex Companion is added to the Start menu and opens after a guided install.
-For first use:
+Cortex Companion is in the Start menu.
 
-1. Open `Settings`. Companion normally detects the `cortex.exe` installed in the
-   parent folder of the same Cortex installation. If the path needs correction,
-   select `%LOCALAPPDATA%\Programs\Cortex\cortex.exe`, then `Save and connect`.
-   On a slow computer, also select a 15, 30, 60, or 120 second maximum Cortex
-   command timeout; the default is 30 seconds. Since `2026.0901.02`, this value
-   applies to the compatibility check, Cortex settings reads, and
-   `My sources` commands. If it expires, Companion keeps mutations
-   disabled and directs the user back to `Settings` to increase the value.
-2. Verify the `Knowledge base folder`. To change it, choose an existing folder,
-   then select `Save the folder`.
-3. Add documents to that folder.
-4. Click `Update my documents` on `Home` (or open `Synchronization` and select
-   `Synchronize local documents`). The screen remains available to follow the
-   result and inspect details if the operation fails.
+1. The installer already asked for your folder. To change it: `Settings` >
+   `Documents folder` > `Browse`, choose another folder, then `Save the folder`
+   (this button appears only after a change).
+2. Add your documents to it.
+3. Open `Synchronization` and click `Update my documents`.
+4. Check your AI tools: `Settings` > `AI tools` > `Check` (or `Check again`).
+   If `Connect my AI tools` is shown, click it.
 
-Companion follows the Windows language and theme. To change them, open
-`Appearance and language` in `Settings`; `Follow Windows` restores the default.
-A language change applies the next time Companion starts.
+If Companion does not find Cortex, choose
+`%LOCALAPPDATA%\Programs\Cortex\cortex.exe` in `Settings`, then click
+`Save and connect`.
 
-Two technical shortcuts remain available in the Start menu:
-
-- `Cortex Sync` indexes new documents and keeps the console open to show the
-  result.
-- `Cortex Doctor` validates the installation and also keeps its result visible.
+The Start menu also holds `Cortex Sync` (updates the documents) and
+`Cortex Doctor` (checks the installation). Both keep their result visible.
 
 ## Silent installation
 
@@ -102,9 +100,11 @@ Cortex-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB"
 ```
 
 Silent mode creates the folder when needed, installs Cortex and Companion, and
-registers the clients, but does not launch Companion or index documents. The old
-`/INDEX` option is rejected before installation. Run synchronization separately
-after the installer exits successfully:
+registers the clients, but does not launch Companion or index documents. When a
+configuration already exists, `/KBPATH`, `/INDEXMODE`, `/SECTIONS` and
+`/SERVERMODE` have no effect: see [Reinstall and reset](#reinstall-and-reset).
+The old `/INDEX` option is rejected before installation. Run synchronization
+separately after the installer exits successfully:
 
 ```powershell
 $installation = Start-Process .\Cortex-Setup.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB"' -Wait -PassThru -WindowStyle Hidden
@@ -131,7 +131,8 @@ Cortex-Setup.exe /VERYSILENT /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE=sections /SE
 ```
 
 To apply a shareable non-secret team profile right after setup succeeds, pass
-`/PROFILE` (aborts early if the file is missing or invalid):
+`/PROFILE` (Setup stops before any change only when the file is missing or its
+path holds a double quote; the content of the file is checked after the copy):
 
 ```powershell
 Cortex-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB" /PROFILE="C:\Deploy\team-profile.toml"
@@ -141,7 +142,13 @@ The installer applies the profile with `--allow-connection-change`: the
 administrator who supplies `/PROFILE` explicitly accepts any Confluence
 `base_url` or `credential_target` it sets, including replacing an existing one.
 
-The process returns a non-zero exit code if automatic setup fails.
+The process returns a non-zero exit code if automatic setup fails. The profile
+is then not applied: run `cortex profile apply "<file>"` after correcting the
+problem.
+
+Each name given to `/SECTIONS` must be the name of one folder. Setup removes the
+spaces around names and ignores empty items, and refuses a name such as `..` or
+`docs/2026` before changing anything.
 
 ## Upgrade
 
@@ -149,50 +156,104 @@ Running a newer `Cortex-Setup.exe` over an existing installation upgrades it in
 place. With the default Keep choice (see Reinstall and reset below), it keeps
 the configuration, the index, and the document folder.
 
-Quit every AI application that uses Cortex before you start: Claude Desktop,
-Claude Code, VS Code, Codex, Gemini, LM Studio, Antigravity, Cursor, and
-Windsurf. The installer stops the shared service and closes the running
-`cortex.exe` processes, but an AI application that stays open starts its
-Cortex server again within seconds. That new process locks `cortex.exe`, and
-the file copy fails:
+The first update after an upgrade may read every document again. It happens once,
+and the search keeps working meanwhile. On an index made by an earlier version,
+`cortex status` and Companion cannot confirm that your documents are up to date
+until that update.
 
-- the wizard reports a file error: quit the application, then retry the copy
-  (do not skip the file);
-- a silent install aborts with exit code 5 and rolls back. The previous version
-  stays installed and keeps working.
+Your AI applications may stay open. Setup closes Cortex, says so at the end and
+in its log, and you then restart those applications to use Cortex again. If
+something in the installation folder blocks the upgrade, Setup names it, puts the
+previous version back and says whether that succeeded.
 
-Check that no Cortex process is left before you run the installer:
+Setup does not start while your documents are being indexed. It only sees the
+standard index lock: with `write_lock_path` or `CORTEX_WRITE_LOCK_PATH` set,
+wait for the update to finish yourself.
 
-```powershell
-Get-Process cortex -ErrorAction SilentlyContinue
-```
+Start Setup from File Explorer, not from inside an AI application: it refuses to
+run there, because Cortex would be installed where nothing else can see it.
 
-The command prints nothing once every client is closed and, if the shared
-service is enabled, after `cortex daemon stop --wait`. Reopen the AI
-applications once the installer has finished.
+The exit codes of a silent upgrade:
+
+- `7`: Setup refused before changing anything, for example while your documents
+  are being indexed;
+- `3`: something in the installation folder was in use, or an index update
+  started in the meantime; the previous version is kept and the log says why;
+- `20`: the new version is installed, but the automatic setup failed. Run
+  Cortex Doctor.
 
 ## Reinstall and reset
 
 When `%APPDATA%\Cortex\config.toml` already exists, the wizard offers two
 choices:
 
-- `Keep my current configuration` is the conservative default. The existing
-  folder, mode, and index stay intact; Cortex registers clients without indexing.
-- `Reset configuration` removes only Cortex's configuration and generated data
-  under `%LOCALAPPDATA%\Cortex`, then applies the folder and mode selected in
-  the wizard. The document folder is never deleted.
+- `Keep my current Cortex configuration (recommended)` is the default. The
+  folder, the mode and the index stay, and nothing is indexed. An upgrade
+  refreshes the AI tools that already use Cortex; an installation after an
+  uninstall connects them all again.
+- `Reset configuration and clear the generated index` deletes `config.toml`, the
+  index, the logs, the usage figures and the downloaded Confluence pages. It
+  says when pages are deleted. The Confluence settings stay. The folder and mode
+  chosen in the wizard are then applied.
 
-Close AI applications before a reset: an active server may hold the index open
-and make the operation fail safely. Silent installs still default to Keep;
-`/RESETCONFIG` explicitly requests a reset:
+What a reset never touches:
+
+- your documents;
+- the model files (`models`);
+- files in `%LOCALAPPDATA%\Cortex` that Cortex does not recognize, even inside
+  its own folders: they are kept and named (`Kept (not created by Cortex)`). A
+  file of yours in `models` stays too, but is not named;
+- an index or downloaded pages that you placed outside that folder. The reset
+  names a previous index (`The previous index was not deleted`). That folder can
+  also hold your documents. To remove the index, delete only the files and
+  folders listed between the parentheses, never the folder itself.
+
+A reset is refused, and nothing is deleted, when:
+
+- your documents folder or a section folder is inside `%LOCALAPPDATA%\Cortex`;
+- the settings do not say where your documents are (`config.toml` missing,
+  damaged or without a folder), and that folder holds something Cortex did not
+  create;
+- `config.toml` cannot be changed (read-only, or held by a program);
+- `%LOCALAPPDATA%\Cortex` or `%APPDATA%\Cortex` is a link or a mounted volume;
+- a download of Confluence pages is running;
+- an AI tool has the index open.
+
+The message says what to do.
+
+A reset stops the shared Cortex service itself. If something still holds it,
+nothing is deleted: close your AI tools, run `cortex daemon stop --wait`, then try
+again.
+
+If a reset or the setup fails, a message window says why before the last page:
+read it before you close it. The installer log holds the output of the setup.
+With `/SUPPRESSMSGBOXES`, only the log says it.
+
+A silent installation keeps the configuration. `/RESETCONFIG` asks for a reset
+(with a window, it only preselects it: your choice on the page wins):
 
 ```powershell
 Cortex-Setup.exe /VERYSILENT /RESETCONFIG /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE=whole
 ```
 
+Without the installer:
+
+```powershell
+cortex setup --reset
+```
+
 ## Uninstallation
 
-Uninstall Cortex from `Settings > Apps`. The uninstaller:
+If an upgrade was interrupted (power cut, Setup stopped by hand), run Setup again
+before uninstalling.
+
+**To remove the program only:**
+
+1. Open `Settings > Apps` in Windows.
+2. Uninstall Cortex.
+
+While your documents are being indexed, the uninstaller asks whether to go on; a
+silent uninstall waits a few seconds and goes on. The uninstaller:
 
 - removes Companion's scheduled task, only when the ownership token matches; an
   absent or foreign task is never deleted;
@@ -203,7 +264,38 @@ Uninstall Cortex from `Settings > Apps`. The uninstaller:
   `%LOCALAPPDATA%\Cortex\daemon`;
 - removes only its own entry from the user PATH.
 
-The Cortex configuration, local Companion settings, index, and document folder
-are preserved so that an uninstall never destroys user data. Run
-`cortex purge` before uninstalling to also remove the Cortex configuration
-and index.
+Your documents, settings and index are kept.
+
+**To remove the data too**, do this **before** uninstalling:
+
+1. Close your AI tools. An open one starts Cortex again and recreates its folder.
+2. Look at what would be deleted:
+
+```powershell
+cortex purge --dry-run
+```
+
+3. Delete it. Cortex lists the plan and asks you to type `purge`:
+
+```powershell
+cortex purge
+```
+
+Your documents are never deleted.
+
+`cortex purge` deletes what Cortex wrote: the settings, the index, the logs, the
+downloaded Confluence pages and the stored Confluence token.
+
+It keeps the downloaded models (`--include-models` deletes them) and your own
+files, wherever they are, listed under `Kept:`. It deletes nothing when a settings file cannot be
+read.
+
+Something of Cortex can stay: a drive that is not connected
+(`Cannot be reached:`), an index inside your documents folder, a link. The
+settings then stay too, and each line says how to finish:
+
+1. Do what the line says.
+2. Run `cortex purge` again.
+
+Already uninstalled? Install Cortex again, then run `cortex purge`: it deletes
+only what Cortex wrote.

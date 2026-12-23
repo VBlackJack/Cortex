@@ -15,10 +15,16 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Collection, Mapping
-from typing import Literal
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict
+
+from index_record import LEXICAL_FILE_NAME, utf8_text
+from untrusted_content import sanitize_inline_metadata
 
 SYNC_CLI_CONTRACT_VERSION: Literal[1] = 1
 SYNC_ERROR_SAMPLE_LIMIT = 50
@@ -26,25 +32,93 @@ SyncRecommendation = Literal[
     "retry_sync", "repair_lexical", "check_sources", "fix_configuration", "none"
 ]
 SyncErrorKind = Literal["source", "configuration", "index"]
-# Errors raised by an unreadable source file. They never damage either index,
+# Errors raised by a source file or folder that cannot be read, or by a knowledge
+# folder found empty. They never damage either index,
 # so a sync whose only errors are these is partial, not failed.
-SOURCE_ERROR_CODES = frozenset({"extraction_failed"})
+SOURCE_ERROR_CODES = frozenset({"extraction_failed", "folder_unreadable", "vault_empty"})
 # Errors raised by a configured location or setting that does not resolve.
 # They leave both indexes untouched and no retry can fix them; only the
 # configuration can.
 CONFIGURATION_ERROR_CODES = frozenset(
     {"invalid_configuration", "invalid_section", "section_unavailable", "vault_unavailable"}
 )
-# One sentence per recommendation for the human-mode console.
+# One sentence per recommendation for the human-mode console and the setup.
 SYNC_RECOMMENDATION_ADVICE: Mapping[SyncRecommendation, str] = {
-    "retry_sync": "Run the sync again once the reported index error is resolved.",
-    "repair_lexical": "Repair the lexical index by running the sync again.",
-    "check_sources": "Check the listed source files: Cortex could not read them.",
+    "retry_sync": "Run cortex sync again. If it fails again, run: cortex doctor",
+    "repair_lexical": (
+        "Run cortex sync again: it repairs the keyword search. "
+        "If it fails again, run: cortex doctor"
+    ),
+    "check_sources": (
+        "Check the files and folders named above: they could not be read or are empty. "
+        "What was already indexed from them is still searchable. Then run: cortex sync"
+    ),
     "fix_configuration": (
-        "Fix the configured knowledge-base path, section root or setting listed in the errors."
+        "Correct the documents folder (cortex config) or its sections (cortex sections), "
+        "then run: cortex sync"
     ),
     "none": "No action is needed.",
 }
+
+
+@dataclass(frozen=True)
+class SyncErrorText:
+    """What one error code says to a person."""
+
+    problem: str
+    """What happened, without a final period."""
+    consequence: str = ""
+    what: str | None = None
+    """What is concerned, when it is not the path of the error."""
+
+
+_KEYWORDS_UNAVAILABLE = "Searches by meaning still work."
+SYNC_ERROR_TEXTS: Mapping[str, SyncErrorText] = {
+    "vault_unavailable": SyncErrorText(
+        "it cannot be found", "Its older content is still searchable.", "documents folder"
+    ),
+    "vault_empty": SyncErrorText(
+        "it is empty, so nothing was removed from the index",
+        "Its older content is still searchable.",
+        "documents folder",
+    ),
+    "section_unavailable": SyncErrorText(
+        "its folder is missing", "Older content from it is still searchable."
+    ),
+    "folder_unreadable": SyncErrorText(
+        "this folder could not be read", "Older content from it is still searchable."
+    ),
+    "extraction_failed": SyncErrorText(
+        "could not be read", "Its older version, if there is one, is still searchable."
+    ),
+    "chroma_publication_failed": SyncErrorText("could not be updated in the index"),
+    "lexical_preparation_failed": SyncErrorText(
+        "the keyword search could not be prepared", _KEYWORDS_UNAVAILABLE, "index"
+    ),
+    "lexical_publication_failed": SyncErrorText(
+        "the keyword search could not be updated", _KEYWORDS_UNAVAILABLE
+    ),
+    "inconsistent_generation": SyncErrorText(
+        "the last download is incomplete or unreadable",
+        "The pages indexed before are still searchable.",
+        "downloaded pages",
+    ),
+    "invalid_configuration": SyncErrorText(
+        "they are not valid, so these pages were not checked",
+        what="settings of the downloaded pages (ingestion.toml)",
+    ),
+    "incompatible_index": SyncErrorText("it was built with another search model", what="index"),
+    "data_migration_required": SyncErrorText(
+        "it must first be moved to its new folder", what="index"
+    ),
+    "lock_unavailable": SyncErrorText("another update is running", what="index"),
+    "invalid_section": SyncErrorText("there is no section with this name"),
+    "invalid_arguments": SyncErrorText("these options cannot be used together", what="command"),
+    "unexpected_error": SyncErrorText(
+        "it stopped on an unexpected error", "The details are in the Cortex log.", "update"
+    ),
+}
+UNKNOWN_SYNC_ERROR_TEXT = SyncErrorText("could not be updated")
 
 
 def classify_sync_error(code: str) -> SyncErrorKind:
@@ -71,7 +145,40 @@ class SyncError(SyncContractModel):
 
     code: str
     phase: str
-    path: str | None
+    # Replaced where needed, to keep the report printable whatever a file is named.
+    path: Annotated[str, AfterValidator(utf8_text)] | None
+
+
+def problem_name(
+    error: SyncError,
+    documents_root: Path | None,
+    section_folders: Mapping[str, str],
+) -> str:
+    """Name what an error is about, without any absolute path.
+
+    ``section_folders`` gives the name of each section by its case-normalized folder.
+    """
+    fixed = SYNC_ERROR_TEXTS.get(error.code, UNKNOWN_SYNC_ERROR_TEXT).what
+    if fixed is not None:
+        return fixed
+    if error.path is None:
+        return "update"
+    if error.code == "section_unavailable":
+        section = section_folders.get(os.path.normcase(error.path))
+        if section is not None:
+            return sanitize_inline_metadata(section)
+    path = Path(error.path)
+    if error.code == "lexical_publication_failed" and path.name == LEXICAL_FILE_NAME:
+        return "index"
+    if not path.is_absolute():
+        shown = path.as_posix()
+    elif documents_root is not None and path.is_relative_to(documents_root):
+        shown = path.relative_to(documents_root).as_posix()
+    else:
+        shown = path.name
+    if shown in {"", "."}:
+        return "documents folder"
+    return sanitize_inline_metadata(shown)
 
 
 class SyncCounters(SyncContractModel):
@@ -295,6 +402,9 @@ __all__ = [
     "CONFIGURATION_ERROR_CODES",
     "SOURCE_ERROR_CODES",
     "SYNC_CLI_CONTRACT_VERSION",
+    "SYNC_ERROR_TEXTS",
+    "UNKNOWN_SYNC_ERROR_TEXT",
+    "SyncErrorText",
     "SYNC_ERROR_SAMPLE_LIMIT",
     "SyncErrorLog",
     "SYNC_RECOMMENDATION_ADVICE",

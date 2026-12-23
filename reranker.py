@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import math
 import re
+import threading
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Protocol
 
@@ -47,10 +48,16 @@ _load_failure = "reranker is not warmed up"
 # Set once a load attempt failed, so later queries degrade immediately with the
 # recorded reason instead of repeating a full model load on every request.
 _load_attempt_failed = False
+_load_lock = threading.Lock()
 
 
 def warmup_reranker() -> str | None:
     """Load the configured model once; return an explicit failure reason."""
+    with _load_lock:
+        return _load_reranker_once()
+
+
+def _load_reranker_once() -> str | None:
     global _load_attempt_failed, _load_failure, _model
     if _model is not None:
         return None

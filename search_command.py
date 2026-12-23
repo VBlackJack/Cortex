@@ -37,6 +37,8 @@ from section_roots import resolve_logical_path
 CONTRACT_VERSION = 1
 EXCERPT_LIMIT = 1200
 QUERY_LIMIT = 2000
+# config.SEARCH_TOP_K_MAX, repeated here: the parser must not load the settings.
+TOP_K_LIMIT = 10
 DEFAULT_TOP_K = 5
 DOCUMENT_EXTENSIONS = frozenset({".md", ".pdf", ".txt"})
 
@@ -61,7 +63,7 @@ def build_parser(prog: str = "cortex search") -> argparse.ArgumentParser:
         "--top-k",
         type=int,
         default=DEFAULT_TOP_K,
-        help=f"Number of results (default: {DEFAULT_TOP_K})",
+        help=f"Number of results (default: {DEFAULT_TOP_K}, at most {TOP_K_LIMIT})",
     )
     parser.add_argument(
         "--json", action="store_true", help="Return the desktop search JSON contract"
@@ -70,6 +72,9 @@ def build_parser(prog: str = "cortex search") -> argparse.ArgumentParser:
     parser.add_argument(
         "--retrieval-mode", choices=RETRIEVAL_MODES, default=DEFAULT_RETRIEVAL_MODE,
         help="Search strategy: hybrid (default), vector, or rerank",
+    )
+    parser.add_argument(
+        "--verbose", action="store_true", help="Also show the technical log lines"
     )
     return parser
 
@@ -109,7 +114,7 @@ def present_hit(
     )
     return {
         "id": str(hit["id"]),
-        "title": str(meta.get("title") or path),
+        "title": str(hit.get("display_title") or meta.get("title") or path),
         "excerpt": str(hit.get("text", ""))[:EXCERPT_LIMIT],
         "path": path,
         "section": str(meta.get("section", "")),

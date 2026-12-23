@@ -74,7 +74,7 @@ def test_mcp_exposes_worst_stage_dates_and_carry_forward(
     _prepare_stale_source(root)
     settings = IngestionSettings(data_root=root)
     monkeypatch.setattr(server, "load_ingestion_settings", lambda: settings)
-    monkeypatch.setattr(server, "get_collection", object)
+    monkeypatch.setattr(server, "_open_index_metadata", object)
     monkeypatch.setattr(
         server,
         "cortex_ingestion_index_freshness_report",
@@ -132,7 +132,7 @@ def test_mcp_selects_source_error_over_degraded_hash_stage(
         "load_ingestion_settings",
         lambda: IngestionSettings(data_root=root),
     )
-    monkeypatch.setattr(server, "get_collection", object)
+    monkeypatch.setattr(server, "_open_index_metadata", object)
     monkeypatch.setattr(
         server,
         "cortex_ingestion_index_freshness_report",
@@ -163,7 +163,7 @@ def test_mcp_exposes_dedicated_document_generation_index_stage(
         "load_ingestion_settings",
         lambda: IngestionSettings(data_root=root),
     )
-    monkeypatch.setattr(server, "get_collection", object)
+    monkeypatch.setattr(server, "_open_index_metadata", object)
     monkeypatch.setattr(
         server,
         "cortex_freshness_report",

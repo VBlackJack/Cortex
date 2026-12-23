@@ -18,6 +18,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -29,6 +30,7 @@ import pytest
 from ingestion.constants import ERROR_ATTEMPT_IN_PROGRESS
 from ingestion.engine import GenerationEngine
 from ingestion.models import (
+    CollectedArtifact,
     CollectedDocument,
     DocumentFailure,
     DocumentStatus,
@@ -337,7 +339,7 @@ def test_retention_failure_preserves_committed_generation_and_reports_maintenanc
     def refuse_cleanup(*args: object, **kwargs: object) -> None:
         raise PermissionError("retention denied")
 
-    monkeypatch.setattr("ingestion.storage.shutil.rmtree", refuse_cleanup)
+    monkeypatch.setattr("ingestion.storage._remove_file", refuse_cleanup)
     result = GenerationEngine(storage).run(GenerationAttempt(
         documents=(_document("document-1", b"new"),),
         remote_seen_source_uids=frozenset({"document-1"}),
@@ -425,3 +427,323 @@ def test_network_enumeration_failure_then_retry_does_not_delete_sources(tmp_path
 def test_collected_document_rejects_windows_absolute_or_traversal_paths(path: str) -> None:
     with pytest.raises(ValueError, match="normalized relative POSIX path"):
         CollectedDocument(source_uid="document-1", path=path, content=b"fixture\n")
+
+
+def _publish(storage: IngestionStorage, index: int) -> str:
+    result = GenerationEngine(storage).run(
+        GenerationAttempt(
+            documents=(_document("document-1", f"version {index}\n".encode()),),
+            remote_seen_source_uids=frozenset({"document-1"}),
+            enumeration_complete=True,
+            enumeration_succeeded=True,
+        ),
+        now=_NOW + timedelta(hours=index),
+    )
+    assert result.published and result.generation_id is not None
+    assert result.health.error_code is None
+    time.sleep(0.01)
+    return result.generation_id
+
+
+def _foreign_folder(storage: IngestionStorage, kind: str, age_seconds: int) -> Path:
+    """Make a folder that is no generation, dated ``age_seconds`` from now."""
+    folder = storage.generations_root / f"my-{kind}"
+    folder.mkdir(parents=True)
+    (folder / "notes.txt").write_text("mine\n", encoding="utf-8")
+    manifest = folder / "manifest.json"
+    if kind == "invalid":
+        manifest.write_text("{}", encoding="utf-8")
+    elif kind == "not-text":
+        manifest.write_bytes(b"\xff\xfe\x00")
+    elif kind == "folder":
+        manifest.mkdir()
+    elif kind == "other-identifier":
+        other = storage.current_generation_id()
+        assert other is not None
+        manifest.write_bytes((storage.generation_path(other) / "manifest.json").read_bytes())
+    stamp = time.time() + age_seconds
+    os.utime(folder, (stamp, stamp))
+    return folder
+
+
+@pytest.mark.parametrize("age_seconds", [3600, -3600], ids=["newer", "older"])
+@pytest.mark.parametrize(
+    "kind", ["no-manifest", "invalid", "not-text", "folder", "other-identifier"]
+)
+def test_retention_leaves_a_folder_that_is_no_generation(
+    tmp_path: Path, kind: str, age_seconds: int
+) -> None:
+    storage = _storage(tmp_path, retention=2)
+    first = _publish(storage, 0)
+    foreign = _foreign_folder(storage, kind, age_seconds)
+
+    second = _publish(storage, 1)
+    third = _publish(storage, 2)
+
+    assert (foreign / "notes.txt").read_text(encoding="utf-8") == "mine\n"
+    assert not storage.generation_path(first).exists()
+    assert sorted(path.name for path in storage.generations_root.iterdir()) == sorted(
+        [foreign.name, second, third]
+    )
+    assert storage.current_generation_id() == third
+
+
+def test_retention_goes_on_past_a_folder_that_cannot_be_looked_at(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    storage = _storage(tmp_path, retention=1)
+    first = _publish(storage, 0)
+    closed = _foreign_folder(storage, "no-manifest", 3600)
+    original = Path.is_dir
+
+    def refuse(self: Path) -> bool:
+        if self == closed:
+            raise PermissionError("Access is denied")
+        return original(self)
+
+    monkeypatch.setattr(Path, "is_dir", refuse)
+    with caplog.at_level("INFO", logger="cortex"):
+        caplog.clear()
+        second = _publish(storage, 1)
+
+    assert not storage.generation_path(first).exists()
+    assert storage.generation_path(second).exists()
+    assert closed.exists()
+    about_it = [record for record in caplog.records if "retention_left" in record.message]
+    assert [record.levelname for record in about_it] == ["INFO"]
+
+
+_ARTIFACT = "published/attachments/document-1/scheme.bin"
+_PAGE = "published/document-1.md"
+
+
+def _publish_with_artifact(storage: IngestionStorage, index: int) -> str:
+    content = f"version {index}\n".encode()
+    document = CollectedDocument(
+        source_uid="document-1",
+        path=_PAGE,
+        content=content,
+        artifacts=(CollectedArtifact(path=_ARTIFACT, content=content),),
+    )
+    result = GenerationEngine(storage).run(
+        GenerationAttempt(
+            documents=(document,),
+            remote_seen_source_uids=frozenset({"document-1"}),
+            enumeration_complete=True,
+            enumeration_succeeded=True,
+        ),
+        now=_NOW + timedelta(hours=index),
+    )
+    assert result.published and result.generation_id is not None
+    assert result.health.error_code is None
+    time.sleep(0.01)
+    return result.generation_id
+
+
+def _publish_many(storage: IngestionStorage, start: int, count: int = 5) -> None:
+    for index in range(start, start + count):
+        _publish_with_artifact(storage, index)
+
+
+def _link_folder(link: Path, target: Path) -> None:
+    """Link a folder to another the way a person can without any privilege."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def _tree(folder: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(folder).as_posix(): path.read_bytes()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+
+
+def test_retention_deletes_only_what_the_manifest_lists(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    storage = _storage(tmp_path, retention=2)
+    first = storage.generation_path(_publish_with_artifact(storage, 0))
+    saved = [
+        "notes beside the manifest.txt",
+        "documents/saved by me.docx",
+        "documents/my folder/deep/keep.txt",
+        "documents/published/remarks.md",
+        "documents/published/attachments/document-1/mine.bin",
+        # The name of a listed page, at a place the manifest does not list.
+        "published/document-1.md",
+    ]
+    for name in saved:
+        (first / name).parent.mkdir(parents=True, exist_ok=True)
+        (first / name).write_bytes(f"mine: {name}\n".encode())
+    before = {name: (first / name).read_bytes() for name in saved}
+
+    with caplog.at_level("INFO", logger="cortex.ingestion.storage"):
+        _publish_many(storage, 1)
+
+    assert _tree(first) == before
+    assert not (first / "manifest.json").exists()
+    assert f"generation_id={first.name} files={len(saved)}" in caplog.text
+    assert not any(Path(name).name in caplog.text for name in saved if "document-1" not in name)
+
+
+def test_retention_removes_an_ordinary_old_generation_whole(tmp_path: Path) -> None:
+    storage = _storage(tmp_path, retention=1)
+    first = storage.generation_path(_publish_with_artifact(storage, 0))
+
+    _publish_with_artifact(storage, 1)
+
+    assert not first.exists()
+
+
+def test_retention_removes_read_only_and_renamed_case_pages(tmp_path: Path) -> None:
+    storage = _storage(tmp_path, retention=1)
+    first = storage.generation_path(_publish_with_artifact(storage, 0))
+    documents = first / "documents"
+    (documents / _ARTIFACT).chmod(stat.S_IREAD)
+    (first / "manifest.json").chmod(stat.S_IREAD)
+    renamed = documents / "published" / "DOCUMENT-1.MD"
+    (documents / _PAGE).rename(renamed)
+
+    _publish_with_artifact(storage, 1)
+
+    # Where the case of a name counts, the renamed file is not the listed one.
+    assert renamed.exists() == (os.path.normcase("A") == "A")
+    assert not (documents / _ARTIFACT).exists()
+    assert not (first / "manifest.json").exists()
+
+
+def test_retention_removes_the_empty_folders_of_an_old_generation(tmp_path: Path) -> None:
+    storage = _storage(tmp_path, retention=1)
+    first = storage.generation_path(_publish_with_artifact(storage, 0))
+    (first / "documents" / "empty of mine" / "below").mkdir(parents=True)
+    empty = storage.generations_root / "my-empty-folder"
+    empty.mkdir()
+
+    _publish_with_artifact(storage, 1)
+
+    assert not first.exists()
+    assert not empty.exists()
+
+
+def test_retention_empties_the_folders_around_a_saved_file(tmp_path: Path) -> None:
+    storage = _storage(tmp_path, retention=1)
+    first = storage.generation_path(_publish_with_artifact(storage, 0))
+    (first / "documents" / "saved.docx").write_bytes(b"mine")
+
+    _publish_with_artifact(storage, 1)
+
+    assert sorted(path.relative_to(first).as_posix() for path in first.rglob("*")) == [
+        "documents",
+        "documents/saved.docx",
+    ]
+
+
+def test_retention_keeps_the_manifest_while_a_listed_file_cannot_go(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = _storage(tmp_path, retention=3)
+    first, second = (
+        storage.generation_path(_publish_with_artifact(storage, index)) for index in (0, 1)
+    )
+    _publish_with_artifact(storage, 2)
+    storage = _storage(tmp_path, retention=1)
+    held = second / "documents" / _PAGE
+    unlink = Path.unlink
+
+    def refuse_one(path: Path, missing_ok: bool = False) -> None:
+        if path == held:
+            raise PermissionError("held by a program")
+        unlink(path, missing_ok=missing_ok)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", refuse_one)
+        with pytest.raises(PermissionError):
+            storage.purge_old_generations(dry_run=False)
+
+    assert held.exists()
+    assert not (second / "documents" / _ARTIFACT).exists()
+    assert storage.load_manifest(second.name)
+    assert not first.exists(), "one held file does not stop the other generations"
+
+    storage.purge_old_generations(dry_run=False)
+
+    assert not second.exists()
+
+
+def test_retention_takes_up_a_folder_that_a_program_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    storage = _storage(tmp_path, retention=1)
+    first = storage.generation_path(_publish_with_artifact(storage, 0))
+    held = first / "documents" / "published"
+    rmdir = Path.rmdir
+
+    def refuse_one(path: Path) -> None:
+        if path == held:
+            raise PermissionError("current folder of a program")
+        rmdir(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rmdir", refuse_one)
+        _publish_with_artifact(storage, 1)
+
+    assert held.is_dir()
+    assert _tree(first) == {}
+
+    _publish_with_artifact(storage, 2)
+
+    assert not first.exists()
+
+
+@pytest.mark.parametrize("place", ["documents", "documents/published", "documents/mine"])
+def test_retention_never_follows_a_link_inside_a_generation(tmp_path: Path, place: str) -> None:
+    storage = _storage(tmp_path, retention=1)
+    first = storage.generation_path(_publish_with_artifact(storage, 0))
+    outside = tmp_path / "outside"
+    link = first / place
+    if link.exists():
+        link.rename(outside)
+    else:
+        outside.mkdir()
+        (outside / "mine.txt").write_bytes(b"mine\n")
+    _link_folder(link, outside)
+    before = _tree(outside)
+
+    _publish_many(storage, 1, count=3)
+
+    assert before and _tree(outside) == before
+    assert os.path.lexists(link)
+
+
+def test_retention_leaves_a_generation_folder_that_is_a_link(tmp_path: Path) -> None:
+    storage = _storage(tmp_path, retention=1)
+    first = storage.generation_path(_publish_with_artifact(storage, 0))
+    outside = tmp_path / "outside"
+    first.rename(outside)
+    _link_folder(first, outside)
+    before = _tree(outside)
+
+    _publish_many(storage, 1, count=3)
+
+    assert _tree(outside) == before
+    assert os.path.lexists(first)
+
+
+def test_retention_dry_run_changes_nothing(tmp_path: Path) -> None:
+    storage = _storage(tmp_path, retention=2)
+    first = storage.generation_path(_publish_with_artifact(storage, 0))
+    _publish_with_artifact(storage, 1)
+    empty = storage.generations_root / "hollow" / "below"
+    empty.mkdir(parents=True)
+    before = _tree(storage.source_root)
+
+    planned = _storage(tmp_path, retention=1).purge_old_generations(dry_run=True)
+
+    assert planned == (first,)
+    assert _tree(storage.source_root) == before
+    assert empty.is_dir()

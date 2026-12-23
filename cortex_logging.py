@@ -39,6 +39,7 @@ from data_home import LOG_TIMESTAMP_FORMAT
 
 _HANDLER_MARKER = "_cortex_managed_handler"
 _LOG_ENCODING = "utf-8"
+_PDF_LIBRARY_LOGGER = "pdfminer"
 # Failures a record formatter, the file system or filelock can raise (filelock
 # signals a broken lock with RuntimeError or NotImplementedError).
 _HANDLED_ERRORS = (
@@ -259,6 +260,11 @@ class SharedRotatingFileHandler(logging.Handler):
         os.replace(temp_path, self._backup_path(1))
 
 
+def log_file_path() -> Path:
+    """Return the log file, from the directory in effect at the time of the call."""
+    return Path(CORTEX_LOG_DIR) / LOG_FILE_NAME
+
+
 def configure_logging(
     *,
     log_dir: str | Path | None = None,
@@ -266,8 +272,12 @@ def configure_logging(
     level: int = logging.INFO,
     max_bytes: int = LOG_MAX_BYTES,
     backup_count: int = LOG_BACKUP_COUNT,
+    console: bool = True,
 ) -> logging.Logger:
     """Configure stderr plus rotating logs without duplicating handlers.
+
+    With ``console`` false, the lines go to the file only: a command that words
+    its result for a person keeps its console for that result.
 
     Callers must log operational metadata only: paths, statuses and counters,
     never document or chunk contents. The directory defaults to the module's
@@ -287,9 +297,16 @@ def configure_logging(
         datefmt=LOG_TIMESTAMP_FORMAT,
     )
 
-    stderr_handler = logging.StreamHandler(sys.stderr)
-    stderr_handler.setFormatter(formatter)
-    setattr(stderr_handler, _HANDLER_MARKER, True)
+    handlers: list[logging.Handler] = []
+    if console:
+        stderr_handler = logging.StreamHandler(sys.stderr)
+        stderr_handler.setFormatter(formatter)
+        setattr(stderr_handler, _HANDLER_MARKER, True)
+        handlers.append(stderr_handler)
+    else:
+        # The PDF library logs outside this logger, so its warnings would reach
+        # the console through Python's last-resort handler.
+        logging.getLogger(_PDF_LIBRARY_LOGGER).setLevel(logging.CRITICAL)
 
     file_handler = SharedRotatingFileHandler(
         directory / LOG_FILE_NAME,
@@ -300,6 +317,7 @@ def configure_logging(
     file_handler.setFormatter(formatter)
     setattr(file_handler, _HANDLER_MARKER, True)
 
-    target.addHandler(stderr_handler)
-    target.addHandler(file_handler)
+    handlers.append(file_handler)
+    for handler in handlers:
+        target.addHandler(handler)
     return target

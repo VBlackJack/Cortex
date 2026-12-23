@@ -33,23 +33,19 @@ runtime is required.
 
 1. Download `Cortex-Setup.exe` and `SHA256SUMS` from the
    [latest release](https://github.com/VBlackJack/Cortex/releases/latest).
-2. Before running the unsigned installer, calculate its digest with
-   `Get-FileHash .\Cortex-Setup.exe -Algorithm SHA256` in PowerShell and verify
-   that it exactly matches the `Cortex-Setup.exe` line in `SHA256SUMS`.
+2. Check the unsigned installer before you run it. In PowerShell, run
+   `Get-FileHash "$HOME\Downloads\Cortex-Setup.exe" -Algorithm SHA256` (change
+   the folder if you saved it elsewhere). Open `SHA256SUMS` with Notepad and find
+   the line that ends with `Cortex-Setup.exe`. The two codes must be the same;
+   capital or small letters do not matter.
 3. Double-click only after that check. If SmartScreen still warns, select
    `More info`, then `Run anyway`.
-4. Choose the folder that holds your documents, keep `Index everything in this
-   folder`, and finish. Cortex Companion opens when installation completes.
-   Indexing only starts when you request synchronization in Companion.
-5. In Companion, open `Settings` and verify the knowledge-base folder. The
-   Cortex executable installed with Companion is detected automatically.
-6. Drop your documents in that folder, click `Update my documents` on `Home` (or
-   open `Synchronization` and select `Synchronize local documents`).
-7. Restart your AI application: Cortex shows up there as an MCP server.
+4. Choose the folder that holds your documents, leave
+   `Customize advanced options (sections, startup mode)` unchecked, keep the other
+   pages as they are, and finish. The whole folder will be searched. Cortex
+   Companion opens. Nothing is indexed yet.
 
-Companion then lets you synchronize, schedule, diagnose, and configure Cortex
-without a terminal. Details, silent mode and reinstall:
-[Windows install](https://github.com/VBlackJack/Cortex/blob/main/docs/en/windows-install.md).
+Details, silent mode and reinstall: [Windows install](https://github.com/VBlackJack/Cortex/blob/main/docs/en/windows-install.md).
 
 ### Standalone archives (Windows x64, macOS Apple Silicon, Linux x64)
 
@@ -79,6 +75,41 @@ cortex setup
 development path for a source checkout, not a supported end-user installation.
 To use Cortex on a workstation, install `Cortex-Setup.exe` or a standalone
 archive instead. Details: [Setup](https://github.com/VBlackJack/Cortex/blob/main/docs/en/setup.md).
+
+## First steps
+
+In Cortex Companion:
+
+1. **Choose the folder.** The installer already asked. To change it: open
+   `Settings`, under `Documents folder` click `Browse`, choose another folder,
+   then `Save the folder`.
+2. **Update the documents.** Click `Update my documents` on `Home` (or open
+   `Synchronization` and click `Update my documents`).
+3. **Connect the AI tools.** The installer already connected the ones it found.
+   To verify: open `Settings`, find `AI tools`, click `Check` (or `Check again`).
+   If `Connect my AI tools` is shown, click it. If it is not shown, there is
+   nothing to connect, or the message says what to do. Then close your AI tools
+   and open them again.
+
+Without Companion, `cortex setup` does the three steps at once.
+
+## Keep it up to date
+
+- **With Companion:** open `Schedule`, then click `Turn on automatic update`.
+- **Without Companion:** run `cortex sync` in a scheduled task.
+
+## Upgrade
+
+Run the newer `Cortex-Setup.exe` over your installation: your settings, index and
+documents stay. The first update afterwards may read every document again, and
+the search keeps working meanwhile: see [Upgrade](https://github.com/VBlackJack/Cortex/blob/main/docs/en/windows-install.md#upgrade).
+
+## When something goes wrong
+
+- [I installed an AI tool after Cortex](https://github.com/VBlackJack/Cortex/blob/main/docs/en/faq.md#connect-ai-tool)
+- [Are my documents up to date?](https://github.com/VBlackJack/Cortex/blob/main/docs/en/faq.md#up-to-date)
+- [My update failed](https://github.com/VBlackJack/Cortex/blob/main/docs/en/faq.md#update-failed)
+- [The search finds nothing](https://github.com/VBlackJack/Cortex/blob/main/docs/en/faq.md#nothing-found)
 
 ## How it works
 
@@ -125,22 +156,24 @@ The installed package exposes a single command:
 
 | Subcommand | Purpose |
 |---|---|
-| `cortex setup` | Config + index + client registration in one go (`--kb-path`, `--yes`, `--no-index`, `--reset`). |
-| `cortex serve` | Runs the MCP server (used by clients). |
-| `cortex sync` | Incremental index synchronization. |
-| `cortex search` | Searches the index from the console (debugging aid). |
-| `cortex ingestion` | Shows source health and whether catch-up is due. |
-| `cortex confluence` | Stores the PAT interactively or runs the allowlisted writer. |
-| `cortex config` | Reads or changes configuration through an atomic JSON contract, notably for Companion. |
-| `cortex daemon` | Runs, inspects or stops the shared per-user server used when `[server] mode = "shared"` (configuration default `per-client`; the Windows installer selects `shared`). |
-| `cortex bundle` | Describes or verifies an encrypted portable archive. |
-| `cortex doctor` | Installation diagnostics (read-only). |
-| `cortex profile` | Validates, exports, or applies non-secret team configuration profiles. |
-| `cortex purge` | Verifiable removal of local Cortex indexes, snapshots, logs, config, and credentials. |
-| `cortex stats` | Displays local anonymized search and sync adoption metrics (`--days`, `--all`, `--json`, `--reset`). |
-| `cortex register` / `cortex unregister` | Adds or removes Cortex from MCP clients. |
-| `cortex init` | Creates the single per-user configuration. |
-| `cortex check` | Verifies the installation. |
+| `cortex setup` | Chooses the documents folder, connects the AI tools and builds the index (`--kb-path`, `--clients`, `--yes`, `--no-index`, `--reset`). |
+| `cortex status` | Says whether the index is up to date and what changed (`--json`; writes nothing). |
+| `cortex sync` | Updates the index with new, changed and removed documents. |
+| `cortex search` | Searches the documents from the console. |
+| `cortex sections` | Lists, adds or removes the folders that are searched. |
+| `cortex config` | Shows or changes the settings; with `--json`, the atomic contract used by Companion. |
+| `cortex register` / `cortex unregister` | Connects Cortex to the AI tools, or disconnects it. |
+| `cortex confluence` | Stores the Confluence access token and its expiry date, or downloads the selected pages. |
+| `cortex profile` | Checks, exports or applies team settings (no secret). |
+| `cortex doctor` | Checks the installation and says how to fix it (read-only). |
+| `cortex check` | Checks that the AI tools are connected to this installation. |
+| `cortex purge` | Deletes what Cortex recognizes as its own on this computer, never your documents, after asking (`--dry-run` shows the plan). |
+| `cortex serve` | Runs the server that AI tools start by themselves. |
+| `cortex daemon` | Runs, inspects or stops the shared service used when `[server] mode = "shared"` (configuration default `per-client`; the Windows installer selects `shared`). |
+| `cortex ingestion` | Shows the state of the Confluence download. |
+| `cortex bundle` | Describes or checks an encrypted archive. |
+| `cortex stats` | Shows local usage figures (`--days`, `--all`, `--json`, `--reset`). |
+| `cortex init` | Creates the settings file only. |
 
 `cortex --help` describes every subcommand and `cortex <command> --help` describes
 its options. A prompt-free installation scripts as:
@@ -154,6 +187,7 @@ cortex setup --yes --kb-path "D:\Documents\Knowledge"
 | Tool | Description |
 |---|---|
 | `cortex_search` | Bilingual hybrid search (`vector` + lexical RRF) by default; optional `retrieval_mode` (`hybrid`, `vector`, `rerank`). Parameters: `query`, `section`, `top_k` (1-10), source/author filters, and occurred/updated date ranges. |
+| `cortex_read` | Reads an indexed document, or the rest of it, part by part. Parameters: `path`, `part`, `source_kind`, `max_chars`. |
 | `cortex_sync` | Triggers an incremental sync of the selected folder and, on a full sync, the current published document generation. |
 | `cortex_list_sections` | Lists included sections and "out of policy" folders. |
 | `cortex_freshness` | Read-only vault and ingestion freshness summary. Parameters: `section` (optional), `include_entries` (`false` by default). |
@@ -166,8 +200,8 @@ cortex setup --yes --kb-path "D:\Documents\Knowledge"
   reinstall.
 - [Standalone distribution](https://github.com/VBlackJack/Cortex/blob/main/docs/en/distribution.md): per-platform archives and reproducible builds.
 - [Install from source](https://github.com/VBlackJack/Cortex/blob/main/docs/en/setup.md): prerequisites, MCP clients.
-- [User guide](https://github.com/VBlackJack/Cortex/blob/main/docs/en/user-guide.md): sync, search, tools, doctor, logs.
-- [FAQ](https://github.com/VBlackJack/Cortex/blob/main/docs/en/faq.md): installation, local data, sync, and diagnostics.
+- [User guide](https://github.com/VBlackJack/Cortex/blob/main/docs/en/user-guide.md): commands, updates, search, tools, doctor, logs.
+- [FAQ](https://github.com/VBlackJack/Cortex/blob/main/docs/en/faq.md): AI tools, failed updates, search, local data.
 - [Release notes](https://github.com/VBlackJack/Cortex/blob/main/docs/en/release-notes.md): user-visible changes by version and
   the published-history notice.
 - [Technical changelog](https://github.com/VBlackJack/Cortex/blob/main/CHANGELOG.md): complete changes by version.

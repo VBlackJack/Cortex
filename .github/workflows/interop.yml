@@ -21,8 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       peer_ref:
-        description: "Revision of CortexCompanion to verify against"
-        default: main
+        description: "Revision of CortexCompanion to verify against; empty selects the branch of the same name, else main"
         type: string
 
 permissions:
@@ -37,6 +36,46 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
+      - name: Choose the peer revision
+        id: peer
+        shell: python
+        env:
+          REQUESTED: ${{ inputs.peer_ref }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          PEER_REPOSITORY: https://github.com/VBlackJack/CortexCompanion.git
+        run: |
+          import os
+          import subprocess
+          import sys
+
+          DEFAULT_REF = "main"
+          LOOKUP_TIMEOUT_SECONDS = 60
+          BRANCH_FOUND = 0
+          BRANCH_ABSENT = 2
+
+          repository = os.environ["PEER_REPOSITORY"]
+          ref = os.environ["REQUESTED"]
+          if not ref:
+              branch = os.environ["BRANCH"]
+              try:
+                  lookup = subprocess.run(
+                      ["git", "ls-remote", "--exit-code", "--heads", repository, f"refs/heads/{branch}"],
+                      capture_output=True,
+                      text=True,
+                      check=False,
+                      timeout=LOOKUP_TIMEOUT_SECONDS,
+                  )
+              except subprocess.TimeoutExpired as error:
+                  sys.exit(f"Could not query {repository}: {error}")
+              if lookup.returncode not in (BRANCH_FOUND, BRANCH_ABSENT):
+                  sys.exit(f"Could not query {repository}: {lookup.stderr.strip()}")
+              ref = branch if lookup.returncode == BRANCH_FOUND else DEFAULT_REF
+          message = f"Peer revision: {repository} {ref}"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"ref={ref}\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(f"{message}\n")
+          print(message)
       - name: Checkout this revision
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -47,7 +86,7 @@ jobs:
         with:
           persist-credentials: false
           repository: VBlackJack/CortexCompanion
-          ref: ${{ inputs.peer_ref || 'main' }}
+          ref: ${{ steps.peer.outputs.ref }}
           path: CortexCompanion
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
@@ -84,6 +123,9 @@ jobs:
       - name: Verify the stats and team profile CLI contracts
         working-directory: CortexCompanion
         run: python tests/interop/stats_and_profile_contract_proof.py
+      - name: Verify the status CLI contract
+        working-directory: CortexCompanion
+        run: python tests/interop/status_contract_proof.py
       - name: Verify the doctor and AI client registration CLI contracts
         working-directory: CortexCompanion
         run: python tests/interop/doctor_and_clients_contract_proof.py

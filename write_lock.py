@@ -54,26 +54,27 @@ class CortexWriteLockedError(RuntimeError):
 
 
 @contextmanager
-def chroma_write_lock() -> Iterator[None]:
+def chroma_write_lock(timeout: float | None = None) -> Iterator[None]:
     """Acquire the exclusive Chroma write lock for the duration of the block.
 
     Fails closed: raises CortexWriteLockedError immediately if the lock is
-    not acquired within CORTEX_WRITE_LOCK_TIMEOUT_SECONDS. Never waits
-    unbounded.
+    not acquired within ``timeout`` seconds, CORTEX_WRITE_LOCK_TIMEOUT_SECONDS
+    by default. Never waits unbounded.
     """
+    wait = CORTEX_WRITE_LOCK_TIMEOUT_SECONDS if timeout is None else timeout
     Path(CORTEX_WRITE_LOCK_PATH).parent.mkdir(parents=True, exist_ok=True)
     try:
-        with _LOCK.acquire(timeout=CORTEX_WRITE_LOCK_TIMEOUT_SECONDS):
+        with _LOCK.acquire(timeout=wait):
             yield
     except filelock.Timeout as exc:
         _LOG.warning(
             "chroma_write_lock_timeout path=%s timeout_s=%s - another writer "
             "is presumed active; refusing to write",
             CORTEX_WRITE_LOCK_PATH,
-            CORTEX_WRITE_LOCK_TIMEOUT_SECONDS,
+            wait,
         )
         raise CortexWriteLockedError(
             f"Cortex write lock held by another process (timeout after "
-            f"{CORTEX_WRITE_LOCK_TIMEOUT_SECONDS}s). Refusing to write - "
+            f"{wait}s). Refusing to write - "
             "try again once the other writer finishes."
         ) from exc

@@ -22,7 +22,6 @@ import pytest
 
 import freshness
 import server
-from chunker_utils import METADATA_CONTRACT_FIELDS
 from indexer import SearchResults, _vector_search, build_chroma_where
 from lexical_index import LexicalIndex
 
@@ -134,10 +133,11 @@ def test_epoch_range_and_identity_filters_match_both_search_branches(tmp_path: P
     assert {"updated_at_epoch_ms": {"$lte": 1_785_749_400_000}} in where["$and"]
 
 
-def test_mcp_success_is_structured_with_complete_contract_and_markdown(
+def test_mcp_success_is_text_that_names_the_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(freshness, "KB_PATH", None)
+    monkeypatch.setattr(server, "_search_notices", lambda _hits, _section: [])
     monkeypatch.setattr(
         server,
         "search",
@@ -163,9 +163,9 @@ def test_mcp_success_is_structured_with_complete_contract_and_markdown(
 
     response = server.cortex_search("architecture", source_kinds=["doc"])
 
-    assert isinstance(response, dict)
-    assert response["schema_version"] == 2
-    assert set(response["results"][0]["metadata"]) == set(METADATA_CONTRACT_FIELDS)
-    assert response["results"][0]["citation"] == "https://example.test/pages/123"
-    assert "**Source:** doc / confluence" in response["markdown"]
-    assert "[Architecture](https://example.test/pages/123)" in response["markdown"]
+    assert isinstance(response, str)
+    lines = response.splitlines()
+    assert "[1] Architecture" in lines
+    assert "path: docs/architecture.md | source_kind doc" in lines
+    assert "url: https://example.test/pages/123" in lines
+    assert "structured content" in lines

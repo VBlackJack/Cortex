@@ -748,7 +748,7 @@ async def test_doctor_lifespan_never_opens_chroma(
     def forbidden_collection() -> None:
         raise AssertionError("doctor lifespan must not open PersistentClient")
 
-    monkeypatch.setattr(server, "get_collection", forbidden_collection)
+    monkeypatch.setattr(server, "_open_index_metadata", forbidden_collection)
 
     async with server.app_lifespan(None) as state:
         assert state == {"doctor_read_only": True}
@@ -761,6 +761,7 @@ def test_real_server_handshake_is_read_only_and_self_terminating(tmp_path: Path)
     environ["APPDATA"] = str(tmp_path / "roaming")
     environ["LOCALAPPDATA"] = str(tmp_path / "local")
     environ["HOME"] = str(tmp_path / "home")
+    environ["USERPROFILE"] = str(tmp_path / "home")
     before = _snapshot(tmp_path)
 
     # The ceiling is the one the product uses. A tighter one measured start-up

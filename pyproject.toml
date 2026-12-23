@@ -55,6 +55,7 @@ cortex-local-rag = "cli:main"
 packages = ["confluence_writer", "confluence_writer.resources", "ingestion"]
 py-modules = [
   "_version",
+  "bounded_process",
   "bundle_command",
   "bundle_contract",
   "bundle_format",
@@ -67,6 +68,7 @@ py-modules = [
   "config",
   "config_command",
   "config_contract",
+  "console_report",
   "cortex_logging",
   "daemon_client",
   "daemon_command",
@@ -78,22 +80,37 @@ py-modules = [
   "data_home",
   "dependencies",
   "doctor",
+  "document_reader",
+  "document_view",
   "embedding_fingerprint",
+  "folder_guard",
+  "folder_probe",
   "freshness",
   "index_contract",
+  "index_metadata",
+  "index_record",
+  "index_status",
   "indexer",
   "lexical_index",
+  "mcp_answers",
   "offline_models",
   "profile_command",
   "profile_contract",
   "purge_command",
   "reranker",
+  "runtime_env",
   "server",
+  "tool_runtime",
   "search_command",
+  "search_state",
+  "section_policy",
   "section_roots",
+  "sections_command",
   "setup_config",
   "setup_wizard",
+  "source_walk",
   "stats_command",
+  "status_command",
   "stdio_encoding",
   "sync_command",
   "sync_contract",
@@ -121,6 +138,13 @@ extend-exclude = ["local"]
 select = ["E", "F", "I", "UP", "BLE001", "S110"]
 # StrEnum changes str() and format() of members, which persisted values rely on.
 ignore = ["UP042"]
+
+[tool.ruff.lint.isort]
+# runtime_env sets the environment numpy reads at import: it sorts before everything.
+section-order = ["future", "bootstrap", "standard-library", "third-party", "first-party", "local-folder"]
+
+[tool.ruff.lint.isort.sections]
+bootstrap = ["runtime_env"]
 
 [tool.mypy]
 python_version = "3.11"

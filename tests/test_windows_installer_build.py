@@ -406,8 +406,8 @@ def test_ci_and_iss_require_the_shared_version_guard() -> None:
     assert "#if !SameStr(AppVersion, CompanionPayloadVersionVerified)" in installer
     assert "#ifndef ConverterPayloadVerified" in installer
     assert 'DestDir: "{app}\\Converters"' in installer
-    assert "CloseApplications=force" in installer
-    assert "CloseApplicationsFilter=cortex.exe,CortexCompanion.exe" in installer
+    assert "CloseApplications=no" in installer
+    assert '#include "upgrade-guard.iss"' in installer
     assert 'DestDir: "{app}\\Companion"' in installer
     assert "packaging\\windows\\build_installer.py" in workflow
     assert "& $iscc" not in workflow

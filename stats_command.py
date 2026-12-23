@@ -46,6 +46,7 @@ PRIVACY_GUARANTEE: Literal["local_only_no_content_no_pii"] = "local_only_no_cont
 _SECONDS_PER_DAY = 86400.0
 _DAYS_PER_WEEK = 7.0
 _CONFIRM_RESET_TOKEN = "reset"
+_NO_SEARCH_YET = "No search has been recorded yet."
 
 
 class LatencySummary(BaseModel):  # type: ignore[misc]
@@ -367,42 +368,34 @@ def build_stats_report(
     )
 
 
-def _format_rate(rate: float | None) -> str:
-    if rate is None:
-        return "n/a"
-    return f"{rate:.1%}"
-
-
-def _format_latency(latency: LatencySummary) -> str:
-    if latency.p50 is None or latency.p95 is None or latency.max is None:
-        return "n/a"
-    return f"p50={latency.p50} ms, p95={latency.p95} ms, max={latency.max} ms"
-
-
 def _render_human_report(report: StatsReport) -> None:
-    window_label = "all time" if report.window.all_time else f"last {report.window.days} days"
-    sys.stdout.write(
-        f"Cortex local metrics ({window_label}, {report.privacy_guarantee})\n"
-    )
-    sys.stdout.write(
-        f"  Store: exists={report.storage.exists}, bytes={report.storage.bytes}, "
-        f"records_in_window={report.storage.records_in_window}, "
-        f"records_total={report.storage.records_total}, "
-        f"malformed_skipped={report.storage.records_skipped_malformed}\n"
-    )
-    search = report.search
-    sys.stdout.write(
-        f"  Search: total={search.total}, per_week={search.per_week:.2f}, "
-        f"zero_hit={search.zero_hit_count} ({_format_rate(search.zero_hit_rate)}), "
-        f"degraded={search.degraded_count} ({_format_rate(search.degraded_rate)}), "
-        f"latency=({_format_latency(search.latency_ms)})\n"
-    )
-    sync = report.sync
-    sys.stdout.write(
-        f"  Sync: total={sync.total}, published_files={sync.published_files_total}, "
-        f"removed_files={sync.removed_files_total}, errors={sync.error_total}, "
-        f"latency=({_format_latency(sync.latency_ms)})\n"
-    )
+    storage = report.storage
+    if storage.records_total == 0:
+        lines = [_NO_SEARCH_YET]
+    else:
+        period = (
+            "since the first record"
+            if report.window.all_time
+            else f"in the last {report.window.days} days"
+        )
+        search = report.search
+        sync = report.sync
+        if search.total == 0:
+            lines = [f"No search has been recorded {period}."]
+        else:
+            lines = [f"Searches {period}: {search.total} ({search.per_week:.1f} per week)."]
+            lines.append(
+                f"Searches without a result: {search.zero_hit_count} "
+                f"({search.zero_hit_rate or 0.0:.1%})."
+            )
+            lines.append(
+                f"Answer time: {search.latency_ms.p50} ms typically, "
+                f"{search.latency_ms.p95} ms for the slow ones."
+            )
+        lines.append(f"Index updates {period}: {sync.total}, errors: {sync.error_total}.")
+    if storage.records_skipped_malformed:
+        lines.append(f"Unreadable records ignored: {storage.records_skipped_malformed}.")
+    sys.stdout.write("\n".join(lines) + "\n")
 
 
 def _confirm_reset(args: argparse.Namespace) -> bool:

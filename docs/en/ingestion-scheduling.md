@@ -26,9 +26,13 @@ Scheduler must only start the installed Cortex CLI on the desired timetable.
 
 Use `cortex ingestion due SOURCE_KIND` at session startup. Exit code `0` means
 the configured interval has elapsed and the source command should run. Exit code
-`3` means no catch-up is required. Use `cortex ingestion status SOURCE_KIND` to
-read the latest atomic health snapshot. Configuration or storage errors return
-exit code `1`.
+`3` means the interval has not elapsed. It does not look at the selected pages:
+after a change of selection, run `cortex confluence sync`, which then downloads
+at once. Use `cortex ingestion status SOURCE_KIND` to read the latest atomic
+health snapshot. Configuration or storage errors return exit code `1`. `status`
+also returns `1` when no attempt is recorded yet or when the last attempt ended
+in error. When the Cortex settings file cannot be read, both commands say so in
+one line and exit with `6`.
 For Confluence, the user-facing `confluence` name and canonical `doc` name read
 the same snapshot; every other value is rejected before storage access.
 
@@ -53,10 +57,16 @@ backoff_initial_seconds = 1
 backoff_max_seconds = 60
 backoff_multiplier = 2
 backoff_jitter_ratio = 0.2
-schedule_interval_seconds = 86400
+schedule_interval_seconds = 72000
 ```
 
-Every key above is optional; the file itself may be absent. The default
+The default interval is 72000 seconds (20 hours), so that a daily task downloads
+every day: the last success is recorded when a download starts, so slightly less
+than 24 hours have passed at the next daily check. A file that still holds `86400`
+downloads every second day with a daily schedule.
+
+Every key above is optional; the file itself may be absent, and it may start
+with a byte order mark. The default
 `data_root` is `%LOCALAPPDATA%\Cortex\ingestion`. Use the top-level `--config`
 option to inspect another file without changing the default:
 

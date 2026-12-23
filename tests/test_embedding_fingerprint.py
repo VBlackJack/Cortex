@@ -15,20 +15,27 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
 
 import pytest
 from chromadb.errors import NotFoundError
 
 import embedding_fingerprint
+import folder_guard
+import indexer
 import server
+from config import CHROMA_PATH
 from embedding_fingerprint import (
+    REBUILD_GUIDE_SECTION,
     EmbeddingFingerprintMismatchError,
     current_embedding_fingerprint,
     get_validated_collection,
 )
 from indexer import FastEmbedFunction
+from lexical_index import DEFAULT_LEXICAL_PATH
 
 
 class Collection:
@@ -65,7 +72,7 @@ def isolated_write_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         embedding_fingerprint,
         "chroma_write_lock",
-        lambda: nullcontext(),
+        lambda timeout=None: nullcontext(),
     )
 
 
@@ -205,10 +212,10 @@ def test_cortex_sync_returns_clean_fingerprint_refusal(
     expected = current_embedding_fingerprint()
     stored = {**expected, "fastembed_version": "0.5.1"}
 
-    def refuse_sync(**_kwargs: object) -> dict[str, int]:
+    def refuse_sync(**_kwargs: object) -> object:
         raise EmbeddingFingerprintMismatchError(expected, stored)
 
-    monkeypatch.setattr(server, "sync", refuse_sync)
+    monkeypatch.setattr(indexer, "sync_report", refuse_sync)
 
     response = server.cortex_sync()
 
@@ -218,7 +225,7 @@ def test_cortex_sync_returns_clean_fingerprint_refusal(
 
 
 @pytest.mark.asyncio
-async def test_server_lifespan_refuses_mismatched_collection(
+async def test_first_call_returns_the_refusal_for_a_mismatched_collection(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     expected = current_embedding_fingerprint()
@@ -227,8 +234,112 @@ async def test_server_lifespan_refuses_mismatched_collection(
     def refuse_collection() -> None:
         raise EmbeddingFingerprintMismatchError(expected, stored)
 
-    monkeypatch.setattr(server, "get_collection", refuse_collection)
+    monkeypatch.delenv("CORTEX_DOCTOR_READ_ONLY", raising=False)
+    monkeypatch.setattr(server, "_open_index_metadata", refuse_collection)
 
-    with pytest.raises(EmbeddingFingerprintMismatchError):
-        async with server.app_lifespan(None):
-            raise AssertionError("lifespan must not yield on mismatch")
+    async with server.app_lifespan(None):
+        response = server.cortex_freshness()
+
+    assert "pooling" in response["error"]
+    assert "cortex sync" in response["error"]
+
+
+def test_mismatch_sends_to_the_guide_and_names_both_indexes() -> None:
+    metadata: dict[str, Any] = current_embedding_fingerprint()
+    metadata["pooling"] = "cls"
+
+    with pytest.raises(EmbeddingFingerprintMismatchError) as raised:
+        get_validated_collection(Client(Collection(metadata)), embedding_function=object())
+
+    message = str(raised.value)
+    assert str(CHROMA_PATH) in message
+    assert str(DEFAULT_LEXICAL_PATH) in message
+    guide = Path(__file__).resolve().parents[1] / "docs" / "en" / "user-guide.md"
+    section = guide.read_text(encoding="utf-8").split(f"### {REBUILD_GUIDE_SECTION}")[1]
+    assert REBUILD_GUIDE_SECTION in message
+    for name in (Path(CHROMA_PATH).name, DEFAULT_LEXICAL_PATH.name):
+        assert name in section.split("\n### ")[0]
+
+
+def test_mismatch_asks_to_delete_the_index_entries_and_never_their_folder(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    index = tmp_path / "documents"
+    segment = index / "79280c2f-4bc7-46cc-86ad-1ab3869dd1b9"
+    segment.mkdir(parents=True)
+    for name in folder_guard._CHROMA_SEGMENT_FILES:
+        (segment / name).touch()
+    for name in folder_guard._CHROMA_FILES:
+        (index / name).touch()
+    (index / "my-notes.md").touch()
+    monkeypatch.setattr(embedding_fingerprint, "CHROMA_PATH", str(index))
+    lexical = tmp_path / "lexical.db"
+    monkeypatch.setattr(embedding_fingerprint, "DEFAULT_LEXICAL_PATH", lexical)
+    metadata: dict[str, Any] = current_embedding_fingerprint()
+    metadata["pooling"] = "cls"
+
+    with pytest.raises(EmbeddingFingerprintMismatchError) as raised:
+        get_validated_collection(Client(Collection(metadata)), embedding_function=object())
+
+    message = str(raised.value)
+    assert f"delete from the folder '{index}' only " in message
+    assert message.count(f"'{index}'") == 1
+    place = folder_guard.Place(str(index), "index", "chroma_path")
+    accepted = [Path(entry) for entry in folder_guard.cortex_entries(place)]
+    assert len(accepted) == len(folder_guard._CHROMA_FILES) + 1
+    main_file = "chroma.sqlite3"
+    for entry in accepted:
+        if entry.is_dir():
+            assert f"folders of index files named like '{entry.name}'" in message
+        else:
+            assert f"'{main_file}'" in message
+            suffix = entry.name.removeprefix(main_file)
+            assert entry.name.startswith(main_file) and f"'{suffix or main_file}'" in message
+
+    # Exactly those names, each part of the message read on its own. A segment that
+    # also holds a document is not asked for whole: only its index files are.
+    mixed = index / "11111111-2222-3333-4444-555555555555"
+    mixed.mkdir()
+    for name in (*folder_guard._CHROMA_SEGMENT_FILES, "contract.pdf"):
+        (mixed / name).touch()
+    for name in ("lexical.db", "lexical.db-journal", "lexical.db-wal", "lexical.db-shm"):
+        (tmp_path / name).touch()
+    copies = {"lexical.db.pre-restore-20260101T000000Z", "documents.pre-restore-20260101T000000Z"}
+    for name in copies:
+        (tmp_path / name).touch()
+    (tmp_path / "my-notes.md").touch()
+
+    accepted = [Path(entry) for entry in folder_guard.cortex_entries(place)]
+    assert mixed not in accepted
+    inside = {entry.suffix for entry in accepted if entry.parent == mixed}
+    assert "that hold only '.bin' and '.pickle' files" in message
+    asked_in_index = inside | {
+        entry.name.removeprefix(main_file) or main_file
+        for entry in accepted
+        if entry.parent == index
+    }
+    beside = folder_guard.Place(str(tmp_path), "beside", "chroma_path", index.name)
+    names = {Path(entry).name for entry in folder_guard.cortex_entries(beside)}
+    # Restore copies are backups: the message deliberately does not ask for them.
+    assert {name for name in names if ".pre-restore-" in name} == copies
+    asked_beside = {name.removeprefix(lexical.name) for name in names - copies} - {""}
+    asked_beside.add(str(lexical))
+
+    start = message.index(" only ", message.index("delete from the folder"))
+    cut = message.index(", delete the file ")
+    end = message.index(", then run ")
+    assert set(re.findall(r"'([^']*)'", message[start:cut])) == asked_in_index
+    assert set(re.findall(r"'([^']*)'", message[cut:end])) == asked_beside
+    # What else is quoted: the two fingerprint values, the section of the guide,
+    # the folder that is only located and two commands.
+    assert sorted(re.findall(r"'([^']*)'", message[:start] + message[end:])) == sorted(
+        [
+            "cls",
+            current_embedding_fingerprint()["pooling"],
+            REBUILD_GUIDE_SECTION,
+            "cortex daemon stop --wait",
+            str(index),
+            "cortex sync",
+        ]
+    )

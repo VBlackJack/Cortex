@@ -15,7 +15,10 @@
 
 from __future__ import annotations
 
+import runtime_env as runtime_env
+
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 import fastembed
@@ -29,11 +32,16 @@ from config import (
     LEGACY_INDEX_FASTEMBED_VERSION,
 )
 from index_contract import build_embedding_fingerprint, is_attested_fastembed_migration
+from lexical_index import DEFAULT_LEXICAL_PATH
 from write_lock import chroma_write_lock
 
 _LOG = logging.getLogger("cortex.embedding_fingerprint")
 _FINGERPRINT_KEYS = ("embedding_model", "fastembed_version", "pooling")
 _IMMUTABLE_COLLECTION_METADATA_KEYS = {"hnsw:space"}
+# A search must not sit behind a writer: it answers that the index is being updated.
+READ_WRITE_LOCK_WAIT_SECONDS = 1.0
+# The section of the user guide that the rebuild advice sends to.
+REBUILD_GUIDE_SECTION = "Start from scratch"
 
 
 class EmbeddingFingerprintMismatchError(RuntimeError):
@@ -58,8 +66,15 @@ class EmbeddingFingerprintMismatchError(RuntimeError):
         super().__init__(
             "Cortex embedding fingerprint mismatch. "
             f"{details}. Refusing search and writes because the vector spaces "
-            "are incompatible. Rebuild procedure: stop Cortex and any connected "
-            f"MCP clients, delete '{CHROMA_PATH}', then run 'cortex sync' "
+            "are incompatible. Rebuild procedure, as in the section "
+            f"'{REBUILD_GUIDE_SECTION}' of the user guide: stop Cortex and any connected "
+            "MCP clients (and the shared service: 'cortex daemon stop --wait'), delete "
+            f"from the folder '{CHROMA_PATH}' only 'chroma.sqlite3' (with its "
+            "'-journal', '-wal', '-shm' files) and the folders of index files named "
+            "like '79280c2f-4bc7-46cc-86ad-1ab3869dd1b9' that hold only '.bin' and "
+            "'.pickle' files, delete the file "
+            f"'{DEFAULT_LEXICAL_PATH}' (with '-journal', '-wal' and '-shm'), then run "
+            "'cortex sync' "
             "(or synchronize in Cortex Companion)."
         )
 
@@ -78,9 +93,12 @@ def legacy_index_fingerprint() -> dict[str, str]:
     }
 
 
-def _stored_fingerprint(collection: Any) -> dict[str, object]:
-    metadata = collection.metadata or {}
+def _fingerprint_of(metadata: Mapping[str, Any]) -> dict[str, object]:
     return {key: metadata[key] for key in _FINGERPRINT_KEYS if key in metadata}
+
+
+def _stored_fingerprint(collection: Any) -> dict[str, object]:
+    return _fingerprint_of(collection.metadata or {})
 
 
 def _is_attested_upgrade(
@@ -95,6 +113,25 @@ def _is_attested_upgrade(
             expected["fastembed_version"],
         )
     )
+
+
+def check_collection_fingerprint(metadata: Mapping[str, Any]) -> None:
+    """Refuse the metadata of a collection from another vector space; write nothing.
+
+    Same verdict and error text as opening the collection, for a reader that must
+    not stamp or migrate it. A collection without any fingerprint counts as the
+    attested unstamped index.
+    """
+    expected = current_embedding_fingerprint()
+    stored = _fingerprint_of(metadata) or dict(legacy_index_fingerprint())
+    if stored != expected and not _is_attested_upgrade(stored, expected):
+        _LOG.error(
+            "embedding_fingerprint_mismatch collection=%s stored=%s runtime=%s",
+            COLLECTION_NAME,
+            stored,
+            expected,
+        )
+        raise EmbeddingFingerprintMismatchError(expected, stored)
 
 
 def _validate_fingerprint(collection: Any) -> bool:
@@ -156,14 +193,18 @@ def _stamp_legacy_collection(collection: Any) -> None:
 
 
 def get_validated_collection(client: Any, embedding_function: Any) -> Any:
-    """Open/create a collection, migrate an unstamped legacy index, and validate."""
+    """Open/create a collection, migrate an unstamped legacy index, and validate.
+
+    A caller that already holds the write lock, a sync, is not delayed. A read
+    waits for it READ_WRITE_LOCK_WAIT_SECONDS at most.
+    """
     try:
         collection = client.get_collection(
             name=COLLECTION_NAME,
             embedding_function=embedding_function,
         )
     except NotFoundError:
-        with chroma_write_lock():
+        with chroma_write_lock(timeout=READ_WRITE_LOCK_WAIT_SECONDS):
             try:
                 collection = client.get_collection(
                     name=COLLECTION_NAME,
@@ -186,7 +227,7 @@ def get_validated_collection(client: Any, embedding_function: Any) -> Any:
     if _validate_fingerprint(collection):
         return collection
 
-    with chroma_write_lock():
+    with chroma_write_lock(timeout=READ_WRITE_LOCK_WAIT_SECONDS):
         collection = client.get_collection(
             name=COLLECTION_NAME,
             embedding_function=embedding_function,

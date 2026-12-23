@@ -12,7 +12,8 @@ the target machine.
 
 ## Command model
 
-The same binary exposes the complete command surface:
+The same binary exposes every command. These are the main ones; `cortex --help`
+lists them all:
 
 ```text
 cortex setup
@@ -53,9 +54,10 @@ use.
 The setup is user-scoped. Project-scoped MCP registration is intentionally not
 part of Cortex.
 
-The first index or server startup may download the configured embedding and
-reranker models into the FastEmbed cache. Network access is therefore required
-once for an empty model cache. Knowledge-base content and the resulting index
+The first update, the first search or the start of the shared service may
+download the embedding model into the FastEmbed cache. The reranker model is
+downloaded later, by the first search that asks for `rerank`. Network access is
+therefore required for each model that is not in the cache yet. Knowledge-base content and the resulting index
 remain local.
 
 ## Build locally

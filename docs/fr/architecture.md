@@ -33,14 +33,17 @@ choisis par l'utilisateur vivent sous `kb_path` avec `source_kind=note`. Les
 writers optionnels publient des générations Markdown immuables sous la racine
 d'ingestion avec `source_kind=doc` ; seule la génération désignée par
 `current.json` est éligible. `indexer.py` écrit ChromaDB et SQLite FTS5, puis
-`server.py` expose la recherche hybride structurée et la fraîcheur en lecture
-seule aux clients MCP.
+`server.py` expose la recherche hybride, la lecture des documents et la fraîcheur en lecture
+seule aux clients MCP. La fraîcheur lit les métadonnées de l'index en SQL, en lecture
+seule : elle n'ouvre ni Chroma ni le modèle d'embedding.
 
 ## Mode par client ou mode partagé
 
-Par défaut (`[server] mode = "per-client"`), chaque session de client MCP lance
-son propre `cortex serve`, qui charge le modèle d'embedding, ouvre l'index et ne
-sert que ce client. Trente sessions ouvertes font trente processus complets.
+L'installeur Windows choisit `shared` par défaut. Sans table `[server]`, ou avec `mode = "per-client"`, chaque session de client MCP lance
+son propre `cortex serve`, qui ne sert que ce client. Il répond à `initialize`
+sans rien ouvrir : le premier appel qui a besoin de l'index l'ouvre et charge le
+modèle d'embedding, une seule fois. Trente sessions ouvertes font trente
+processus, chacun complet dès qu'une première question lui a été posée.
 
 Avec `mode = "shared"`, la ligne de commande inscrite dans les clients reste
 `cortex serve`, mais elle devient un relais léger :
@@ -51,21 +54,30 @@ client MCP --stdio--> cortex serve (relais) --+--> point local --> cortex daemon
 client MCP --stdio--> cortex serve (relais) --+                    (un par utilisateur)
 ```
 
-**Ce qui est partagé.** Le démon héberge l'unique instance FastMCP et ses quatre
+**Ce qui est partagé.** Le démon héberge l'unique instance FastMCP et ses cinq
 outils, le modèle d'embedding, le reranker, un client Chroma et une connexion
 lexicale en lecture seule, le verrou d'écriture et les journaux. Chaque
 connexion garde sa propre session MCP : initialisation, identifiants de requête
-et annulation. Les outils synchrones s'exécutent dans des threads de travail :
-une longue `cortex_sync` ne gèle jamais les autres sessions ; les lectures
-passent une à une, et une seconde sync lancée depuis une autre session reçoit la
-même réponse "locked" qu'une sync bloquée par un autre processus.
+et annulation.
+
+**Comment les outils s'exécutent, dans les deux modes.** Aucun outil ne
+s'exécute sur la boucle d'événements : un serveur continue de répondre pendant
+qu'il travaille. Les recherches passent une à une. Une mise à jour de l'index
+s'exécute dans un thread qui lui est propre : les recherches répondent pendant ce
+temps, et elle continue quand l'appel qui l'a lancée est annulé. Un appel
+`cortex_sync` attend au plus 40 secondes puis répond que la mise à jour est
+toujours en cours ; l'appel suivant dit comment elle s'est terminée. Un appel
+fait pendant une mise à jour l'attend quand elle couvre ce qui est demandé, et
+sinon lance la sienne ensuite.
 
 **Voir les autres écrivains.** Un client Chroma de longue durée ne voit pas les
 vecteurs écrits par un autre processus : son segment vectoriel reste tel qu'il a
-été chargé. Le démon rouvre donc son client avant une lecture dès que les
-fichiers de l'index ont changé et que le verrou d'écriture est de nouveau libre :
+été chargé. Le démon rouvre donc son client avant une lecture dès qu'un autre
+processus a écrit dans l'index et que le verrou d'écriture est de nouveau libre :
 une `cortex sync` lancée depuis une console ou une tâche planifiée est visible
-dès la recherche suivante.
+dès la recherche suivante. Une écriture se reconnaît à la dernière écriture
+consignée dans la base de l'index, et non à la taille ou à la date de ses
+fichiers : ouvrir ou interroger l'index ne recharge rien.
 
 **Sécurité du point d'accès.** Aucun port TCP n'est jamais ouvert. Sous Windows,
 le point d'accès est le named pipe `\\.\pipe\cortex-<SID utilisateur>-v1`, créé
@@ -85,21 +97,32 @@ jamais journalisé.
 - Un démon par utilisateur, tenu par `<data home>\daemon\daemon.lock` ; le
   système le libère si le processus meurt.
 - Le premier relais qui ne trouve pas de démon en lance un, détaché, puis
-  l'attend 10 secondes au plus ; au-delà, il sert lui-même la session en mode
-  par client.
+  l'attend 20 secondes au plus (45 quand il se reconnecte) ; au-delà, il sert
+  lui-même la session en mode par client. Il ne lance pas un second démon tant
+  que celui qu'il a lancé tourne encore.
+- Le démon accepte les sessions dès que ses outils sont chargés ; le préchauffage
+  du modèle se fait en arrière-plan, et une recherche arrivée trop tôt l'attend.
 - Le démon se draine et s'arrête après `idle_timeout_seconds` sans session,
   quand `config.toml` change (il résout la configuration une fois au démarrage,
   comme tout processus Cortex), sur `cortex daemon stop`, ou quand un relais
   d'une version plus récente le demande. Un drainage laisse finir les requêtes
-  en cours, une sync toujours.
+  en cours, une sync toujours. Un fichier illisible ou invalide ne change rien
+  pour les sessions ouvertes : le démon garde ses réglages jusqu'à la réparation
+  du fichier. `cortex doctor` nomme l'erreur, et un outil d'IA lancé entre-temps
+  n'a pas Cortex.
 - Quand la connexion se ferme, le relais répond une erreur JSON-RPC pour une
   requête en cours, sans jamais la rejouer, puis se reconnecte et rejoue
-  l'échange `initialize` de la session. Après trois pertes en cinq minutes, il
-  sert le reste de la session dans son propre processus.
-- Un relais dont l'environnement `CORTEX_*` diffère de celui du démon, ou qui
-  rencontre un démon plus récent ou un point d'accès tenu par un autre
-  processus, sert sa session en mode par client. Il ne prend jamais le contrôle
-  d'un point d'accès.
+  l'échange `initialize` de la session ; un `initialize` sans réponse est envoyé
+  de nouveau. Après trois pertes en cinq minutes, il sert le reste de la session
+  dans son propre processus. Quand le démon refuse de démarrer à cause des
+  réglages, le relais répond à chaque requête avec la raison jusqu'à la
+  réparation.
+- Un relais s'attache quand le démon répond avec les mêmes réglages : la
+  configuration résolue (fichier et environnement, hors table `[server]`), les
+  dossiers de données et les autres variables `CORTEX_*`. Un relais aux réglages
+  différents, ou qui rencontre un démon plus récent ou un point d'accès tenu par
+  un autre processus, sert sa session en mode par client. Il ne prend jamais le
+  contrôle d'un point d'accès.
 
 Limite connue : un client qui place ses serveurs dans un job Windows tué à la
 fermeture sans autoriser la sortie du job (c'est le cas du client du SDK MCP
@@ -117,10 +140,11 @@ relais en lancent alors un nouveau.
 |-- chunker_utils.py    <- Fonctions partagees (hash, split, paths)
 |-- indexer.py          <- Sync incrementale vers ChromaDB
 |-- lexical_index.py    <- Index SQLite FTS5 derive
+|-- index_metadata.py   <- Lecture SQL des métadonnées de l'index
 |-- freshness.py        <- Fraicheur du vault et de la generation courante
 |-- ingestion\          <- Generations atomiques, planification, sante, credentials
 |-- confluence_writer\  <- Source REST sur liste blanche et pont console
-|-- server.py           <- Serveur MCP FastMCP (4 outils Cortex)
+|-- server.py           <- Serveur MCP FastMCP (5 outils Cortex)
 |-- daemon_*.py         <- Mode partage : demon, relais, point d'acces, trames
 |-- sync.bat            <- Developpement : sync section par section (%~dp0)
 |-- setup_config.py     <- Enregistrement multi-client sur + validation
@@ -146,9 +170,9 @@ entièrement sur CPU, utilise ~150 Mo de RAM, et ne touche pas au GPU.
 L'index et les requêtes doivent utiliser exactement le même espace vectoriel.
 Cortex stocke donc dans les métadonnées Chroma le modèle, la version de
 `fastembed` et le pooling (`mean`, contrat explicite depuis le correctif
-qdrant/fastembed#436 actif en v0.6.0 pour ce modèle). Au démarrage, avant une
-recherche et avant toute écriture, Cortex refuse l'accès si une valeur diffère
-et indique la procédure de reconstruction. L'index historique attesté le
+qdrant/fastembed#436 actif en v0.6.0 pour ce modèle). À l'ouverture de l'index,
+avant une recherche et avant toute écriture, Cortex refuse l'accès si une valeur
+diffère et indique la procédure de reconstruction. L'index historique attesté le
 2026-07-12 est migré une seule fois vers le fingerprint
 `fastembed=0.8.0 / pooling=mean`.
 

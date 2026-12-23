@@ -8,7 +8,7 @@
 
 | Variable | Role | Default |
 |---|---|---|
-| `CORTEX_KB_PATH` | Optional override of `kb_path` | none |
+| `CORTEX_KB_PATH` | Optional override of `kb_path` (full path) | none |
 | `CORTEX_WRITE_LOCK_PATH` | Override the lock path | `<data_home>/chroma_db.write.lock` |
 | `CORTEX_WRITE_LOCK_TIMEOUT_SECONDS` | Override the lock timeout | `30` |
 | `CORTEX_MAX_MARKDOWN_FILE_SIZE_BYTES` | Override the Markdown size limit | `1000000` |
@@ -16,7 +16,38 @@
 The user configuration lives in `%APPDATA%\Cortex\config.toml` with
 `schema_version = 1`. It never contains a secret. Precedence is environment
 variable > TOML file > product default. Historical environment variables remain
-compatible for existing setups.
+compatible for existing setups. The three TOML files of the next section may
+start with a byte order mark.
+
+`cortex config` shows the settings file, the documents folder and where that
+folder comes from:
+
+```powershell
+cortex config
+```
+
+The folder line ends with `(from the settings file)` or
+`(from the CORTEX_KB_PATH variable)`. While that variable is set, it wins:
+`cortex config set --kb-path` warns that the new folder is not used until you
+remove the variable. It also warns when the folder does not exist yet, and it
+refuses a path that is not a full path.
+
+A settings file that is there and cannot be read, for example because access is
+refused, is treated as invalid, not as absent. A command that only reads says so
+and exits with code `6`; a `cortex config` command that writes exits with `1`
+(`invalid_configuration`). The `--json` reads of `cortex config` still exit with
+`0`, with `present: true` and `content_hash: null`.
+
+If the settings file is damaged, `cortex config set --kb-path` writes a new one
+that keeps only this folder, and keeps the damaged bytes beside it, under a name
+ending in `.invalid.bak`.
+
+### A private copy of the settings
+
+An application installed from the Microsoft Store can keep its own copy of the
+settings under `%LOCALAPPDATA%\Packages`. That copy may differ from the one you
+edit. `cortex status` then names its path, and `cortex doctor` asks you to keep
+one configuration file and delete the other copy.
 
 Schema v1 accepts the optional `chroma_path` and `index_whole_folder` keys, so
 any existing v1 file stays valid. By default the lightweight configuration
@@ -32,7 +63,7 @@ none of these files accepts a secret:
 |---|---|---|
 | `%APPDATA%\Cortex\config.toml` | User-selected Markdown/PDF folder and derived indexes | This page |
 | `%APPDATA%\Cortex\ingestion.toml` | Shared generations, retention, retry, lock, credential lifetime, and cadence | [Ingestion scheduling](ingestion-scheduling.md) |
-| `%APPDATA%\Cortex\confluence.toml` | Confluence URL, console, declared expiry, limits, and whole-space or page selection | [Confluence writer](confluence-writer.md) |
+| `%APPDATA%\Cortex\confluence.toml` | Confluence URL, console, declared expiry, limits, and whole-space, page or subtree selection | [Confluence writer](confluence-writer.md) |
 
 Environment variables override the matching TOML values. The PAT is stored
 interactively in Windows Credential Manager, never in a TOML file or an
@@ -40,10 +71,12 @@ environment variable. Without `confluence.toml`, interactive storage uses the
 default `cortex-spike` Windows target, while page additions and collection stay
 disabled until the file is created.
 
-`confluence.toml` accepts schema v1 and v2. Existing schema v1 files remain
+`confluence.toml` accepts schema v1, v2 and v3. Existing schema v1 files remain
 whole-space allowlists and are never rewritten while loading. Schema v2
 requires each space to declare `selection = "whole_space"` or
-`selection = "pages"`; page mode may deliberately contain an empty list.
+`selection = "pages"`; page mode may deliberately contain an empty list. Schema v3
+adds `selection = "subtree"` (the listed pages and their child pages). Companion
+writes it when you choose `Page and subtree`.
 
 Programmatic updates use a dedicated mutation lock beside `confluence.toml`,
 not the ingestion sync lock or the Chroma lock. The writer compares the SHA-256
@@ -85,10 +118,11 @@ write_lock_path = "C:\\Users\\me\\AppData\\Local\\Cortex\\chroma_db.write.lock"
 write_lock_timeout_seconds = 30
 ```
 
-Create the file manually or run:
+Create the file manually or run `cortex init` (from a clone of the repository:
+`python setup_config.py --init`):
 
 ```powershell
-python setup_config.py --init
+cortex init
 ```
 
 `kb_path` is required for `cortex_sync` and `cortex_freshness`, with no default.
@@ -100,9 +134,15 @@ or set explicitly for a specific operational need.
 ## Whole folder or sections
 
 With `index_whole_folder = true`, Cortex recursively indexes all of `kb_path`
-while still honoring `excluded_dirs` and `exclude_files`. This is the Windows
-installer default for a new machine. `included_sections` remains in the file
-but is not used in this mode.
+while still honoring `excluded_dirs` and `exclude_files`. This is the default of
+every new configuration (`cortex setup`, the Windows installer and
+`cortex config set --expect-absent`). For `cortex setup` and the installer,
+`CORTEX_INDEX_MODE` can choose otherwise; `cortex config set` ignores it. `included_sections` remains in the file but is not used in this mode.
+
+A new file also excludes `node_modules`, `venv`, `site-packages`, `__pycache__`,
+`$RECYCLE.BIN` and `System Volume Information`. A file that does not set
+`excluded_dirs` keeps the shorter historical list. A damaged file rebuilt by
+`cortex config set` keeps sections mode, so a repair never widens the index.
 
 An existing configuration without `index_whole_folder` keeps its historical
 behavior: the absent value means `false` and enables sections.
@@ -111,8 +151,9 @@ Changing the mode relabels every indexed file at the next synchronisation, which
 republishes the whole knowledge base once and removes the generation the previous
 mode left behind.
 
-To change modes safely on an existing installation, select `Reset` in the
-installer or run:
+To change modes safely on an existing installation, on the installer page
+`Existing Cortex configuration`, select
+`Reset configuration and clear the generated index`, or run:
 
 ```powershell
 $env:CORTEX_KB_PATH = "D:\Knowledge"
@@ -120,9 +161,22 @@ $env:CORTEX_INDEX_MODE = "whole"
 cortex setup --reset --yes
 ```
 
-Reset removes `config.toml` and generated data from the data home before
-rebuilding the index. It never deletes `kb_path`. Without `--reset`, an
-existing configuration remains untouched.
+Reset first checks the new choices and stops the shared service, then removes
+`config.toml` and what Cortex recognizes as its own in its data folder before
+rebuilding the index. The `models` folder stays. It never deletes `kb_path`.
+Everything else is kept and named (`Kept (not created by Cortex)`), except a
+file of yours in `models`: it is kept but not named. A link is removed without
+entering it, and the reset says where its content is. An index kept outside the
+data folder is not deleted: the reset names it. Reset is refused when a
+documents folder is inside the Cortex data folder, when the settings do not say
+where your documents are (`config.toml` missing, damaged or without a documents
+folder) and that folder holds something Cortex did not create, or while an
+update holds the write lock. It also refuses, before deleting anything, when
+`config.toml` cannot be changed, when the data folder or the settings folder is
+a link or a mounted volume, while pages are being downloaded and while a program
+has the index open. Without `--reset`, an existing configuration remains
+untouched. The full procedure is in [Reinstall and
+reset](windows-install.md#reinstall-and-reset).
 
 Indexable sections are defined by `included_sections` in `config.toml`. A
 top-level folder absent from both the allowlist and the denylist is never
@@ -134,9 +188,15 @@ From Claude, the `cortex_list_sections` MCP tool lists all available sections.
 
 ### Add a new section
 
-1. Export the section under the configured `kb_path` folder.
-2. Add its name to `included_sections` in `config.toml`.
+1. Put the folder directly under the documents folder (`kb_path`).
+2. Run `cortex sections add NAME`.
 3. Run `cortex sync` (or `cortex_sync` from Claude).
+
+`cortex sections` lists the searched folders, the missing ones and those that are
+not searched. `cortex sections add NAME --folder PATH` searches a folder that
+lives elsewhere, and `cortex sections remove NAME` stops searching one without
+touching its files. The last searched folder cannot be removed. The command
+applies to sections mode only.
 
 Without this opt-in, the folder stays visible as "out of policy" but is never
 sent to the embedding model.
@@ -172,6 +232,10 @@ reports one `config.section_roots.<section>` check per mount, FAIL with the
 path when the folder is missing, and a sync reports `section_unavailable` with
 the mount path while it preserves the indexed content.
 
+By hand, `cortex config roots`, `cortex config set-root NAME PATH` and
+`cortex config clear-root NAME` need no option. Without `--json`, `cortex config`
+shows the settings and a change reads the current file itself before writing.
+
 Two machine commands read and change the table through the same
 compare-and-swap protection as `cortex config set` (exit code 0 on success, 9
 for a stale hash, 2 when locked, 6 for invalid input, 1 otherwise):
@@ -187,8 +251,9 @@ whether the folder exists; the hash it returns is the one `set-root` and
 `clear-root` expect. Their documents carry `contract_version: 1` and are
 described in the [specification](spec.md#cli-contracts).
 
-Known limits: Cortex Companion does not display or edit mounts yet; use these
-commands or edit `config.toml`, then restart the MCP clients.
+Cortex Companion shows and changes mounts too, in `Settings > Sections`
+(`Mount elsewhere`, `Use the default location`). Restart the MCP clients after a
+change.
 
 ## Shared server
 
@@ -208,7 +273,8 @@ idle_timeout_seconds = 900
 
 Any other key in the table is refused. The table is written only when it departs
 from the defaults, so a file that never opted in stays readable by an older
-Cortex. There is no environment variable for it.
+Cortex. No environment variable changes it in an existing file; `CORTEX_SERVER_MODE`
+(`shared` or `per-client`) only chooses the mode while no settings file exists.
 
 Two machine commands read and change it through the same compare-and-swap
 protection and exit codes as `cortex config set-root`:
@@ -242,7 +308,9 @@ A `schema_version = 1` profile may include `[knowledge_base]`
 `[server]` (`mode`, `idle_timeout_seconds`), and `[confluence]` (`base_url`,
 `credential_target`, `[[confluence.spaces]]`). Machine paths (`kb_path`,
 `chroma_path`, `section_roots`, `console_path`) and credentials/expiry fields
-(`pat`, `token`, `auth_expires_at`) are rejected strictly. Applying a profile
+(`pat`, `token`, `auth_expires_at`) are rejected strictly. A profile that lists
+`included_sections` without `index_whole_folder` selects sections mode, and both
+the dry run and the apply say so. Applying a profile
 preserves local paths, `[section_roots]` mounts (failing closed on conflict),
 and personal Confluence expiry dates, merging spaces by `space_key` unless
 `--replace-spaces` is passed.
@@ -295,10 +363,11 @@ safety margin. See "Why 512 characters per chunk?" in the
 ## Migrating the old index
 
 If `chroma_db` still exists next to the code and the data home target does not,
-`setup_config.py` offers to move it:
+Cortex asks you to move it. Run `cortex register --migrate-data` (from a clone:
+`python setup_config.py --migrate-data`):
 
 ```powershell
-python setup_config.py --migrate-data
+cortex register --migrate-data
 ```
 
 The move uses an atomic rename and never creates a silent copy. If source and

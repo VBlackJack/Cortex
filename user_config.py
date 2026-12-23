@@ -21,7 +21,7 @@ import os
 import tempfile
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 
@@ -48,6 +48,20 @@ DEFAULT_EXCLUDED_DIRS = frozenset(
         "_journal",
     }
 )
+# Written into new files only: folders that hold tooling or system data, never
+# documents. A file without the key keeps DEFAULT_EXCLUDED_DIRS.
+NEW_CONFIG_EXCLUDED_DIRS = DEFAULT_EXCLUDED_DIRS | frozenset(
+    {
+        "node_modules",
+        "venv",
+        "site-packages",
+        "__pycache__",
+        "$RECYCLE.BIN",
+        "System Volume Information",
+    }
+)
+# Onboarding variables that express an explicit choice of what to index.
+_INDEX_CHOICE_VARIABLES = ("CORTEX_INDEX_MODE", "CORTEX_INDEX_SECTIONS")
 DEFAULT_EXCLUDE_FILES = frozenset({"00_INDEX.md"})
 DEFAULT_MAX_MARKDOWN_FILE_SIZE_BYTES = 1_000_000
 DEFAULT_MAX_PDF_SIZE_BYTES = 50_000_000
@@ -186,6 +200,11 @@ def _error(message: str, path: Path) -> CortexConfigError:
     return CortexConfigError(f"{message} Configuration file: '{path}'.")
 
 
+def unreadable_config_error(path: Path, cause: Exception) -> CortexConfigError:
+    """Return the error for a configuration file that is there and cannot be read."""
+    return _error(f"Could not read valid TOML: {cause}", path)
+
+
 def _require_exact_type(
     data: dict[str, Any], key: str, expected: type, path: Path
 ) -> Any:
@@ -286,13 +305,14 @@ def _environment_sections(
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
     try:
-        with path.open("rb") as handle:
-            data = tomllib.load(handle)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
-        raise _error(f"Could not read valid TOML: {exc}", path) from exc
+        # An editor may save the file with a byte order mark, which is accepted.
+        data = tomllib.loads(path.read_bytes().decode("utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    # Every other failure, a location that refuses included, is not an absent file.
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise unreadable_config_error(path, exc) from exc
     unknown = sorted(set(data) - _ALLOWED_KEYS)
     if unknown:
         raise _error(f"Unknown configuration key(s): {', '.join(unknown)}.", path)
@@ -519,6 +539,24 @@ def load_user_config(
         write_lock_timeout_seconds=write_lock_timeout,
         section_roots=section_roots,
         **server_settings,
+    )
+
+
+def new_file_config(
+    config: CortexUserConfig, environ: Mapping[str, str]
+) -> CortexUserConfig:
+    """Return ``config`` with the defaults of a configuration file created now.
+
+    A new file indexes the whole folder unless the environment chooses what to
+    index. The loader defaults are separate: they describe files already written.
+    """
+    created = replace(config, excluded_dirs=NEW_CONFIG_EXCLUDED_DIRS)
+    if any(environ.get(name, "").strip() for name in _INDEX_CHOICE_VARIABLES):
+        return created
+    return replace(
+        created,
+        index_whole_folder=True,
+        included_sections=GENERIC_INCLUDED_SECTIONS,
     )
 
 

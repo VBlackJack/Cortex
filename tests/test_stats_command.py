@@ -15,7 +15,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -26,6 +29,7 @@ import indexer
 import search_command
 import server
 import stats_command
+import tool_runtime
 import usage_metrics
 from confluence_writer.constants import (
     EXIT_INVALID_INPUT,
@@ -209,10 +213,8 @@ def test_server_and_cli_hooks_record_with_plain_list_mocks(
     monkeypatch.setattr(server, "search", lambda **_kw: [])
     server.cortex_search(query="plan", source_kinds=["  "])
 
-    monkeypatch.setattr(
-        server,
-        "sync",
-        lambda **_kw: {
+    mcp_report = build_sync_report(
+        counters={
             "published_files": 2,
             "added_chunks": 5,
             "deleted_chunks": 0,
@@ -221,7 +223,17 @@ def test_server_and_cli_hooks_record_with_plain_list_mocks(
             "empty_files": 0,
             "errors": 0,
         },
+        scope=SyncScope(
+            requested_section=None,
+            resolved_sections=(),
+            index_whole_folder=True,
+            included_ingestion_documents=True,
+        ),
+        ingestion=SyncIngestion(source_kind="doc", indexed_generation_id=None),
+        indexes=SyncIndexes(chroma="ok", lexical="ok"),
+        errors=[],
     )
+    monkeypatch.setattr(indexer, "sync_report", lambda **_kw: mcp_report)
     server.cortex_sync()
 
     monkeypatch.setattr(
@@ -270,7 +282,9 @@ def test_server_and_cli_hooks_record_with_plain_list_mocks(
 
 
 @pytest.mark.asyncio
-async def test_daemon_sync_lock_contention_records_locked_metric(tmp_path: Path) -> None:
+async def test_daemon_sync_lock_contention_records_locked_metric(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     env = _isolated_env(tmp_path)
     cfg = tmp_path / "config.toml"
     cfg.write_text("schema_version = 1\n", encoding="utf-8")
@@ -281,13 +295,27 @@ async def test_daemon_sync_lock_contention_records_locked_metric(tmp_path: Path)
         idle_timeout_seconds=60,
         config_path=cfg,
     )
-    runtime._server = server  # type: ignore[assignment]
-    runtime.sync_lock.acquire()
+    release = threading.Event()
+    entered = threading.Event()
+
+    def blocked_run(*_args: object) -> tuple[str, str]:
+        entered.set()
+        release.wait(10)
+        return "succeeded", "done"
+
+    runtime._tools.updates = replace(
+        server.SYNC_UPDATES,
+        prepare=lambda section: tool_runtime.UpdateRequest(section, section, str(section)),
+        run=blocked_run,
+    )
+    first = asyncio.create_task(runtime._tools.update("x"))
+    assert await asyncio.to_thread(entered.wait, 5)
+    monkeypatch.setattr(tool_runtime, "SYNC_ANSWER_SECONDS", 0.2)
     try:
-        wrapped = runtime._sync_tool(lambda: "ok")
-        message = await wrapped()
+        message = await asyncio.wait_for(runtime._tools.update("y"), 10)
     finally:
-        runtime.sync_lock.release()
+        release.set()
+    await first
 
     assert message == server.SYNC_LOCKED_MESSAGE
     loaded = usage_metrics.load_metrics(env)
@@ -295,3 +323,37 @@ async def test_daemon_sync_lock_contention_records_locked_metric(tmp_path: Path)
     assert loaded.records[0]["op"] == "sync"
     assert loaded.records[0]["surface"] == "mcp"
     assert loaded.records[0]["status"] == "locked"
+
+
+def test_stats_text_on_an_empty_store_is_one_sentence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert stats_command.main([], environ=_isolated_env(tmp_path)) == EXIT_OK
+
+    assert capsys.readouterr().out == "No search has been recorded yet.\n"
+
+
+def test_stats_text_gives_sentences(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    env = _isolated_env(tmp_path)
+    for hits, latency in ((0, 100.0), (2, 300.0)):
+        usage_metrics.record_search_event(
+            surface="cli",
+            mode="hybrid",
+            degraded=False,
+            section_filtered=False,
+            source_filtered=False,
+            hit_count=hits,
+            latency_ms=latency,
+            environ=env,
+        )
+
+    assert stats_command.main([], environ=env) == EXIT_OK
+
+    assert capsys.readouterr().out.splitlines() == [
+        "Searches in the last 30 days: 2 (0.5 per week).",
+        "Searches without a result: 1 (50.0%).",
+        "Answer time: 100 ms typically, 300 ms for the slow ones.",
+        "Index updates in the last 30 days: 0, errors: 0.",
+    ]

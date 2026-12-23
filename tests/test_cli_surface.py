@@ -180,7 +180,6 @@ def test_version_flag_prints_exactly_the_package_version() -> None:
         ["config", "set", "--json", "--kb-path", "C:/kb", "--expected-sha", _HASH],
         ["config", "set-root", "_memory", "D:/moved/_memory", "--json"],
         ["config", "clear-root", "--json", "--expected-hash", _HASH],
-        ["config", "roots"],
         ["search", "plan", "--json", "--source-kind", "confluence"],
         ["ingestion", "due", "doc", "--config", _INGESTION],
         ["stats", "--days", "0"],
@@ -213,7 +212,7 @@ def test_doctor_and_register_are_exposed_as_machine_commands() -> None:
 
 
 def test_machine_commands_are_a_subset_of_the_root_commands() -> None:
-    root = {name for name, _ in cli._COMMANDS}
+    root = {name for _, name, _ in cli._COMMANDS}
     assert set(cli_surface.machine_commands()) <= root
 
 

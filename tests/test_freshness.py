@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 import freshness
+import source_walk
 from chunker_utils import sha256_bytes
 from config import (
     FRESHNESS_CONTRACT_ID,
@@ -702,13 +703,13 @@ def test_excluded_and_source_scans_walk_each_folder_once(
     (root / "knowledge" / "_archive" / "old.md").write_bytes(b"# Old\nArchived.\n")
     (root / "knowledge" / "image.png").write_bytes(b"\x89PNG")
     scanned: list[str] = []
-    real_scandir = freshness.os.scandir
+    real_scandir = source_walk.os.scandir
 
     def counting_scandir(path: Any) -> Any:
         scanned.append(Path(path).name)
         return real_scandir(path)
 
-    monkeypatch.setattr(freshness.os, "scandir", counting_scandir)
+    monkeypatch.setattr(source_walk.os, "scandir", counting_scandir)
     scope = freshness.FreshnessScope(
         kb_path=str(root),
         included_sections=frozenset({"knowledge"}),

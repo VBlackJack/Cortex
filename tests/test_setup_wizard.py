@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 from types import ModuleType
 
 import pytest
@@ -24,6 +25,16 @@ import cli
 import setup_config
 import setup_wizard
 from setup_wizard import SetupPlan, SetupResult, run_setup
+
+
+@pytest.fixture(autouse=True)
+def _isolated_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test away from the configuration and documents of this computer."""
+    monkeypatch.setattr(setup_config, "CORTEX_CONFIG_PATH", tmp_path / "config.toml")
+    monkeypatch.setenv("CORTEX_KB_PATH", str(tmp_path))
+    # A reset reads the data home: never the one of this computer.
+    for name in ("APPDATA", "LOCALAPPDATA", "USERPROFILE", "HOME"):
+        monkeypatch.setenv(name, str(tmp_path / "isolated" / name.lower()))
 
 
 def _ok(client: str = "claude-desktop") -> setup_config.ClientResult:
@@ -300,6 +311,7 @@ def test_run_setup_leaves_the_environment_untouched_without_kb_path() -> None:
 
 
 def test_default_index_configures_logging_before_syncing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default index step returns the sync report, after logging is set up."""
     import cortex_logging
     import indexer
 
@@ -310,7 +322,7 @@ def test_default_index_configures_logging_before_syncing(monkeypatch: pytest.Mon
         return {"errors": 0}
 
     monkeypatch.setattr(cortex_logging, "configure_logging", lambda: calls.append("logging"))
-    monkeypatch.setattr(indexer, "sync", fake_sync)
+    monkeypatch.setattr(indexer, "sync_report", fake_sync)
 
     assert setup_wizard._default_index() == {"errors": 0}
     assert calls == ["logging", "sync"]

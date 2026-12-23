@@ -19,11 +19,10 @@ dates retain their RFC 3339 UTC value and add numeric
 FTS5 index carries the same filter fields as the vector branch.
 
 `cortex_search` accepts `source_kinds`, `authors`, `occurred_at_from`,
-`occurred_at_to`, `updated_at_from`, and `updated_at_to`. The returned
-structured response has `schema_version = 2`, echoes the effective filters,
-and reconstructs every common key for each result. Vault rows use
-`source_kind=note`; documents from the current ingestion generation use
-`source_kind=doc`.
+`occurred_at_to`, `updated_at_from`, and `updated_at_to`. The answer is
+text: it shows the path, the part, the date and, when there is one, the address of
+each excerpt. Vault rows use `source_kind=note`; documents from the current ingestion
+generation use `source_kind=doc`. `cortex search --json` keeps its JSON contract.
 
 For vault Markdown, `occurred_at` is read from `occurred_at`, `date`, or
 `created`, in that order. It remains null when none is present. File mtime is
@@ -72,4 +71,6 @@ python scripts/migrate_metadata_v2.py --restore <backup-directory> --yes
 ```
 
 Keep the reported `recovery_chroma` and `recovery_lexical` paths until the
-restored service has been validated.
+restored service has been validated. The recovery folder is your former index
+folder with everything it held. If you kept files of your own there, move them
+back before you delete it.

@@ -26,9 +26,9 @@ from chunker_utils import (
     ChunkResult,
     build_contract_metadata,
     compute_hash,
+    file_modified_time,
     get_relative_path,
     get_section,
-    normalize_rfc3339,
     sha256_bytes,
     split_fixed_size,
     storage_metadata,
@@ -115,9 +115,7 @@ def chunk_pdf_file(file_path: Path) -> ChunkResult:
         content_hash=content_hash,
         captured_at=datetime.now(UTC),
     )
-    file_modified_at = normalize_rfc3339(
-        datetime.fromtimestamp(source_stat.st_mtime, UTC)
-    )
+    file_modified_at = file_modified_time(source_stat.st_mtime)
     chunks: list[dict[str, Any]] = []
 
     for page_num, page_text in pages_text:

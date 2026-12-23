@@ -20,14 +20,32 @@ Usage:
   python indexer.py --search "query" [--section Zabbix] [--top-k 5]
 """
 
+import runtime_env as runtime_env
+
+import contextlib
 import logging
 import os
 import sqlite3
 import sys
+import threading
 import warnings
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Literal, TextIO
+
+from document_view import first_passage_id, heading_title, needs_heading_title
+from folder_probe import are_folders
+from index_metadata import CHROMA_SQLITE_NAME
+from search_state import (
+    Notice,
+    SourceLayout,
+    folder_unreachable,
+    last_update_time,
+    search_notices,
+)
+from section_policy import ServingPolicy
 
 log = logging.getLogger("cortex.indexer")
 
@@ -39,7 +57,10 @@ warnings.filterwarnings("ignore", message=".*mean pooling.*", category=UserWarni
 
 from config import (  # noqa: E402
     CHROMA_PATH,
+    CHUNKING_CONTRACT_VERSION,
     EMBEDDING_MODEL,
+    EXCLUDE_FILES,
+    EXCLUDED_DIRS,
     FRESHNESS_CONTRACT_ID,
     FRESHNESS_CONTRACT_VERSION,
     INCLUDED_SECTIONS,
@@ -48,6 +69,8 @@ from config import (  # noqa: E402
     INGESTION_DOCUMENT_SOURCE_KIND,
     KB_PATH,
     LEGACY_CHROMA_PATH,
+    MAX_MARKDOWN_FILE_SIZE_BYTES,
+    MAX_PDF_SIZE_BYTES,
     ROOT_SECTION,
     SEARCH_HYBRID_CANDIDATES,
     SEARCH_RRF_K,
@@ -78,7 +101,23 @@ from confluence_writer.constants import (  # noqa: E402
     EXIT_OK,
 )
 from confluence_writer.progress import emit_progress  # noqa: E402
-from data_home import ensure_index_location  # noqa: E402
+from console_report import (  # noqa: E402
+    PROGRESS_STEPS,
+    SEARCH_ERROR_PREFIX,
+    SEARCH_FAILED,
+    SEARCH_INCOMPATIBLE_INDEX,
+    SEARCH_INDEX_LOCKED,
+    ConsoleText,
+    ProgressLine,
+    SearchAsked,
+    SearchFacts,
+    UpdateContext,
+    console_width,
+    render_search,
+    render_update,
+    unknown_search_section,
+)
+from data_home import CortexDataHomeError, ensure_index_location  # noqa: E402
 from embedding_fingerprint import (  # noqa: E402
     EmbeddingFingerprintMismatchError,
     get_validated_collection,
@@ -89,6 +128,19 @@ from index_contract import (  # noqa: E402
     SOURCE_KINDS,
     RetrievalMode,
 )
+from index_record import (  # noqa: E402
+    EMBEDDING_KEYS,
+    LEXICAL_FILE_NAME,
+    IndexRecord,
+    SeenSources,
+    UpdateRun,
+    configuration_fingerprint,
+    is_recorded_folder,
+    load_record,
+    utc_now,
+    write_attempt,
+    write_update,
+)
 from ingestion.config import (  # noqa: E402
     IngestionConfigError,
     IngestionSettings,
@@ -96,11 +148,14 @@ from ingestion.config import (  # noqa: E402
 )
 from ingestion.locking import IngestionLockedError, source_sync_lock  # noqa: E402
 from ingestion.storage import IngestionStorage, IngestionStorageError  # noqa: E402
-from lexical_index import LexicalIndex, prepare_lexical_index  # noqa: E402
+from lexical_index import (  # noqa: E402
+    DEFAULT_LEXICAL_PATH,
+    LexicalIndex,
+    prepare_lexical_index,
+)
 from reranker import rerank_fused_hits, warmup_reranker  # noqa: E402
 from section_roots import section_root  # noqa: E402
 from sync_contract import (  # noqa: E402
-    SYNC_RECOMMENDATION_ADVICE,
     SyncError,
     SyncErrorLog,
     SyncIndexes,
@@ -133,22 +188,27 @@ class FastEmbedFunction(EmbeddingFunction):
 
     _instance: ClassVar["FastEmbedFunction | None"] = None
     _initialized: bool = False
+    # The instance is published before its model is loaded: a second thread that
+    # gets it must wait for the load instead of starting another one.
+    _load_lock: ClassVar[threading.Lock] = threading.Lock()
 
     def __new__(cls, model_name: str) -> "FastEmbedFunction":
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-        return cls._instance
+        with cls._load_lock:
+            if cls._instance is None:
+                cls._instance = super().__new__(cls)
+            return cls._instance
 
     def __init__(self, model_name: str) -> None:
-        if self._initialized:
-            return
-        self._model = TextEmbedding(
-            model_name=model_name,
-            cache_dir=str(_MODEL_RUNTIME.cache_dir),
-            local_files_only=_MODEL_RUNTIME.local_files_only,
-        )
-        self._model_name = model_name
-        FastEmbedFunction._initialized = True
+        with self._load_lock:
+            if self._initialized:
+                return
+            self._model = TextEmbedding(
+                model_name=model_name,
+                cache_dir=str(_MODEL_RUNTIME.cache_dir),
+                local_files_only=_MODEL_RUNTIME.local_files_only,
+            )
+            self._model_name = model_name
+            FastEmbedFunction._initialized = True
 
     def __call__(self, input: list[str]) -> Embeddings:
         embeddings = list(self._model.embed(input))
@@ -181,16 +241,32 @@ def get_embedding_function() -> FastEmbedFunction:
 # a CLI command, each call opens its own.
 _client_provider: Callable[[], Any] | None = None
 _lexical_provider: Callable[[], LexicalIndex] | None = None
+_before_write_provider: Callable[[], None] | None = None
+_after_write_provider: Callable[[bool], None] | None = None
+
+# Two first questions at the same time must not open the index twice.
+_OPEN_LOCK = threading.Lock()
 
 
 def install_shared_resources(
     client_provider: Callable[[], Any] | None,
     lexical_provider: Callable[[], LexicalIndex] | None,
+    before_write_provider: Callable[[], None] | None = None,
+    after_write_provider: Callable[[bool], None] | None = None,
 ) -> None:
-    """Route get_client() and the hybrid search reader through process-wide providers."""
-    global _client_provider, _lexical_provider
+    """Route get_client() and the hybrid search reader through process-wide providers.
+
+    ``before_write_provider`` runs once a sync holds the write lock and before its
+    first client access, so a shared client can catch up with other writers.
+    ``after_write_provider`` runs before the lock is released, once for every before
+    hook that returned; its argument tells whether the run left a client that can be
+    trusted to be current.
+    """
+    global _client_provider, _lexical_provider, _before_write_provider, _after_write_provider
     _client_provider = client_provider
     _lexical_provider = lexical_provider
+    _before_write_provider = before_write_provider
+    _after_write_provider = after_write_provider
 
 
 def get_client() -> chromadb.PersistentClient:
@@ -201,41 +277,77 @@ def get_client() -> chromadb.PersistentClient:
 
 
 def get_collection(client: Any | None = None) -> Any:
-    if client is None:
-        client = get_client()
-    return get_validated_collection(client, get_embedding_function())
+    with _OPEN_LOCK:
+        if client is None:
+            client = get_client()
+        return get_validated_collection(client, get_embedding_function())
 
 
-def discover_sections() -> list[str]:
+def discover_sections(*, wait_for_folders: bool = True) -> list[str]:
     """
     Return the sections eligible for sync/search/list, per the single
     section policy (config.INCLUDED_SECTIONS). Warns, never silently
     drops, if a configured section is missing on disk - unlike the old
     KNOWN_SECTIONS list, whose staleness went unnoticed for months.
+
+    An update waits for a slow folder, which it must not call missing. A tool of
+    the service passes ``wait_for_folders=False``: a folder that does not answer
+    in a short time is then left out.
     """
     kb_root = Path(require_kb_path(KB_PATH))
-    if INDEX_WHOLE_FOLDER:
-        if kb_root.is_dir():
-            return [ROOT_SECTION]
-        log.warning("Knowledge base folder not found on disk at %s", kb_root)
-        return []
+    names = [ROOT_SECTION] if INDEX_WHOLE_FOLDER else sorted(INCLUDED_SECTIONS)
+    roots = (
+        [kb_root]
+        if INDEX_WHOLE_FOLDER
+        else [section_root(kb_root, name, SECTION_ROOTS) for name in names]
+    )
+    if wait_for_folders:
+        found = [os.path.isdir(root) for root in roots]
+    else:
+        # The documents folder is asked in the same wait: what comes next needs it.
+        found = are_folders([*roots, kb_root])[: len(roots)]
     sections = []
-    for name in sorted(INCLUDED_SECTIONS):
-        root = section_root(kb_root, name, SECTION_ROOTS)
-        if root.is_dir():
+    for name, root, there in zip(names, roots, found, strict=True):
+        if there:
             sections.append(name)
+        elif INDEX_WHOLE_FOLDER:
+            log.warning("Knowledge base folder not found on disk at %s", kb_root)
         else:
             log.warning("Included section '%s' not found on disk at %s", name, root)
     return sections
 
 
+def documents_layout() -> tuple[Path | None, dict[str, str]]:
+    """Return the documents folder, and the name of each section by its folder.
+
+    The folders are keyed in their case-normalized form. None when no documents
+    folder is configured.
+    """
+    try:
+        root = Path(require_kb_path(KB_PATH))
+    except CortexConfigError:
+        return None, {}
+    folders = {
+        os.path.normcase(str(section_root(root, name, SECTION_ROOTS))): name
+        for name in INCLUDED_SECTIONS
+    }
+    return root, folders
+
+
 def discover_out_of_policy_sections() -> list[str]:
     """Live top-level dirs present but outside the section policy (neither
     included nor structurally excluded) - never auto-indexed, surfaced so
-    a genuinely new section is never a silent gap."""
+    a genuinely new section is never a silent gap.
+
+    Only the service asks: nothing is listed when the documents folder does not
+    answer in a short time.
+    """
     if INDEX_WHOLE_FOLDER:
         return []
-    return discover_out_of_policy_dirs(Path(require_kb_path(KB_PATH)))
+    kb_root = Path(require_kb_path(KB_PATH))
+    if not are_folders([kb_root])[0]:
+        return []
+    return discover_out_of_policy_dirs(kb_root)
 
 
 # -- Sync ----------------------------------------------------------------------
@@ -286,39 +398,64 @@ def sync_report(
         )
     ensure_index_location(Path(LEGACY_CHROMA_PATH), Path(CHROMA_PATH))
     with chroma_write_lock():
-        if should_sync_documents:
-            try:
-                ingestion_settings = load_ingestion_settings()
-            except IngestionConfigError as exc:
-                return _sync_locked_report(
-                    section,
-                    verbose,
-                    ingestion_settings_state=exc,
-                    validate_requested_section=True,
-                    progress=progress,
-                )
-            storage = IngestionStorage(
-                ingestion_settings.data_root,
-                INGESTION_DOCUMENT_SOURCE_KIND,
-                ingestion_settings.retention_generations,
+        if _before_write_provider is not None:
+            _before_write_provider()
+        trusted = False
+        try:
+            report = _sync_sources_report(
+                section,
+                verbose,
+                should_sync_documents=should_sync_documents,
+                progress=progress,
             )
-            with source_sync_lock(
-                storage,
-                timeout_seconds=ingestion_settings.lock_timeout_seconds,
-            ):
-                return _sync_locked_report(
-                    section,
-                    verbose,
-                    ingestion_settings_state=ingestion_settings,
-                    validate_requested_section=True,
-                    progress=progress,
-                )
-        return _sync_locked_report(
-            section,
-            verbose,
-            validate_requested_section=True,
-            progress=progress,
+            trusted = report.indexes.chroma == "ok"
+            return report
+        finally:
+            if _after_write_provider is not None:
+                _after_write_provider(trusted)
+
+
+def _sync_sources_report(
+    section: str | None,
+    verbose: bool,
+    *,
+    should_sync_documents: bool,
+    progress: ProgressCallback | None,
+) -> SyncReport:
+    """Run the sync, holding the lock of the ingestion source when it is in scope."""
+    if should_sync_documents:
+        try:
+            ingestion_settings = load_ingestion_settings()
+        except IngestionConfigError as exc:
+            return _sync_locked_report(
+                section,
+                verbose,
+                ingestion_settings_state=exc,
+                validate_requested_section=True,
+                progress=progress,
+            )
+        storage = IngestionStorage(
+            ingestion_settings.data_root,
+            INGESTION_DOCUMENT_SOURCE_KIND,
+            ingestion_settings.retention_generations,
         )
+        with source_sync_lock(
+            storage,
+            timeout_seconds=ingestion_settings.lock_timeout_seconds,
+        ):
+            return _sync_locked_report(
+                section,
+                verbose,
+                ingestion_settings_state=ingestion_settings,
+                validate_requested_section=True,
+                progress=progress,
+            )
+    return _sync_locked_report(
+        section,
+        verbose,
+        validate_requested_section=True,
+        progress=progress,
+    )
 
 
 def _sync_locked(section: str | None = None, verbose: bool = True) -> dict[str, int]:
@@ -334,6 +471,10 @@ def _sync_locked_report(
     progress: ProgressCallback | None = None,
 ) -> SyncReport:
     """Run synchronization with the Chroma lock already held."""
+    started_at = utc_now()
+    seen = SeenSources()
+    # The generation of collected pages, once a run indexed it without an error.
+    clean_generation_id: str | None = None
     kb_root = Path(require_kb_path(KB_PATH))
     stats = empty_sync_stats()
     errors: SyncErrorLog = SyncErrorLog()
@@ -342,7 +483,7 @@ def _sync_locked_report(
     should_sync_documents = _should_sync_ingestion_documents(section)
     section_names: list[str] = []
 
-    if not kb_root.is_dir():
+    if not os.path.isdir(kb_root):
         log.error("KB_PATH is not a directory: %s", kb_root)
         stats["errors"] += 1
         errors.append(SyncError(code="vault_unavailable", phase="validate", path=str(kb_root)))
@@ -400,6 +541,17 @@ def _sync_locked_report(
         load_collection_sync_snapshot(collection) if use_snapshot else None
     )
     lexical_index = None
+    # Read before preparing: a rebuild of the lexical index drops the record.
+    record_path = Path(CHROMA_PATH).parent / LEXICAL_FILE_NAME
+    previous = load_record(record_path)
+    # A vector rebuild keeps the ids, so new settings or an unfinished word index
+    # would leave old section labels in it.
+    last_update = previous.last_update or {}
+    rebuild_lexical = bool(last_update) and (
+        last_update.get("configuration") != _configuration_of_this_run()
+        or last_update.get("recommendation") == "repair_lexical"
+    )
+    protect_emptied = is_recorded_folder(previous, str(KB_PATH))
     try:
         lexical_path = Path(CHROMA_PATH).parent / "lexical.db"
         lexical_index = (
@@ -407,9 +559,10 @@ def _sync_locked_report(
                 collection,
                 lexical_path,
                 source_ids=snapshot.all_ids,
+                rebuild=rebuild_lexical,
             )
             if snapshot is not None
-            else prepare_lexical_index(collection, lexical_path)
+            else prepare_lexical_index(collection, lexical_path, rebuild=rebuild_lexical)
         )
     except Exception as exc:  # noqa: BLE001 -- vector index remains authoritative.
         stats["errors"] += 1
@@ -422,6 +575,7 @@ def _sync_locked_report(
                 path=str(Path(CHROMA_PATH).parent / "lexical.db"),
             )
         )
+    write_attempt(record_path, previous, started_at)
 
     for sec_name in section_names:
         if verbose:
@@ -443,6 +597,8 @@ def _sync_locked_report(
             errors=errors,
             progress=progress,
             preloaded_existing=preloaded,
+            seen=seen,
+            protect_emptied=protect_emptied,
         )
         merge_sync_stats(stats, section_stats)
 
@@ -479,6 +635,8 @@ def _sync_locked_report(
                 preloaded_existing=doc_preloaded,
             )
             merge_sync_stats(stats, document_stats)
+            if not document_stats["errors"]:
+                clean_generation_id = indexed_generation_id
 
     if verbose:
         log.info(
@@ -492,7 +650,7 @@ def _sync_locked_report(
             stats["empty_files"],
             stats["errors"],
         )
-    return _build_sync_report(
+    report = _build_sync_report(
         section=section,
         section_names=section_names,
         should_sync_documents=should_sync_documents,
@@ -501,6 +659,68 @@ def _sync_locked_report(
         lexical_prepared=lexical_prepared,
         indexed_generation_id=indexed_generation_id,
     )
+    _record_update(
+        record_path,
+        previous,
+        report,
+        collection,
+        started_at=started_at,
+        seen=seen,
+        ingestion_generation=clean_generation_id,
+    )
+    return report
+
+
+def _configuration_of_this_run() -> str:
+    """Return the fingerprint of the settings this process indexes with."""
+    return configuration_fingerprint(
+        kb_path=str(KB_PATH),
+        index_whole_folder=INDEX_WHOLE_FOLDER,
+        included_sections=INCLUDED_SECTIONS,
+        section_roots=SECTION_ROOTS,
+        excluded_dirs=EXCLUDED_DIRS,
+        exclude_files=EXCLUDE_FILES,
+        max_markdown_file_size_bytes=MAX_MARKDOWN_FILE_SIZE_BYTES,
+        max_pdf_size_bytes=MAX_PDF_SIZE_BYTES,
+    )
+
+
+def _record_update(
+    record_path: Path,
+    previous: IndexRecord,
+    report: SyncReport,
+    collection: Any,
+    *,
+    started_at: str,
+    seen: SeenSources,
+    ingestion_generation: str | None,
+) -> None:
+    """Leave in the index what this sync did, for ``cortex status``."""
+    try:
+        requested = report.scope.requested_section
+        covered = [
+            name
+            for name in report.scope.resolved_sections
+            if name not in seen.uncovered_sections
+        ]
+        stored = getattr(collection, "metadata", None) or {}
+        run = UpdateRun(
+            started_at=started_at,
+            result=report.status,
+            recommendation=report.recommendation,
+            section=None if requested == ROOT_SECTION else requested,
+            covered_sections=covered,
+            chunking_version=CHUNKING_CONTRACT_VERSION,
+            embedding={key: str(stored[key]) for key in EMBEDDING_KEYS if key in stored},
+            configuration=_configuration_of_this_run(),
+            ingestion_generation=ingestion_generation,
+            folder=str(KB_PATH),
+            seen=seen,
+        )
+    except Exception as exc:  # noqa: BLE001 -- a record never fails a sync.
+        log.warning("index_record_preparation_failed reason=%s", exc)
+        return
+    write_update(record_path, previous, run)
 
 
 def _build_sync_report(
@@ -562,6 +782,19 @@ class CortexSearchError(RuntimeError):
     """Raised when Chroma cannot execute a semantic query."""
 
 
+SEARCH_REFILL_CANDIDATES = 200
+"""Candidates per branch of the second query, run when hidden passages took places."""
+
+
+class SearchArgumentError(CortexSearchError):
+    """A wrong argument of one search, with the parameter and the value it had."""
+
+    def __init__(self, message: str, *, parameter: str, value: str) -> None:
+        super().__init__(message)
+        self.parameter = parameter
+        self.value = value
+
+
 class SearchResults(list[dict[str, Any]]):
     """Backward-compatible hit list carrying retrieval-mode diagnostics."""
 
@@ -575,6 +808,11 @@ class SearchResults(list[dict[str, Any]]):
         super().__init__(hits)
         self.mode = mode
         self.fallback_reason = fallback_reason
+        self.index_empty = False
+        # The current settings hid at least one passage that was found.
+        self.hidden = False
+        # None when the keyword branch did not run.
+        self.keyword_match: bool | None = None
 
 
 def _filter_values(values: Sequence[str] | None, *, field: str) -> tuple[str, ...]:
@@ -584,7 +822,11 @@ def _filter_values(values: Sequence[str] | None, *, field: str) -> tuple[str, ..
     if field == "source_kinds":
         invalid = sorted(set(normalized) - SOURCE_KINDS)
         if invalid:
-            raise CortexSearchError(f"Invalid source kind filter: {', '.join(invalid)}")
+            raise SearchArgumentError(
+                f"Invalid source kind filter: {', '.join(invalid)}",
+                parameter=field,
+                value=invalid[0],
+            )
     return normalized
 
 
@@ -600,7 +842,9 @@ def _filter_timestamp(value: str | None, *, field: str) -> int | None:
         return None
     normalized = normalize_rfc3339(value)
     if normalized is None:
-        raise CortexSearchError(f"Invalid RFC 3339 timestamp for {field}: {value}")
+        raise SearchArgumentError(
+            f"Invalid RFC 3339 timestamp for {field}: {value}", parameter=field, value=value
+        )
     epoch_ms = timestamp_epoch_ms(normalized)
     if (
         epoch_ms is not None
@@ -791,6 +1035,193 @@ def _vector_search(
     ]
 
 
+def index_exists() -> bool:
+    """True when a database is there; asking creates nothing."""
+    return (Path(CHROMA_PATH) / CHROMA_SQLITE_NAME).is_file()
+
+
+def open_index() -> Any | None:
+    """Return the collection for a read, or None when nothing was ever indexed.
+
+    Data left at the old location is reported first. A read never creates a database.
+    """
+    ensure_index_location(Path(LEGACY_CHROMA_PATH), Path(CHROMA_PATH))
+    return get_collection() if index_exists() else None
+
+
+def serving_policy() -> ServingPolicy:
+    """The rule of this process for the passages a read may show."""
+    return ServingPolicy(
+        index_whole_folder=INDEX_WHOLE_FOLDER,
+        included_sections=frozenset(INCLUDED_SECTIONS),
+        excluded_dirs=frozenset(EXCLUDED_DIRS),
+        exclude_files=frozenset(EXCLUDE_FILES),
+    )
+
+
+def source_layout() -> SourceLayout:
+    """Where the documents of this process are."""
+    return SourceLayout(
+        kb_path=KB_PATH,
+        index_whole_folder=INDEX_WHOLE_FOLDER,
+        included_sections=frozenset(INCLUDED_SECTIONS),
+        section_roots=SECTION_ROOTS,
+    )
+
+
+class _NoIndex:
+    """Stands for a collection that does not exist, so that no search creates one."""
+
+    def query(self, **_kwargs: object) -> dict[str, Any]:
+        return {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
+
+    def get(self, **_kwargs: object) -> dict[str, Any]:
+        return {"ids": [], "metadatas": [], "documents": []}
+
+
+@dataclass(frozen=True)
+class _SearchRequest:
+    query: str
+    section: str | None
+    lexical_filters: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class _Retrieval:
+    """What one query of both branches returned, after the serving rule."""
+
+    hits: list[dict[str, Any]]
+    fallback_reason: str | None
+    hidden: bool
+    keyword_match: bool | None
+
+
+def _served(
+    hits: list[dict[str, Any]], section: str | None, policy: ServingPolicy
+) -> tuple[list[dict[str, Any]], bool]:
+    """Apply the rule to one branch; the flag tells that the settings hid a hit."""
+    allowed = [hit for hit in hits if policy.serves(hit.get("metadata") or {})]
+    hidden = len(allowed) < len(hits)
+    if section is not None:
+        # The keyword index can hold an older section than Chroma does.
+        allowed = [hit for hit in allowed if hit["metadata"].get("section") == section]
+    return allowed, hidden
+
+
+def _retrieve(
+    collection: Any,
+    lexical: LexicalIndex | None,
+    request: _SearchRequest,
+    where: dict[str, Any] | None,
+    *,
+    vector_alone: int,
+    candidates: int,
+) -> _Retrieval:
+    """Query the branches once and fuse them; without keywords, the vector one alone."""
+    fallback_reason: str | None = None
+    lexical_hits: list[dict[str, Any]] = []
+    if lexical is not None:
+        if not lexical.path.is_file():
+            fallback_reason = "lexical index absent; run cortex sync"
+        elif not lexical.is_compatible():
+            fallback_reason = "lexical index version is incompatible; run cortex sync"
+        else:
+            try:
+                lexical_hits = lexical.search(
+                    request.query,
+                    section=request.section,
+                    **request.lexical_filters,
+                    limit=candidates,
+                )
+            except (OSError, sqlite3.Error, CortexSearchError) as exc:
+                fallback_reason = f"lexical query failed: {exc}"
+    keywords = lexical is not None and fallback_reason is None
+    if fallback_reason is not None:
+        log.warning("search_mode_vector_only reason=%s", fallback_reason)
+    vector_hits = _vector_search(
+        collection, request.query, where, candidates if keywords else vector_alone
+    )
+    if keywords:
+        known_metadata = {
+            str(hit["id"]): hit["metadata"]
+            for hit in vector_hits
+            if isinstance(hit.get("metadata"), dict)
+        }
+        try:
+            _hydrate_lexical_metadata(collection, lexical_hits, known_metadata=known_metadata)
+        except CortexSearchError as exc:
+            fallback_reason = f"lexical query failed: {exc}"
+            log.warning("search_mode_vector_only reason=%s", fallback_reason)
+            keywords = False
+    policy = serving_policy()
+    vector_hits, hidden = _served(vector_hits, request.section, policy)
+    if not keywords:
+        return _Retrieval(vector_hits, fallback_reason, hidden, None)
+    lexical_hits, lexical_hidden = _served(lexical_hits, request.section, policy)
+    return _Retrieval(
+        reciprocal_rank_fusion(vector_hits, lexical_hits),
+        None,
+        hidden or lexical_hidden,
+        bool(lexical_hits),
+    )
+
+
+def _refill_where(where: dict[str, Any] | None, section: str | None) -> dict[str, Any] | None:
+    """Keep the second vector query inside the searched sections, when there are some."""
+    if INDEX_WHOLE_FOLDER or section is not None:
+        return where
+    searched = [*sorted(INCLUDED_SECTIONS), ROOT_SECTION, INGESTION_DOCUMENT_SECTION]
+    condition = {"section": {"$in": searched}}
+    if where is None:
+        return condition
+    return {"$and": [*where.get("$and", [where]), condition]}
+
+
+def _final_results(
+    query: str, found: _Retrieval, retrieval_mode: str, top_k: int
+) -> SearchResults:
+    """Cut the retrieval to the answer; the reranker runs here, once."""
+    if retrieval_mode == "vector" or found.fallback_reason is not None:
+        return SearchResults(
+            found.hits[:top_k], mode="vector-only", fallback_reason=found.fallback_reason
+        )
+    if retrieval_mode == "hybrid":
+        return SearchResults(found.hits[:top_k], mode="hybrid")
+    warmup_reranker()
+    reranked, rerank_failure = rerank_fused_hits(query, found.hits)
+    if rerank_failure is not None:
+        log.warning("search_mode_hybrid reason=%s", rerank_failure)
+        return SearchResults(found.hits[:top_k], mode="hybrid", fallback_reason=rerank_failure)
+    return SearchResults(reranked[:top_k], mode="hybrid+rerank")
+
+
+def _attach_titles(collection: Any, hits: list[dict[str, Any]]) -> None:
+    """Show the first heading of a note whose stored title is only its file name."""
+    wanted: list[tuple[dict[str, Any], str]] = []
+    for hit in hits:
+        first_id = first_passage_id(str(hit["id"]))
+        if first_id is not None and needs_heading_title(hit.get("metadata") or {}):
+            wanted.append((hit, first_id))
+    if not wanted:
+        return
+    # A title is a comfort: the stored one stays when the heading cannot be read.
+    with contextlib.suppress(Exception):
+        ids = list(dict.fromkeys(first_id for _hit, first_id in wanted))
+        found = collection.get(ids=ids, include=["documents"])
+        texts = dict(zip(found["ids"], found["documents"], strict=True))
+        for hit, first_id in wanted:
+            title = heading_title(texts.get(first_id) or "")
+            if title:
+                hit["display_title"] = title
+
+
+def _holds_nothing(collection: Any) -> bool:
+    """True for a database without any passage; a failure to count says nothing."""
+    with contextlib.suppress(Exception):
+        return bool(collection.count() == 0)
+    return False
+
+
 def search(
     query: str,
     section: str | None = None,
@@ -809,10 +1240,14 @@ def search(
     Falls back cleanly to vector-only if the lexical index is absent or incompatible.
     `top_k` is clamped to SEARCH_TOP_K_MIN..SEARCH_TOP_K_MAX rather than
     rejected, so an over-eager caller still gets the bounded result set.
+    Passages the current settings would not index are never returned.
     """
     if retrieval_mode not in RETRIEVAL_MODES:
-        raise CortexSearchError("Unknown retrieval mode")
-    collection = get_collection()
+        raise SearchArgumentError(
+            "Unknown retrieval mode", parameter="retrieval_mode", value=str(retrieval_mode)
+        )
+    opened = open_index()
+    collection = _NoIndex() if opened is None else opened
     where, lexical_filters = build_chroma_where(
         section=section,
         source_kinds=source_kinds,
@@ -823,76 +1258,34 @@ def search(
         updated_at_to=updated_at_to,
     )
     bounded_top_k = max(SEARCH_TOP_K_MIN, min(top_k, SEARCH_TOP_K_MAX))
-    if retrieval_mode == "vector":
-        return SearchResults(
-            _vector_search(collection, query, where, bounded_top_k),
-            mode="vector-only",
-        )
-    lexical = LexicalIndex() if _lexical_provider is None else _lexical_provider()
-    fallback_reason: str | None = None
-    lexical_hits: list[dict[str, Any]] = []
-    if not lexical.path.is_file():
-        fallback_reason = "lexical index absent; run cortex sync"
-    elif not lexical.is_compatible():
-        fallback_reason = "lexical index version is incompatible; run cortex sync"
-    else:
-        try:
-            lexical_hits = lexical.search(
-                query,
-                section=section,
-                **lexical_filters,
-                limit=SEARCH_HYBRID_CANDIDATES,
-            )
-        except (OSError, sqlite3.Error, CortexSearchError) as exc:
-            fallback_reason = f"lexical query failed: {exc}"
-    if fallback_reason is not None:
-        log.warning("search_mode_vector_only reason=%s", fallback_reason)
-        vector_hits = _vector_search(collection, query, where, bounded_top_k)
-        return SearchResults(
-            vector_hits,
-            mode="vector-only",
-            fallback_reason=fallback_reason,
-        )
-
-    vector_hits = _vector_search(
+    lexical = None
+    if retrieval_mode != "vector":
+        lexical = LexicalIndex() if _lexical_provider is None else _lexical_provider()
+    request = _SearchRequest(query, section, lexical_filters)
+    found = _retrieve(
         collection,
-        query,
+        lexical,
+        request,
         where,
-        SEARCH_HYBRID_CANDIDATES,
+        vector_alone=bounded_top_k,
+        candidates=SEARCH_HYBRID_CANDIDATES,
     )
-    known_metadata = {
-        str(hit["id"]): hit["metadata"]
-        for hit in vector_hits
-        if isinstance(hit.get("metadata"), dict)
-    }
-    try:
-        _hydrate_lexical_metadata(
+    if found.hidden and len(found.hits) < bounded_top_k:
+        second = _retrieve(
             collection,
-            lexical_hits,
-            known_metadata=known_metadata,
+            lexical,
+            request,
+            _refill_where(where, section),
+            vector_alone=SEARCH_REFILL_CANDIDATES,
+            candidates=SEARCH_REFILL_CANDIDATES,
         )
-    except CortexSearchError as exc:
-        hydration_reason = f"lexical query failed: {exc}"
-        log.warning("search_mode_vector_only reason=%s", hydration_reason)
-        return SearchResults(
-            vector_hits[:bounded_top_k],
-            mode="vector-only",
-            fallback_reason=hydration_reason,
-        )
-
-    fused = reciprocal_rank_fusion(vector_hits, lexical_hits)
-    if retrieval_mode == "hybrid":
-        return SearchResults(fused[:bounded_top_k], mode="hybrid")
-    warmup_reranker()
-    reranked, rerank_failure = rerank_fused_hits(query, fused)
-    if rerank_failure is not None:
-        log.warning("search_mode_hybrid reason=%s", rerank_failure)
-        return SearchResults(
-            fused[:bounded_top_k],
-            mode="hybrid",
-            fallback_reason=rerank_failure,
-        )
-    return SearchResults(reranked[:bounded_top_k], mode="hybrid+rerank")
+        found = replace(second, hidden=True)
+    results = _final_results(query, found, retrieval_mode, bounded_top_k)
+    results.hidden = found.hidden
+    results.keyword_match = found.keyword_match
+    results.index_empty = opened is None or (not results and _holds_nothing(collection))
+    _attach_titles(collection, results)
+    return results
 
 
 def _sync_report_exit_code(report: SyncReport) -> int:
@@ -936,23 +1329,18 @@ def _emit_indexation_progress(current: int, total: int) -> None:
     emit_progress("indexation", current, total)
 
 
-# Human runs log the counter about ten times per domain instead of once per
-# file, which keeps a large knowledge base readable in a console.
-_PROGRESS_LOG_STEPS = 10
-
-
 def _log_indexation_progress(current: int, total: int) -> None:
-    """Log local indexing counters at coarse steps for a human console."""
+    """Log local indexing counters at coarse steps, not once per file."""
     if total == 0:
         return
-    step = max(1, total // _PROGRESS_LOG_STEPS)
+    step = max(1, total // PROGRESS_STEPS)
     if current == total or current % step == 0:
         log.info("indexing_progress files=%d/%d", current, total)
 
 
 def _run_json_sync(section: str | None) -> tuple[SyncReport, int]:
     """Run sync behind the machine-mode exception funnel."""
-    report, exit_code, _failure = _run_sync_funnel(
+    report, exit_code, _failure = run_sync_funnel(
         section,
         _emit_indexation_progress,
         surface="desktop",
@@ -960,7 +1348,7 @@ def _run_json_sync(section: str | None) -> tuple[SyncReport, int]:
     return report, exit_code
 
 
-def _run_sync_funnel(
+def run_sync_funnel(
     section: str | None,
     progress: Callable[[int, int], None],
     *,
@@ -1011,6 +1399,16 @@ def _run_sync_funnel(
             status="locked",
             recommendation="retry_sync",
         )
+    except CortexDataHomeError as exc:
+        failure = str(exc)
+        log.error("sync_data_migration_required")
+        report = _sync_failure_report(
+            section=section,
+            code="data_migration_required",
+            phase="validate",
+            status="failed",
+            recommendation="none",
+        )
     except IngestionStorageError as exc:
         failure = str(exc)
         log.error("sync_inconsistent_generation")
@@ -1054,9 +1452,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "cortex sync") -> int
     # Configure logging only once the arguments are known to be actionable:
     # --help and a usage error exit inside parse_args, and neither should
     # install a process-wide handler on the way out.
-    from cortex_logging import configure_logging
-
-    configure_logging()
+    _configure_cli_logging(console=args.json or args.verbose)
 
     if args.json:
         if args.search is not None:
@@ -1073,19 +1469,70 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "cortex sync") -> int
         sys.stdout.write(report.model_dump_json(indent=2) + "\n")
         return exit_code
 
-    if args.search:
-        hits = _run_cli_search(args.search, section=args.section, top_k=args.top_k)
-        _render_search_hits(hits, _lossless_console(sys.stdout))
-        return EXIT_OK
+    if args.search is not None:
+        from search_command import QUERY_LIMIT
 
-    # The human run shares the machine exit contract: a partial or failed
-    # sync must not exit 0, or batch drivers and shortcuts never see it.
-    report, exit_code, failure = _run_sync_funnel(args.section, _log_indexation_progress)
-    if failure is not None:
-        sys.stderr.write(f"Cortex sync error: {failure}\n")
-    if report.recommendation != "none":
-        advice = SYNC_RECOMMENDATION_ADVICE[report.recommendation]
-        sys.stderr.write(f"Cortex sync recommendation: {advice}\n")
+        if not args.search.strip() or len(args.search) > QUERY_LIMIT:
+            sys.stderr.write(
+                f"{SEARCH_ERROR_PREFIX}query must contain between 1 and "
+                f"{QUERY_LIMIT} characters\n"
+            )
+            return EXIT_INVALID_INPUT
+        return _run_text_search(args.search, section=args.section, top_k=args.top_k)
+
+    return _run_human_sync(args.section, verbose=args.verbose)
+
+
+def _configure_cli_logging(*, console: bool) -> None:
+    """Start the log of one command; a person reads the result, not the log lines."""
+    from cortex_logging import configure_logging
+
+    if console:
+        configure_logging()
+    else:
+        configure_logging(console=False)
+
+
+def _update_context() -> UpdateContext:
+    """Collect what the words of an update need and its report does not hold."""
+    from cortex_logging import log_file_path
+    from ingestion.config import ingestion_config_path
+
+    documents_root, section_folders = documents_layout()
+    return UpdateContext(
+        documents_root=documents_root,
+        section_folders=section_folders,
+        configured_sections=INCLUDED_SECTIONS,
+        log_path=log_file_path(),
+        ingestion_config_path=ingestion_config_path(),
+    )
+
+
+def _run_human_sync(section: str | None, *, verbose: bool) -> int:
+    """Run sync for a person: a running count, then the result in words."""
+    from time import perf_counter
+
+    # The log lines of --verbose would break a line rewritten in place.
+    line = None if verbose else ProgressLine(sys.stderr)
+
+    def progress(current: int, total: int) -> None:
+        _log_indexation_progress(current, total)
+        if line is not None:
+            line.update(current, total)
+
+    started = perf_counter()
+    try:
+        # The human run shares the machine exit contract: a partial or failed
+        # sync must not exit 0, or batch drivers and shortcuts never see it.
+        report, exit_code, failure = run_sync_funnel(section, progress)
+    finally:
+        if line is not None:
+            line.erase()
+    result = render_update(
+        report, _update_context(), seconds=perf_counter() - started, failure=failure
+    )
+    stream = sys.stderr if result.on_error else _lossless_console(sys.stdout)
+    stream.write(result.text + "\n")
     return exit_code
 
 
@@ -1127,7 +1574,6 @@ def search_main(
     prog: str = "cortex search",
 ) -> int:
     """Run one console search: the debugging twin of the cortex_search tool."""
-    from cortex_logging import configure_logging
     from search_command import QUERY_LIMIT, build_parser, emit_search
 
     parser = build_parser(prog)
@@ -1135,22 +1581,124 @@ def search_main(
 
     if not args.query.strip() or len(args.query) > QUERY_LIMIT:
         parser.error(f"query must contain between 1 and {QUERY_LIMIT} characters")
-    configure_logging()
+    _configure_cli_logging(console=args.json or args.verbose)
     if args.json:
         return emit_search(args.query, args.section, args.top_k, args.source_kind,
                            retrieval_mode=args.retrieval_mode)
-    hits = _run_cli_search(
+    return _run_text_search(
         args.query,
         section=args.section,
         top_k=args.top_k,
         source_kind=args.source_kind,
         retrieval_mode=args.retrieval_mode,
     )
-    _render_search_hits(hits, _lossless_console(sys.stdout))
+
+
+def _resolve_cli_section(section: str | None) -> tuple[str | None, bool]:
+    """Return the section to filter on, written as configured, and whether it exists.
+
+    The documents folder is not looked at: a search works without it.
+    """
+    wanted = (section or "").strip()
+    if not wanted:
+        return None, True
+    known = [ROOT_SECTION] if INDEX_WHOLE_FOLDER else sorted(INCLUDED_SECTIONS)
+    known.append(INGESTION_DOCUMENT_SECTION)
+    matching = [name for name in known if name.casefold() == wanted.casefold()]
+    if not matching:
+        return wanted, False
+    return (wanted if wanted in matching else matching[0]), True
+
+
+def _cli_index_empty(hits: Sequence[dict[str, Any]]) -> bool:
+    """True when the search met an index without any passage."""
+    return bool(getattr(hits, "index_empty", False))
+
+
+def _cli_search_notices(
+    hits: Sequence[dict[str, Any]], section: str | None
+) -> tuple[list[Notice], str]:
+    """What the state of the index has to add, and the day of its last update."""
+    layout = source_layout()
+    notices = search_notices(
+        record_path=DEFAULT_LEXICAL_PATH,
+        layout=layout,
+        collected_section=INGESTION_DOCUMENT_SECTION,
+        section=section,
+        mode=getattr(hits, "mode", "vector-only"),
+        fallback_reason=getattr(hits, "fallback_reason", None),
+        keyword_match=getattr(hits, "keyword_match", None),
+        has_hits=bool(hits),
+        now=datetime.now(UTC),
+    )
+    # The shared rule speaks of excerpts, so it is silent when there are none; a
+    # person who finds nothing must know about the folder too.
+    if not hits and folder_unreachable(layout):
+        notices.insert(0, Notice("folder_unreachable"))
+    updated = last_update_time(load_record(DEFAULT_LEXICAL_PATH), section)
+    return notices, updated.date().isoformat() if updated else ""
+
+
+def _search_and_render(asked: SearchAsked, retrieval_mode: RetrievalMode) -> ConsoleText:
+    hits = _run_cli_search(
+        asked.query,
+        section=asked.section,
+        top_k=asked.top_k,
+        source_kind=asked.source_kind,
+        retrieval_mode=retrieval_mode,
+    )
+    index_empty = _cli_index_empty(hits)
+    notices: list[Notice] = []
+    updated_on = ""
+    if hits or not index_empty:
+        notices, updated_on = _cli_search_notices(hits, asked.section)
+    facts = SearchFacts(
+        notices=notices,
+        updated_on=updated_on,
+        index_empty=index_empty,
+        finer_ranking_failed=(
+            retrieval_mode == "rerank" and getattr(hits, "mode", None) == "hybrid"
+        ),
+    )
+    return render_search(asked, hits, facts, width=console_width())
+
+
+def _search_failure(text: str, exit_code: int) -> int:
+    sys.stderr.write(text + "\n")
+    return exit_code
+
+
+def _run_text_search(
+    query: str,
+    *,
+    section: str | None,
+    top_k: int,
+    source_kind: str | None = None,
+    retrieval_mode: RetrievalMode = DEFAULT_RETRIEVAL_MODE,
+) -> int:
+    """Search for a person: the answer in words, or one sentence that says why not."""
+    chosen, known = _resolve_cli_section(section)
+    if not known:
+        refusal = unknown_search_section(
+            str(chosen), INCLUDED_SECTIONS, whole_folder=INDEX_WHOLE_FOLDER
+        )
+        return _search_failure(refusal.text, EXIT_INVALID_INPUT)
+    asked = SearchAsked(query, chosen, source_kind, top_k)
+    try:
+        result = _search_and_render(asked, retrieval_mode)
+    except EmbeddingFingerprintMismatchError:
+        return _search_failure(SEARCH_INCOMPATIBLE_INDEX, EXIT_ERROR)
+    except CortexWriteLockedError:
+        return _search_failure(SEARCH_INDEX_LOCKED, EXIT_LOCKED)
+    except CortexDataHomeError as exc:
+        return _search_failure(str(exc), EXIT_ERROR)
+    except CortexConfigError as exc:
+        return _search_failure(f"{SEARCH_ERROR_PREFIX}{exc}", EXIT_INVALID_INPUT)
+    except Exception:  # noqa: BLE001 -- a person gets a sentence; Chroma errors have no narrow base.
+        log.exception("search_unexpected_error")
+        return _search_failure(SEARCH_FAILED, EXIT_ERROR)
+    _lossless_console(sys.stdout).write(result.text + "\n")
     return EXIT_OK
-
-
-_SEARCH_EXCERPT_CHARS = 300
 
 
 def _lossless_console(stream: TextIO) -> TextIO:
@@ -1163,18 +1711,6 @@ def _lossless_console(stream: TextIO) -> TextIO:
     if reconfigure is not None:
         reconfigure(errors="backslashreplace")
     return stream
-
-
-def _render_search_hits(hits: Sequence[dict[str, Any]], stream: TextIO) -> None:
-    """Write the human-readable search hits to ``stream``."""
-    for rank, hit in enumerate(hits, 1):
-        meta = hit["metadata"]
-        distance = hit.get("distance")
-        distance_label = f"{distance:.3f}" if distance is not None else "lexical-only"
-        title = meta.get("title", meta.get("path", "?"))
-        stream.write(f"\n[{rank}] {title} (dist={distance_label})\n")
-        stream.write(f"    Section: {meta.get('section')} | {meta.get('header', '')}\n")
-        stream.write(f"    {hit['text'][:_SEARCH_EXCERPT_CHARS]}...\n")
 
 
 # -- CLI entry point -----------------------------------------------------------

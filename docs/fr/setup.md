@@ -9,7 +9,7 @@
 | Outil | Version minimale |
 |---|---|
 | Runtime | Exécutable Cortex autonome, ou Python 3.11 à 3.13 |
-| Client | Claude Desktop/Code, Codex ou Gemini avec support MCP |
+| Client | Claude Desktop/Code, Codex, Gemini, Antigravity, LM Studio, Cursor, Windsurf ou VS Code |
 | Espace disque | ~500 Mo (modèle + index) |
 
 L'utilisateur final installe Cortex avec `Cortex-Setup.exe` sous Windows (voir
@@ -27,8 +27,8 @@ cortex setup
 ```
 
 `cortex setup` initialise `%APPDATA%\Cortex\config.toml` sans écraser une
-configuration existante, construit l'index et propose l'enregistrement des
-clients MCP. Redémarrer les clients enregistrés après la configuration.
+configuration existante, enregistre les clients MCP puis construit l'index.
+Redémarrer les clients enregistrés après la configuration.
 
 ## Installation comme outil utilisateur
 
@@ -48,30 +48,61 @@ l'octet près), voir [Installation reproductible](install-reproductible.md).
 ### Setup en une commande
 
 Une fois le paquet installé, `cortex setup` enchaîne les trois étapes en un seul
-appel : initialisation de la config, construction de l'index, puis enregistrement
-des clients MCP.
+appel : initialisation de la config, enregistrement des clients MCP, puis
+construction de l'index. Un échec d'indexation différé n'annule pas
+l'enregistrement des clients.
 
 ```powershell
 # Config + index + enregistrement de tous les clients detectes
 cortex setup
 
-# Non-interactif (aucune question ; exige CORTEX_KB_PATH pour creer la config)
-cortex setup --yes
+# Non-interactif (aucune question ; --kb-path ou CORTEX_KB_PATH cree la config)
+cortex setup --yes --kb-path "D:\Documents"
 
 # Sauter la construction de l'index (utile sur poste a RAM contrainte)
 cortex setup --no-index
 
-# Reinitialiser explicitement config + index genere avant le setup
-cortex setup --reset --yes
+# Reinitialiser config + index genere, puis setup. La reinitialisation ne garde
+# pas le dossier actuel : le redonner
+cortex setup --reset --yes --kb-path "D:\Documents"
 
 # Cibler des clients precis
 cortex setup --clients claude-desktop,codex
 ```
 
-`--clients` accepte `all` (défaut), `none`, ou une liste. La construction de
+Une réinitialisation ne supprime jamais vos documents. Ce qu'elle conserve
+d'autre : [Réinstallation et remise à zéro](installation-windows.md#réinstallation-et-remise-à-zéro).
+
+Le setup demande d'abord le dossier, puis les clients, puis s'il faut construire
+l'index. Le dossier doit exister ; le setup enregistre son chemin complet. Un lecteur entier ou le profil utilisateur
+entier demandent une confirmation (`--yes` se contente d'avertir). Une nouvelle
+configuration indexe le dossier entier, quel que soit le nom des sous-dossiers.
+Quand une configuration existe déjà, `--kb-path` n'est pas appliqué : le setup
+indique le dossier réellement utilisé et comment le changer. Il avertit aussi
+quand `CORTEX_KB_PATH` diffère de ce dossier, car la variable l'emporte pour tout
+programme qui la voit. Un fichier valide qui ne nomme aucun dossier reçoit celui
+qui est donné. Si le fichier est illisible, `setup --kb-path` s'arrête avec les
+commandes de réparation (sortie 1) ; sans `--kb-path`, il connecte les outils d'IA
+et se termine par `[WARN]`.
+
+Avant d'indexer, le setup affiche le nombre de documents Markdown et PDF trouvés.
+Un dossier vide est un succès : ajouter des documents, puis lancer `cortex sync`.
+Les fichiers illisibles sont comptés et les cinq premiers nommés ; un index qui
+n'a pas pu être construit se termine par `[FAIL]` et le code de sortie 1. Un
+modèle pas encore disponible ou un index verrouillé ne font que différer
+l'indexation.
+
+`--clients` accepte `all` (défaut), `none`, `registered` (seulement les clients
+qui ont déjà une entrée Cortex), ou une liste de noms. La construction de
 l'index se fait en un seul process (pic RAM supérieur à `sync.bat` section par
-section) ; `--no-index` permet de lancer `sync.bat` séparément ensuite. Un échec
-d'enregistrement client est signalé en avertissement sans interrompre le reste.
+section) ; `--no-index` permet de lancer `sync.bat` séparément ensuite.
+
+Avec `all`, `registered` ou sans liste, un fichier client illisible, ou une
+entrée Claude Code différente, est signalé `SKIP` avec la commande à lancer après
+réparation, et les autres clients sont enregistrés. Avec des noms explicites, un
+seul fichier illisible annule l'opération avant toute écriture. `cortex register`
+sans clients nommés saute un client trop lent ou impossible à écrire, et ne laisse
+aucune sauvegarde.
 
 ### Sources d'ingestion optionnelles
 
@@ -99,10 +130,22 @@ persisté dans `config.toml`.
 ## Connecter Claude, Codex et Gemini
 
 `setup_config.py` détecte les clients installés, affiche un récapitulatif puis
-enregistre le serveur MCP `cortex`. Une configuration JSON ou TOML invalide
-fait échouer l'opération avant toute écriture. Chaque fichier modifié reçoit
-une sauvegarde horodatée et est remplacé atomiquement ; les autres réglages et
-serveurs MCP sont conservés.
+enregistre le serveur MCP `cortex`. Chaque fichier modifié reçoit une
+sauvegarde horodatée et est remplacé atomiquement ; les autres réglages et
+serveurs MCP sont conservés, de même que les clés ajoutées à l'entrée Cortex
+(`env`, `timeout`, `disabled`...). L'entrée Codex reçoit
+`startup_timeout_sec = 60` quand elle n'a pas de valeur propre. Un fichier TOML
+avec une marque d'ordre des octets est accepté.
+
+Un fichier de réglages JSON qui contient des commentaires n'est jamais modifié.
+VS Code et Gemini sont lus avec leurs commentaires : `cortex register` affiche
+l'entrée à ajouter à la main ou, quand une entrée `cortex` existe déjà, les
+valeurs `command` et `args` à remplacer. Pour un autre outil, `cortex register`
+et `cortex check` signalent que le fichier n'est pas un JSON valide, car cet
+outil ne peut pas le lire non plus. `cortex unregister` demande de retirer
+l'entrée à la main. `cortex unregister` retire directement l'entrée de Claude Code et
+signale tout échec autre que "introuvable" ; chez Codex, il retire aussi les
+sous-tables `[mcp_servers.cortex.*]`.
 
 | Client | Configuration utilisateur | Entrée Cortex |
 |---|---|---|
@@ -139,6 +182,9 @@ python setup_config.py --clients all
 # Selection explicite
 python setup_config.py --clients claude-desktop,codex,gemini
 
+# Seulement les clients qui ont deja une entree Cortex
+cortex register --clients registered
+
 # Validation sans ecriture : entree, commande serveur et arguments
 python setup_config.py --check --clients all
 
@@ -146,10 +192,21 @@ python setup_config.py --check --clients all
 python setup_config.py --yes --clients all
 
 # Enregistrement lisible par une machine depuis un binaire installe (utilise par Companion)
-cortex register --clients all --json
+cortex register --yes --clients all --json
 ```
 
-Dans Cortex Companion, ouvrez `Réglages` > `Outils IA et santé` pour consulter l'état d'enregistrement des clients et connecter les applications d'IA compatibles en un clic.
+`cortex init`, `cortex register`, `cortex unregister` et `cortex check`
+n'acceptent chacune que leurs propres options (`--help` les liste) ; une option
+d'une autre commande est refusée avec le code de sortie 6.
+`python setup_config.py` garde toutes les options. `cortex init` demande le
+dossier : sans terminal, il lui faut `CORTEX_KB_PATH` ; un dossier qui n'existe
+pas est refusé et rien n'est écrit. Sous Windows, les fichiers des clients dans
+le profil utilisateur sont cherchés d'abord sous `USERPROFILE`, puis sous
+`HOME`.
+
+Dans Cortex Companion, ouvrez `Réglages` > `Outils d'IA` et cliquez sur
+`Vérifier` (ou `Vérifier de nouveau`) pour voir quelles applications sont
+connectées. Si `Connecter mes outils d'IA` est affiché, cliquez dessus.
 
 Le mode `--yes` ne pose aucune question : il n'invite jamais à saisir un chemin
 (`--init --yes` exige alors `CORTEX_KB_PATH`) et ne déplace jamais un index
@@ -173,4 +230,27 @@ sélectionné, commande serveur et arguments enregistrés. La sortie est qualifi
 par client avec `[OK]`, `[SKIP not installed]` ou `[FAIL]`.
 
 Pour un diagnostic support complet, lancer ensuite le
-[doctor](user-guide.md#cortex-doctor).
+[doctor](user-guide.md#cortex-doctor). `cortex doctor` commence par les
+problèmes et les avertissements, chacun avec ce qu'il faut taper ou faire.
+`cortex doctor --all` ajoute la liste complète des contrôles, dont les
+connexions aux comptes, qui ne se vérifient qu'à la main.
+
+## Tests
+
+```powershell
+python -m pytest tests/ -v
+```
+
+Les tests unitaires (`tests/test_chunker.py`) tournent toujours. Les tests
+d'intégration (`tests/test_search.py`) sont automatiquement ignorés si le
+`chroma_path` résolu n'existe pas encore.
+
+### Barrière qualité locale
+
+```powershell
+python -m pip install -e ".[dev]"
+python -m pre_commit run --all-files
+```
+
+Chaque commit passe Ruff, mypy en mode strict et la suite pytest complète. La CI
+rejoue ces mêmes hooks, sans configuration qualité parallèle.
