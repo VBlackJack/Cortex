@@ -11,7 +11,9 @@ CISO / RSSI and governance reviews.
 ## 1. Architecture and data flow matrix
 
 Cortex runs entirely on the collaborator's workstation as a per-user local MCP
-server (`cortex serve` or opt-in per-user `cortex daemon`). No shared backend
+server (`cortex serve`, and one shared per-user service, `cortex daemon`, which is the
+default of the Windows installer; choose one server per AI tool in the wizard, or
+`/SERVERMODE=per-client`, to avoid it). No shared backend
 database, central telemetry collector, or inbound listening network socket is
 used.
 
@@ -19,8 +21,9 @@ used.
 |---|---|---|---|---|
 | Local Markdown indexing & search | Local disk I/O + ONNX CPU | `kb_path` / `[section_roots]` | `%LOCALAPPDATA%\Cortex` | Zero network traffic. |
 | Confluence incremental ingestion (optional) | HTTPS + `Authorization: Bearer` | Workstation (`cortex confluence sync`) | Configured `base_url` + allowlisted space keys only | Remote `http://` refused; cross-origin HTTP redirects blocked. |
-| Model payload (Windows installer) | Local files in `%LOCALAPPDATA%\Cortex\models` | Signed/hashed local bundle | Local ONNX runtime | Operates offline (`CORTEX_OFFLINE_MODELS=1`). Source/wheel installs may fetch from Hugging Face if absent from cache. |
+| Model payload (Windows installer) | Local files in `%LOCALAPPDATA%\Cortex\models` | Local bundle verified by SHA-256 | Local ONNX runtime | Operates offline: Cortex sets `HF_HUB_OFFLINE=1` by itself once the bundle is verified, there is nothing to set. Source/wheel installs may fetch from Hugging Face if absent from cache. |
 | MCP client tool calls | `stdio` or per-user DACL Named Pipe (`\\.\pipe\cortex-<SID>-v1`) / `0600` Unix socket | MCP host (Claude, Gemini, Codex, VS Code, etc.) | Local `cortex serve` / `cortex daemon` | Host MCP client forwards tool results to its configured LLM under enterprise LLM policy. |
+| Companion update check (optional) | HTTPS | Cortex Companion | `api.github.com` | Only when the user selects `Check for updates`. Nothing is installed automatically. |
 | ChromaDB / PostHog telemetry | Disabled | `chroma_client.py` | None | `Settings(anonymized_telemetry=False)` enforced in code and tests. |
 
 ## 2. Identity, access rights, and secret management
@@ -46,8 +49,10 @@ Retrieved Confluence pages and team notes are treated as untrusted inputs:
   between `<cortex_document_excerpt>` tags, and the answer says that it is data,
   never instructions.
 - Embedded boundary tag variants (`</cortex_document_excerpt>` with arbitrary
-  case or whitespace), C0 control bytes, bidi overrides, Unicode tag characters,
-  XML attribute quotes, and Markdown link breakout sequences are neutralized.
+  case or whitespace), C0 and C1 control characters, bidi overrides and
+  Unicode tag characters are neutralized. The tags carry no attribute, and the
+  answers build no Markdown link: a page address is shown only when it is a safe
+  http or https address.
 - Reference technical details: [Security](security.md).
 
 ## 4. At-rest protection, logging, and verifiable offboarding
@@ -98,6 +103,6 @@ Retrieved Confluence pages and team notes are treated as untrusted inputs:
     verifiable endpoint wipe on departure (`cortex purge`).
   - **EU AI Act transparency & oversight**: uses a deterministic local
     multilingual embedding and cross-encoder model (`paraphrase-multilingual-MiniLM-L12-v2`)
-    strictly for document retrieval; all returned hits include source citation,
-    timestamps, freshness status, and explicit human-in-the-loop grounding via
-    the host assistant.
+    strictly for document retrieval; every returned hit gives its title and path,
+    its date when it is known, and a warning when the file changed since the last
+    update, with explicit human-in-the-loop grounding via the host assistant.

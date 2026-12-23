@@ -39,7 +39,7 @@ seule : elle n'ouvre ni Chroma ni le modèle d'embedding.
 
 ## Mode par client ou mode partagé
 
-Par défaut (`[server] mode = "per-client"`), chaque session de client MCP lance
+L'installeur Windows choisit `shared` par défaut. Sans table `[server]`, ou avec `mode = "per-client"`, chaque session de client MCP lance
 son propre `cortex serve`, qui ne sert que ce client. Il répond à `initialize`
 sans rien ouvrir : le premier appel qui a besoin de l'index l'ouvre et charge le
 modèle d'embedding, une seule fois. Trente sessions ouvertes font trente

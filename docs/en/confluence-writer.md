@@ -60,14 +60,18 @@ safe defaults. No space is enabled by default.
 
 When the file does not exist, open `My sources` in Companion:
 
-1. Select `Add a source`, then paste the full URL of the first Confluence page.
-2. Verify the inferred space key. `viewpage.action` URLs and short links do not
-   contain it, so enter it manually for those forms.
-3. Choose the PAT's declared expiry date and the classification. The secure
-   default is `pro-confidentiel`.
-4. Select `View the documents to add`. Companion measures page-only, subtree,
-   and whole-space scope before asking for confirmation. When descendants exist,
-   subtree is the recommended and preselected choice.
+1. Select `Add Confluence pages` (`Add pages` when a source already exists), then
+   paste the full URL of a page in `Confluence link`.
+2. Choose the `Type of documents`. The secure default is `Work - confidential`
+   (`pro-confidentiel` in the file).
+3. Select `View the documents to add`. If Companion then asks for the space key
+   (`viewpage.action` URLs and short links do not contain it), enter it and select
+   `View the documents to add` again. If Companion asks for the access token expiry
+   date, choose it, enter the token if it is not saved yet, then select
+   `Save and continue`.
+4. Companion measures page-only, subtree, and whole-space scope before asking for
+   confirmation. When descendants exist, `Page and subtree` is the recommended and
+   preselected choice.
 
 The Windows installer includes the console converter under
 `%LOCALAPPDATA%\Programs\Cortex\Converters`. Companion discovers it, verifies
@@ -75,9 +79,8 @@ its `--probe` contract, and writes the path automatically. Manual selection is
 kept inside collapsed developer options. A WPF application or incompatible
 binary is rejected before the path is saved.
 
-Companion preserves an instance context such as `/wiki`, creates an empty
-selection under `confluence/<SPACE_KEY>`, and then saves the scope confirmed
-through the Cortex contract. All three choices display their page count and an
+Companion preserves an instance context such as `/wiki` and writes the source,
+under `confluence/<SPACE_KEY>`, only after you confirm the scope. All three choices display their page count and an
 estimated storage cost before any write. Creation takes the mutation lock,
 verifies that the file is still absent, validates the rendered result, and
 replaces it atomically. The PAT never enters this file; it remains in Windows
@@ -86,7 +89,8 @@ Credential Manager for the current account.
 The manual TOML below remains available for advanced configurations and
 non-Windows environments.
 
-On a slow computer, the value selected under `Settings > Cortex command timeout`
+On a slow computer, the value selected under
+`Settings > Connection to Cortex > Time allowed for Cortex to answer (seconds)`
 also applies to reading this page list and resolving a page. Select 60 or 120
 seconds, then `Save and connect`, when Cortex needs several seconds to start.
 Companion now reports an expired timeout explicitly instead of describing it as
@@ -219,15 +223,18 @@ backslashes, apostrophes, and URLs with explicit ports. CAS conflict and lock
 contention never fall back to last-write-wins.
 
 This mutation lock is only for TOML writers. It is distinct from the ingestion
-sync lock and the Chroma write lock. No CLI mutation command is exposed yet.
+sync lock and the Chroma write lock. Two commands write this file through the same
+API: `cortex confluence store-credential` (the expiry date) and
+`cortex profile apply` (the Confluence settings of a team profile).
 
 The console path, base URL, credential target, declared expiry, attachment
 limit, and failure threshold also have matching uppercase
 `CORTEX_CONFLUENCE_...` environment overrides. Space allowlisting stays in
 TOML so an inherited environment cannot silently broaden the source scope.
 
-To add a source without editing TOML, open `My sources`, select `Add a source`,
-paste a page URL, and select `View the documents to add`. Companion checks the
+To add a source without editing TOML, open `My sources`, select `Add pages`
+(`Add Confluence pages` when there is no source yet), paste a page URL, and select
+`View the documents to add`. Companion checks the
 server and space, measures the available scope choices, and saves only the
 selection confirmed by the user through the shared CAS lock. `Save for later`
 keeps the selection pending; `Save and update` collects and then indexes it.
@@ -241,11 +248,14 @@ Companion use the same default Windows target, `cortex-spike`. The file is still
 required before adding pages or starting a collection because it supplies
 `base_url`, `auth_expires_at`, and the space allowlist.
 
-With Cortex Companion, open `Settings > Confluence connection`, enter the
-PAT in the masked field, then select `Save the PAT`. Companion reads the
-validated target from the Confluence configuration, or uses the default while
-the file is absent, and writes the generic credential for the current Windows
-account directly to Windows Credential Manager. The value is protected by DPAPI
+With Cortex Companion, open `Settings`, open `Confluence access token`, enter the
+token in the masked field, then select `Save the token`. To renew a token, select
+`Change the token and its expiry date` in the same place: Companion then asks for
+both in `My sources`. While there is no Confluence configuration, this section only
+shows `Open My sources`: add pages there first, and Companion asks for the token
+during that step. Companion writes the generic credential for the current Windows
+account directly to Windows Credential Manager, under the target named in the
+Confluence configuration. The value is protected by DPAPI
 and is never copied to Companion settings, TOML, or logs. If a later
 configuration selects another target, save the PAT again for the target
 Companion displays.
@@ -283,8 +293,9 @@ After that prerequisite is deployed, Task Scheduler may run:
 cortex confluence sync
 ```
 
-Use `--force` only for an operator-requested run. Companion's manual collect
-button always uses it, so cadence never blocks an explicit action. Scheduled
+Use `--force` only for an operator-requested run. Companion's
+`Download from Confluence only` button (Synchronization screen, under
+`Run one step only`) always uses it, so cadence never blocks an explicit action. Scheduled
 invocations keep the common missed-window catch-up decision. A canonical hash
 of the effective selection also makes a run due as soon as its scope changes.
 The task account needs access to its Credential Manager entry and to the
@@ -422,20 +433,21 @@ cortex confluence pages --json
 For `whole_space`, `pages` is `null`. Without a current generation, configured
 page titles are `null`; without source health, the primary `last_sync` fields
 are `null` and `scope_summaries` is empty. A `pages` selection that excludes
-known descendants produces the summary used by Companion's one-click subtree
-correction.
+known descendants produces the summary behind the warning that Companion shows on the source. Its
+`Change` button opens the selection, where
+`The checked pages and their child pages` adds the missing subpages.
 
 The process exit contract is stable and does not require parsing human text:
 
 | Code | Meaning |
 |---:|---|
 | `0` | Success, including a published sync or valid JSON result |
-| `1` | General or configuration error |
+| `1` | General error |
 | `2` | Ingestion sync lock already held |
 | `3` | Sync not due |
 | `4` | Credential unavailable/expired or remote authentication rejected |
 | `5` | Network or Confluence REST failure |
-| `6` | Invalid `resolve` input |
+| `6` | Invalid settings, command option, expiry date or page reference |
 | `7` | Page not found |
 | `8` | Resolved page outside the space allowlist |
 

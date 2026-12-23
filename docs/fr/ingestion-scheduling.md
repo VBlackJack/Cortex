@@ -27,9 +27,14 @@ uniquement lancer le CLI Cortex installé selon la cadence voulue.
 
 Utiliser `cortex ingestion due SOURCE_KIND` à l'ouverture de session. Le code de
 sortie `0` signifie que l'intervalle configuré est écoulé et que la commande de
-source doit s'exécuter. Le code `3` signifie qu'aucun rattrapage n'est requis.
+source doit s'exécuter. Le code `3` signifie
+que l'intervalle n'est pas écoulé. Il ne regarde pas les pages choisies : après un
+changement de sélection, lancer `cortex confluence sync`, qui télécharge alors
+tout de suite.
 Utiliser `cortex ingestion status SOURCE_KIND` pour lire le dernier snapshot de
 santé atomique. Une erreur de configuration ou de stockage renvoie le code `1`.
+`status` renvoie aussi `1` quand aucune tentative n'est encore enregistrée ou quand
+la dernière a fini en erreur.
 Pour Confluence, le nom convivial `confluence` et le nom canonique `doc`
 consultent le même snapshot ; toute autre valeur est refusée avant l'accès au
 stockage.

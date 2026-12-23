@@ -38,7 +38,7 @@ opens neither Chroma nor the embedding model.
 
 ## Per-client or shared server
 
-By default (`[server] mode = "per-client"`), every MCP client session starts its
+The Windows installer chooses `shared` by default. Without a `[server]` table, or with `mode = "per-client"`, every MCP client session starts its
 own `cortex serve`, which serves that one client. It answers `initialize` without
 opening anything: the first call that needs the index opens it and loads the
 embedding model, once. Thirty open sessions mean thirty processes, each complete

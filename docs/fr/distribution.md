@@ -12,7 +12,8 @@ CPython 3.13 et n'exige pas Python sur le poste cible.
 
 ## Modèle de commandes
 
-Le même binaire expose toute la surface de commandes :
+Le même binaire expose toutes les commandes. Voici les principales ;
+`cortex --help` les liste toutes :
 
 ```text
 cortex setup
@@ -55,9 +56,10 @@ avancé.
 Le setup est au scope utilisateur. L'enregistrement MCP au scope projet est
 volontairement exclu de Cortex.
 
-La première indexation ou le premier démarrage du serveur peut télécharger les
-modèles d'embedding et de reranking configurés dans le cache FastEmbed. Un accès
-réseau est donc nécessaire une fois si le cache de modèles est vide. Le contenu
+La première mise à jour, la première recherche ou le démarrage du service partagé
+peut télécharger le modèle d'embedding dans le cache FastEmbed. Le modèle de
+reranking est téléchargé plus tard, par la première recherche qui demande
+`rerank`. Un accès réseau est donc nécessaire pour chaque modèle absent du cache. Le contenu
 de la base de connaissance et l'index produit restent locaux.
 
 ## Construire localement

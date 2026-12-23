@@ -55,9 +55,9 @@ MCP resource or prompt.
 |---|---|---|---|
 | `cortex_search` | `query: str`, optional `section`, `top_k`, `source_kinds`, `authors`, and occurred/updated RFC 3339 bounds | Bilingual hybrid search (`vector` + lexical RRF) by default, optional `retrieval_mode` (`hybrid`, `vector`, `rerank`), metadata filters, vector fallback, and domain-aware freshness | Text only: for each excerpt its title, path, part, date, heading, address when safe, freshness when not fresh, and the framed text |
 | `cortex_read` | `path: str`, optional `part`, `source_kind`, `max_chars` (6000, clamped to 500..20000) | Joins the indexed passages of one document from a part, without the overlaps; opens no file | Text only: title, path, parts shown, framed text, then the call that continues, `End of document.`, or, when parts are missing from the index, `Only N of M parts are in the index: an update is running or did not finish.` A path with a hidden character or a line separator is shown as a quoted string |
-| `cortex_sync` | `section: Optional[str] = None` | Incremental reconciliation of one section or the full configured scope | Markdown: `published_files`, `added_chunks`, `deleted_chunks`, `removed_files`, `skipped_files`, `empty_files`, `errors` |
+| `cortex_sync` | `section: Optional[str] = None` | Incremental reconciliation of one section or the full configured scope | Text: a title, how many files were updated, removed and had nothing to do, at most five named problems and the next step; `Index update still running` when the update takes more than 40 seconds (it goes on). The counters are in `cortex sync --json` only |
 | `cortex_list_sections` | none | Lists included sections and top-level folders outside policy | Markdown: indexable sections followed by `out of policy` folders |
-| `cortex_freshness` | `section: Optional[str] = None`, `include_entries: bool = False` | Compares live sources with index metadata without modifying them | Structured object: contract, scope, summary, duration, optional per-file entries, and, when a documents folder is gone or empty, `folders_gone` or `folder_empty` with a `note` sentence |
+| `cortex_freshness` | `section: Optional[str] = None`, `include_entries: bool = False` | Compares live sources with index metadata without modifying them | JSON sent as text (no structured object); see the field list in section 5. A call that cannot report returns `error` alone |
 
 Section names are resolved case-insensitively. An unknown section returns an
 error with the available sections; a configured section whose folder is gone stays
@@ -75,16 +75,21 @@ over source.
   code): `failed` without any publication or removal, otherwise `partial`;
   indexes `degraded` or `failed`; `repair_lexical` if the lexical index is
   unhealthy, otherwise `retry_sync`.
-- **configuration** (`section_unavailable`, `vault_unavailable`,
-  `invalid_section`, `invalid_configuration`): `partial`, both indexes `ok`,
-  `fix_configuration`.
+- **configuration met during the update** (`section_unavailable`,
+  `vault_unavailable`, or `invalid_configuration` when only `ingestion.toml` is
+  refused): `partial`, both indexes `ok`, `fix_configuration`.
+- **refused before the update** (`invalid_section`, `invalid_configuration`,
+  `incompatible_index`, `data_migration_required`): `failed`, both indexes
+  `failed`, `none`; nothing was written.
+- **busy index** (`lock_unavailable`): `locked`, both indexes `ok`, `retry_sync`,
+  exit code `2`.
 - **source** (`extraction_failed`, `folder_unreadable`, `vault_empty`):
   `partial`, both indexes `ok`, `check_sources`. What was already indexed is
   kept; an index is emptied on purpose with
   `cortex purge --keep-config --keep-credentials`.
 - **no error**: `succeeded`, both indexes `ok`, `none`.
 
-Exit codes do not depend on the kind: `1` for `partial` or `failed`, `6` when
+Apart from the busy index, exit codes do not depend on the kind: `1` for `partial` or `failed`, `6` when
 an error carries an invalid-input code (`invalid_configuration`,
 `invalid_section`, `invalid_arguments`, `incompatible_index`).
 
@@ -206,6 +211,19 @@ freshness. The source stage reports remote-to-disk health; the index stage folds
 in a dedicated `ingestion_index` comparison between the current generation and
 indexed `doc` rows. The ingestion report is omitted when that domain is absent.
 
+The other fields of `cortex_freshness` are `contract_id`, `read_only`,
+`freshness_is_not_completeness`, `scope` (`index_whole_folder`,
+`included_sections`, `excluded_dirs`, `out_of_policy_dirs`, `pdf`), `summary` (a
+count per status) and `duration_ms`. `entries` comes with `include_entries=true`,
+limited to the entries that need an action, 50 at most per list, the rest counted
+in `entries_left_out`. When a documents folder is gone or empty, `folders_gone` or
+`folder_empty` comes with a `note` sentence. The two stages are
+`two_stage_freshness` (`schema_version`, `status`, `source_stage`, `index_stage`,
+`carry_forward`), and `ingestion_index` holds `source_kind`, `read_only`,
+`status`, `generation_id`, `summary` and, when they apply, `entries` and `error`.
+When the collected pages cannot be checked, `ingestion_error` says why and the
+result for the local documents is kept.
+
 <!-- spec:integrity-concurrency -->
 ## 6. Index integrity and concurrency
 
@@ -252,7 +270,10 @@ A Python installation registers the absolute interpreter with `server.py`. A
 standalone binary registers its own path with the `serve` argument.
 Registration and uninstallation change only the `cortex` entry, preserve other
 servers, and create a backup before modifying an existing file. A JSON file that
-contains comments is read but never edited: the entry to add is printed instead. Detection is
+contains comments is read only for Gemini and VS Code, as these tools read it, and
+is never edited: the entry to add is printed instead. For another tool such a file
+is reported as invalid JSON. To unregister from a file with comments, remove the
+entry by hand. Detection is
 best-effort; Antigravity requires its live `~/.gemini/antigravity` profile to
 avoid a Gemini false positive.
 
@@ -280,8 +301,8 @@ mounting a moved section changes no chunk id.
 
 ### CLI contracts
 
-The configuration commands emit one JSON document each and never a human
-rendering. Each document is a strict record: a client must reject unknown
+With `--json`, the configuration commands emit one JSON document each. Without it,
+they print a readable text, which is not a contract. Each document is a strict record: a client must reject unknown
 members, so a new member requires a new contract version.
 
 These five carry `contract_version: 1`:
@@ -358,14 +379,16 @@ The shared server adds three documents, each a separate contract with
  "draining": false, "idle_timeout_seconds": 900}
 ```
 
-`cortex daemon stop [--wait]` asks the daemon to drain and exit; it prints one
-human line and exits with 0, or 1 when the endpoint refuses or `--wait` times
+`cortex daemon stop [--wait] [--json]` asks the daemon to drain and exit; it prints
+one human line, or one JSON document (operation `daemon_stop`) with `--json`, and
+exits with 0, or 1 when the endpoint refuses or `--wait` times
 out. `cortex daemon run` runs the daemon in the foreground; relays start it on
 their own.
 
 `cortex status --json` emits one document, operation `status`, with
 `contract_version: 1`. Exit code 0 means a report was produced, whatever the
-state; 6 means the configuration is invalid, and the document is still printed.
+state; 6 means the configuration is invalid or cannot be read, and the document is
+still printed.
 
 ```json
 {"contract_version": 1, "operation": "status", "state": "outdated",
@@ -387,16 +410,18 @@ state; 6 means the configuration is invalid, and the document is still printed.
 
 `state` is the first that applies: `configuration_invalid`, `no_folder`,
 `folder_missing`, `never` (no index, an empty or deleted vector index, or no
-passage and no record),
+passage and no record; an index on a drive or share that cannot be reached is not
+taken for an absent one),
 `rebuild_required` (`rebuild.reasons` among `chunking` and `embedding`),
 `outdated` (a change, a pending Confluence generation, other settings, an
 interrupted sync, or a last sync that did not finish cleanly), then `current`,
-or `unknown` when there is no record and nothing differs, when the walk stopped
+or `unknown` when the index cannot be read, when there is no record and nothing
+differs, when the walk stopped
 at its 10 second limit (no next step is then advised), when indexed content sits
 under a folder that cannot be read, when the collected Confluence pages cannot be
 checked, or when the whole documents folder is empty and the index is not.
 `last_update`, `last_usable_update_at`, `changes`, `confluence`,
-`index.documents`, `index.passages`, `knowledge_base.path` and
+`confluence.indexed`, `index.documents`, `index.passages`, `knowledge_base.path` and
 `service_configuration` may be `null`; `samples` hold five names at most.
 `service_configuration` is the value the shared server sends in its opening
 reply, so a client can tell whether a running server would answer with these
@@ -404,8 +429,11 @@ settings. Notice codes are `environment_override`, `private_config_copy`,
 `update_interrupted`, `folder_empty` (the documents folder, named in `detail`,
 holds no file and is the folder of the last complete update: a sync keeps what was
 indexed from it), `confluence_settings_unreadable` and
-`confluence_pages_unreadable` (the state is then `unknown`); readers must ignore a
-code they do not know.
+`confluence_pages_unreadable` (the state is then `unknown`, or `outdated` when
+something else changed), `index_unread` (the index, named in `detail`, cannot be
+read, so it was not checked) and `files_without_record` (some indexed files of the
+folder named in `detail` were never recorded by an update: run `cortex sync`);
+readers must ignore a code they do not know.
 
 Each sync leaves a record in the lexical index: in the `meta` table when it started
 and ended, its result, the sections it covered and the documents folder; in the

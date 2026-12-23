@@ -61,15 +61,21 @@ par défaut. Aucun espace n'est actif par défaut.
 
 Quand le fichier n'existe pas, ouvrir `Mes sources` dans Companion :
 
-1. Choisir `Ajouter une source`, puis coller l'URL complète d'une première page Confluence.
-2. Vérifier la clé d'espace détectée. Les URL `viewpage.action` et les liens
-   courts ne la contiennent pas ; la saisir alors manuellement.
-3. Choisir la date d'expiration déclarée du PAT et la classification. La valeur
-   par défaut est `pro-confidentiel`.
-4. Cliquer sur `Voir les documents à ajouter`. Companion mesure alors la page
-   seule, son sous-arbre et l'espace complet avant de demander le périmètre.
-   Quand la racine a des descendants, `Cette page et son arborescence` est le
-   choix recommandé et sélectionné par défaut.
+1. Choisir `Ajouter des pages Confluence` (`Ajouter des pages` quand une source
+   existe déjà), puis coller l'URL complète d'une page dans le champ
+   `Lien Confluence`.
+2. Choisir le `Type de documents`. La valeur par défaut est
+   `Professionnel - confidentiel` (`pro-confidentiel` dans le fichier).
+3. Cliquer sur `Voir les documents à ajouter`. Si Companion demande alors la clé
+   de l'espace (les URL `viewpage.action` et les liens courts ne la contiennent
+   pas), la saisir et cliquer de nouveau sur `Voir les documents à ajouter`. Si
+   Companion demande la date d'expiration du jeton d'accès, choisissez-la,
+   saisissez le jeton s'il n'est pas encore enregistré, puis cliquez sur
+   `Enregistrer et continuer`.
+4. Companion mesure la page seule, son sous-arbre et l'espace complet avant de
+   demander le périmètre. Quand la page a des descendants,
+   `Cette page et ses sous-pages` est le choix recommandé et sélectionné par
+   défaut.
 
 Le convertisseur console est inclus dans l'installeur sous
 `%LOCALAPPDATA%\Programs\Cortex\Converters`. Companion le détecte, vérifie son
@@ -77,9 +83,8 @@ contrat `--probe` et écrit le chemin automatiquement. Le choix manuel reste
 masqué dans les options avancées pour les développeurs. Une application WPF ou
 un binaire incompatible est refusé avant l'enregistrement.
 
-Companion conserve le contexte d'instance tel que `/wiki`, crée une sélection
-vide sous `confluence/<CLE_ESPACE>`, puis enregistre le périmètre confirmé par le
-contrat Cortex. Les trois choix affichent leur nombre de pages et une estimation
+Companion conserve le contexte d'instance tel que `/wiki` et n'écrit la source,
+sous `confluence/<CLE_ESPACE>`, qu'après votre confirmation du périmètre. Les trois choix affichent leur nombre de pages et une estimation
 de stockage avant toute écriture. La création utilise le verrou de mutation,
 vérifie que le fichier est toujours absent, valide le rendu et le remplace
 atomiquement. Le PAT ne transite jamais par ce fichier : il reste dans le
@@ -88,9 +93,9 @@ Gestionnaire d'identifiants Windows du compte courant.
 Le TOML manuel ci-dessous reste disponible pour les configurations avancées ou
 les environnements non Windows.
 
-Sur un poste lent, le délai choisi dans `Réglages > Délai maximal des commandes
-Cortex` s'applique aussi à la lecture de cette liste et à la résolution d'une
-page. Choisir 60 ou 120 secondes, puis `Enregistrer et connecter`, si Cortex
+Sur un poste lent, le délai choisi dans
+`Réglages > Connexion à Cortex > Temps laissé à Cortex pour répondre (secondes)`
+s'applique aussi à la lecture de cette liste et à la résolution d'une page. Choisir 60 ou 120 secondes, puis `Enregistrer et connecter`, si Cortex
 met plusieurs secondes à démarrer. Un dépassement de délai est indiqué comme
 tel ; il n'est plus présenté comme un refus de lecture du CLI.
 
@@ -227,11 +232,14 @@ port explicite. Un conflit CAS ou un lock occupé ne tombe jamais en
 last-write-wins.
 
 Ce lock protège uniquement les writers TOML. Il est distinct du lock de sync
-d'ingestion et du lock d'écriture Chroma. Aucune commande CLI de mutation n'est
-encore exposée.
+d'ingestion et du lock d'écriture Chroma. Deux commandes écrivent
+ce fichier par la même API : `cortex confluence store-credential` (la date
+d'expiration) et `cortex profile apply` (les réglages Confluence d'un profil
+d'équipe).
 
 Pour ajouter une source sans éditer le TOML, ouvrez `Mes sources`, choisissez
-`Ajouter une source`, collez l'URL d'une page puis cliquez sur `Voir les documents à ajouter`.
+`Ajouter des pages` (`Ajouter des pages Confluence` s'il n'y a pas encore de
+source), collez l'URL d'une page puis cliquez sur `Voir les documents à ajouter`.
 Companion vérifie le serveur et l'espace, mesure les périmètres disponibles et
 n'enregistre que la sélection confirmée sous le verrou CAS partagé.
 `Enregistrer pour plus tard` conserve la sélection en attente ;
@@ -247,11 +255,15 @@ pas encore, Cortex et Companion utilisent la même cible Windows par défaut,
 pages ou de lancer une collecte, car il porte notamment `base_url`,
 `auth_expires_at` et la liste blanche des espaces.
 
-Avec Cortex Companion, ouvrez `Réglages > Connexion Confluence`,
-saisissez le PAT dans le champ masqué, puis sélectionnez `Enregistrer le PAT`.
-Companion lit la cible validée dans la configuration Confluence, ou reprend la
-cible par défaut si le fichier est absent, puis écrit directement l'identifiant
-générique du compte Windows courant dans le Gestionnaire d'identifiants Windows.
+Avec Cortex Companion, ouvrez `Réglages`, dépliez `Jeton d'accès Confluence`,
+saisissez le jeton dans le champ masqué, puis cliquez sur `Enregistrer le jeton`.
+Pour renouveler un jeton, cliquez au même endroit sur
+`Changer le jeton et sa date d'expiration` : Companion demande alors les deux dans
+`Mes sources`. Tant qu'il n'y a pas de configuration Confluence, cette section ne
+montre que `Ouvrir Mes sources` : ajoutez-y d'abord des pages, Companion demande
+le jeton pendant cette étape. Companion écrit directement l'identifiant générique
+du compte Windows courant dans le Gestionnaire d'identifiants Windows, sous la
+cible indiquée dans la configuration Confluence.
 La valeur est protégée par DPAPI et n'est jamais copiée dans les réglages
 Companion, le TOML ou les journaux. Si la configuration choisit plus tard une
 autre cible, enregistrez de nouveau le PAT pour la cible affichée.
@@ -291,8 +303,9 @@ cortex confluence sync
 ```
 
 `--force` est réservé à une exécution demandée par un opérateur. Le bouton
-`Collecter Confluence` de Companion l'utilise systématiquement : une action
-manuelle n'est jamais bloquée par la cadence. Les exécutions planifiées gardent
+`Télécharger depuis Confluence seulement` de Companion (écran Synchronisation, sous
+`Lancer une seule étape`) l'utilise systématiquement : une action manuelle n'est
+jamais bloquée par la cadence. Les exécutions planifiées gardent
 le rattrapage et la cadence de l'infrastructure commune. Un hash canonique de la
 sélection effective rend aussi une exécution due dès que le périmètre change.
 Le compte de tâche doit accéder à son Credential Manager et à la racine
@@ -436,20 +449,21 @@ cortex confluence pages --json
 Pour `whole_space`, `pages` vaut `null`. Sans génération courante, les titres
 des pages configurées valent `null` ; sans état de santé, les champs principaux
 de `last_sync` valent `null` et `scope_summaries` est vide. Une sélection
-`pages` qui exclut des descendants connus produit une synthèse exploitable par
-l'action Companion `Élargir à l'arborescence`.
+`pages` qui exclut des descendants connus produit la synthèse qui sert à l'avertissement affiché par Companion sur la
+source. Son bouton `Modifier` ouvre la sélection, où
+`Les pages cochées et leurs sous-pages` ajoute les sous-pages manquantes.
 
 Le contrat d'exit codes est stable et ne demande aucun parsing de texte humain :
 
 | Code | Signification |
 |---:|---|
 | `0` | Succès, dont sync publié ou résultat JSON valide |
-| `1` | Erreur générale ou de configuration |
+| `1` | Erreur générale |
 | `2` | Lock de sync ingestion déjà pris |
 | `3` | Sync non requis à cet instant |
 | `4` | Credential absent/expiré ou authentification distante refusée |
 | `5` | Échec réseau ou REST Confluence |
-| `6` | Entrée `resolve` invalide |
+| `6` | Réglages, option de commande, date d'expiration ou référence de page invalides |
 | `7` | Page introuvable |
 | `8` | Page résolue hors allowlist d'espaces |
 
@@ -516,7 +530,7 @@ La résolution et la prévisualisation acceptent `/spaces/KEY`, `/spaces/KEY/ove
 
 Référence REST : [API espaces Atlassian](https://developer.atlassian.com/server/confluence/rest/v9210/api-group-space/).
 
-## Contrats de gestion des sources (non publiés)
+## Contrats de gestion des sources (2026.0906.02)
 
 `cortex confluence --config <fichier> catalog <CLE_ESPACE> --json` lit les titres
 et les ancêtres des pages d'un espace déjà autorisé. Le contrat version 1 contient

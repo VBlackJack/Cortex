@@ -34,6 +34,10 @@ sera pas utilisé tant que vous ne retirez pas la variable. La commande prévien
 aussi quand le dossier n'existe pas encore, et elle refuse un chemin qui n'est pas
 complet.
 
+Un fichier de réglages présent mais illisible, par exemple parce que l'accès est
+refusé, est traité comme invalide, pas comme absent : les commandes le disent et
+sortent avec le code `6`.
+
 Si le fichier de réglages est abîmé, `cortex config set --kb-path` en écrit un
 nouveau qui ne garde que ce dossier, et conserve les octets abîmés à côté, sous un
 nom qui se termine par `.invalid.bak`.
@@ -60,7 +64,7 @@ en mode fermé et aucun de ces fichiers n'accepte de secret :
 |---|---|---|
 | `%APPDATA%\Cortex\config.toml` | Dossier Markdown/PDF choisi et index dérivés | Cette page |
 | `%APPDATA%\Cortex\ingestion.toml` | Générations partagées, rétention, reprise, verrou, durée des credentials et cadence | [Planification de l'ingestion](ingestion-scheduling.md) |
-| `%APPDATA%\Cortex\confluence.toml` | URL Confluence, console, expiration déclarée, limites et sélection par espace entier ou par pages | [Writer Confluence](writer-confluence.md) |
+| `%APPDATA%\Cortex\confluence.toml` | URL Confluence, console, expiration déclarée, limites et sélection par espace entier, par pages ou par sous-pages | [Writer Confluence](writer-confluence.md) |
 
 Les variables d'environnement priment sur les valeurs TOML correspondantes. Le
 PAT est stocké interactivement dans Windows Credential Manager, jamais dans un
@@ -69,11 +73,13 @@ fichier TOML ni une variable d'environnement. En l'absence de
 `cortex-spike`, mais l'ajout de pages et la collecte restent désactivés jusqu'à
 la création du fichier.
 
-`confluence.toml` accepte les schémas v1 et v2. Les fichiers v1 existants
+`confluence.toml` accepte les schémas v1, v2 et v3. Les fichiers v1 existants
 restent des listes blanches d'espaces entiers et ne sont jamais réécrits au
 chargement. Le schéma v2 impose `selection = "whole_space"` ou
 `selection = "pages"` pour chaque espace ; le mode pages peut volontairement
-porter une liste vide.
+porter une liste vide. Le schéma v3
+ajoute `selection = "subtree"` (les pages listées et leurs sous-pages). Companion
+l'écrit quand vous choisissez `Cette page et ses sous-pages`.
 
 Les mises à jour programmatiques utilisent un lock de mutation dédié à côté de
 `confluence.toml`, distinct du lock de sync d'ingestion et du lock Chroma. Le
@@ -117,10 +123,11 @@ write_lock_path = "C:\\Users\\me\\AppData\\Local\\Cortex\\chroma_db.write.lock"
 write_lock_timeout_seconds = 30
 ```
 
-Créer le fichier manuellement ou lancer :
+Créer le fichier manuellement ou lancer `cortex init` (depuis un clone du dépôt :
+`python setup_config.py --init`) :
 
 ```powershell
-python setup_config.py --init
+cortex init
 ```
 
 `kb_path` est requis pour `cortex_sync` et `cortex_freshness`, sans valeur par
@@ -135,8 +142,8 @@ local, ou définis explicitement pour un besoin d'exploitation particulier.
 Avec `index_whole_folder = true`, Cortex indexe récursivement tout `kb_path`,
 en respectant toujours `excluded_dirs` et `exclude_files`. C'est le défaut de
 toute nouvelle configuration (`cortex setup`, l'installeur Windows et
-`cortex config set --expect-absent`), sauf si `CORTEX_INDEX_MODE` en décide
-autrement. `included_sections` reste dans le fichier mais n'est pas utilisé dans
+`cortex config set --expect-absent`). Pour `cortex setup` et l'installeur,
+`CORTEX_INDEX_MODE` peut en décider autrement ; `cortex config set` l'ignore. `included_sections` reste dans le fichier mais n'est pas utilisé dans
 ce mode.
 
 Un nouveau fichier exclut aussi `node_modules`, `venv`, `site-packages`,
@@ -152,8 +159,9 @@ Changer de mode ré-étiquette chaque fichier indexé à la synchronisation suiv
 qui republie une fois toute la base de connaissances et retire la génération
 laissée par le mode précédent.
 
-Pour changer proprement de mode sur une installation existante, utiliser le
-choix `Reinitialiser` de l'installeur ou :
+Pour changer proprement de mode sur une installation existante, sur la page
+`Configuration Cortex existante` de l'installeur, choisir
+`Réinitialiser la configuration et effacer l'index généré`, ou lancer :
 
 ```powershell
 $env:CORTEX_KB_PATH = "D:\Knowledge"
@@ -250,9 +258,9 @@ et si le dossier existe ; l'empreinte qu'elle renvoie est celle qu'attendent
 `set-root` et `clear-root`. Leurs documents portent `contract_version: 1` et
 sont décrits dans la [spécification](spec.md#contrats-cli).
 
-Limites connues : Cortex Companion n'affiche ni ne modifie encore les montages ;
-utilisez ces commandes ou modifiez `config.toml`, puis redémarrez les clients
-MCP.
+Cortex Companion affiche et modifie aussi les montages, dans `Réglages > Sections`
+(`Monter ailleurs`, `Utiliser l'emplacement par défaut`). Redémarrez les clients
+MCP après un changement.
 
 ## Serveur partagé
 
@@ -272,8 +280,9 @@ idle_timeout_seconds = 900
 
 Toute autre clé de la table est refusée. La table n'est écrite que si elle
 s'écarte des valeurs par défaut : un fichier qui n'a jamais choisi le mode
-partagé reste lisible par une version plus ancienne de Cortex. Aucune variable
-d'environnement ne la remplace.
+partagé reste lisible par une version plus ancienne de Cortex. Aucune variable d'environnement ne la change dans un fichier existant ;
+`CORTEX_SERVER_MODE` (`shared` ou `per-client`) choisit seulement le mode tant
+qu'aucun fichier de réglages n'existe.
 
 Deux commandes machine la lisent et la modifient avec la même protection
 compare-and-swap et les mêmes codes de sortie que `cortex config set-root` :
@@ -364,10 +373,12 @@ dans l'[architecture](architecture.md).
 ## Migration de l'ancien index
 
 Si `chroma_db` existe encore à côté du code et que la cible du data home
-n'existe pas, `setup_config.py` propose son déplacement :
+n'existe pas, Cortex vous demande de le déplacer. Lancer
+`cortex register --migrate-data` (depuis un clone :
+`python setup_config.py --migrate-data`) :
 
 ```powershell
-python setup_config.py --migrate-data
+cortex register --migrate-data
 ```
 
 Le déplacement utilise un renommage atomique et ne crée jamais de copie
