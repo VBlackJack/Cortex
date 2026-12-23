@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import json
 import os
@@ -31,6 +32,7 @@ from typing import Any
 import pytest
 
 import bounded_process
+import doctor
 import setup_config
 from user_config import load_user_config
 
@@ -79,6 +81,13 @@ def _codex(root: Path, content: str | bytes) -> Path:
 
 def _cursor(root: Path, content: str | bytes) -> Path:
     return _file(root, ".cursor/mcp.json", content)
+
+
+def _vscode(root: Path, content: str | bytes) -> Path:
+    path = root / "roaming" / "Code" / "User" / "mcp.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content.encode("utf-8") if isinstance(content, str) else content)
+    return path
 
 
 @pytest.mark.parametrize(
@@ -297,12 +306,12 @@ def test_a_refused_write_leaves_no_backup(
 def test_removal_from_an_unreadable_file_without_cortex_is_done_already(
     tmp_path: Path, content: str, status: str
 ) -> None:
-    cursor = _cursor(tmp_path, content)
+    vscode = _vscode(tmp_path, content)
 
-    results = _unregister(tmp_path, "cursor")
+    results = _unregister(tmp_path, "vscode")
 
-    assert results["cursor"].status == status
-    assert cursor.read_text(encoding="utf-8") == content
+    assert results["vscode"].status == status
+    assert vscode.read_text(encoding="utf-8") == content
 
 
 def test_removal_does_not_trust_a_file_it_cannot_read_as_text(tmp_path: Path) -> None:
@@ -316,23 +325,23 @@ def test_removal_does_not_trust_a_file_it_cannot_read_as_text(tmp_path: Path) ->
 @pytest.mark.parametrize(
     "content,commented",
     [
-        ('{ // mine\n "mcpServers": {} }', True),
-        ('{ /* mine */ "mcpServers": {} }', True),
+        ('{ // mine\n "servers": {} }', True),
+        ('{ /* mine */ "servers": {} }', True),
         ('{ "url": "https://example.test/x", }', False),
     ],
 )
 def test_registration_explains_a_file_with_comments(
     tmp_path: Path, content: str, commented: bool
 ) -> None:
-    cursor = _cursor(tmp_path, content)
+    vscode = _vscode(tmp_path, content)
 
-    results = _register(tmp_path, "cursor")
+    results = _register(tmp_path, "vscode")
 
-    message = results["cursor"].message
-    assert results["cursor"].status == "FAIL"
+    message = results["vscode"].message
+    assert results["vscode"].status == "FAIL"
     assert ("does not edit a file with comments" in message) is commented
-    assert ('"cortex": {"command": ' in message) is commented
-    assert cursor.read_text(encoding="utf-8") == content
+    assert ('"cortex": {"type": "stdio", "command": ' in message) is commented
+    assert vscode.read_text(encoding="utf-8") == content
 
 
 def test_cortex_settings_with_a_byte_order_mark_are_read(tmp_path: Path) -> None:
@@ -404,7 +413,7 @@ def test_a_claude_command_that_cannot_be_started_left_everything(tmp_path: Path)
     assert claude.message.startswith("the Claude CLI user scope was left unchanged: ")
 
 
-def _commented(command: str, script: str, *, key: str = "mcpServers") -> str:
+def _commented(command: str, script: str, *, key: str = "servers") -> str:
     entry = json.dumps({"command": command, "args": [script]})
     return (
         "{\n  // my own servers, see https://example.test/doc\n"
@@ -422,24 +431,24 @@ def _right_entry(root: Path) -> str:
         home=root / "home",
         which=lambda _name: None,
     )
-    entry = registry["cursor"].entry
+    entry = registry["vscode"].entry
     return _commented(str(entry["command"]), str(entry["args"][0]))
 
 
-@pytest.mark.parametrize("clients", ["cursor", "all", "registered"])
+@pytest.mark.parametrize("clients", ["vscode", "all", "registered"])
 def test_a_right_entry_in_a_file_with_comments_is_already_registered(
     tmp_path: Path, clients: str
 ) -> None:
     content = _right_entry(tmp_path).encode("utf-8")
-    cursor = _cursor(tmp_path, content)
+    vscode = _vscode(tmp_path, content)
 
-    result = _register(tmp_path, clients)["cursor"]
-    checked = _run(setup_config.check_clients, tmp_path, clients)["cursor"]
+    result = _register(tmp_path, clients)["vscode"]
+    checked = _run(setup_config.check_clients, tmp_path, clients)["vscode"]
 
     assert (result.status, result.message) == ("OK", "already registered")
     assert checked.status == "OK", checked.message
-    assert cursor.read_bytes() == content
-    assert [path.name for path in cursor.parent.iterdir()] == ["mcp.json"]
+    assert vscode.read_bytes() == content
+    assert [path.name for path in vscode.parent.iterdir()] == ["mcp.json"]
 
 
 @pytest.mark.parametrize("clients", ["all", "registered"])
@@ -447,56 +456,274 @@ def test_a_wrong_entry_in_a_file_with_comments_gets_one_short_instruction(
     tmp_path: Path, clients: str
 ) -> None:
     content = _commented("gone.exe", "gone.py").encode("utf-8")
-    cursor = _cursor(tmp_path, content)
+    vscode = _vscode(tmp_path, content)
 
-    result = _register(tmp_path, clients)["cursor"]
-    checked = _run(setup_config.check_clients, tmp_path, clients)["cursor"]
+    result = _register(tmp_path, clients)["vscode"]
+    checked = _run(setup_config.check_clients, tmp_path, clients)["vscode"]
 
-    line = f"[SKIP] cursor: {result.message}"
+    line = f"[SKIP] vscode: {result.message}"
     assert result.status == "SKIP"
     assert len(line) <= 300
-    assert "`cortex register --clients cursor`" in line
-    assert str(cursor) not in line and "{" not in line
+    assert "`cortex register --clients vscode`" in line
+    assert str(vscode) not in line and "{" not in line
     assert (checked.status, checked.message) == (
         "FAIL",
         "Server command does not exist: 'gone.exe'",
     )
-    assert cursor.read_bytes() == content
+    assert vscode.read_bytes() == content
 
 
 def test_the_explicit_command_shows_the_entry_to_add(tmp_path: Path) -> None:
     content = _commented("gone.exe", "gone.py").encode("utf-8")
-    cursor = _cursor(tmp_path, content)
+    vscode = _vscode(tmp_path, content)
 
-    result = _register(tmp_path, "cursor")["cursor"]
+    result = _register(tmp_path, "vscode")["vscode"]
 
     assert result.status == "FAIL"
-    assert '"cortex": {"command": ' in result.message
-    assert cursor.read_bytes() == content
+    assert '"cortex": {"type": "stdio", "command": ' in result.message
+    assert vscode.read_bytes() == content
 
 
 def test_an_entry_in_a_file_with_comments_is_removed_by_hand(tmp_path: Path) -> None:
     content = _commented("gone.exe", "gone.py").encode("utf-8")
-    cursor = _cursor(tmp_path, content)
+    vscode = _vscode(tmp_path, content)
 
-    result = _unregister(tmp_path, "cursor")["cursor"]
+    result = _unregister(tmp_path, "vscode")["vscode"]
 
     assert result.status == "FAIL"
     assert "Remove the Cortex entry by hand" in result.message
-    assert cursor.read_bytes() == content
+    assert vscode.read_bytes() == content
 
 
 @pytest.mark.parametrize(
     "content",
-    ['{ // mine\n "mcpServers": [] }', '{ // mine\n "mcpServers": {', "{ /* open"],
+    ['{ // mine\n "servers": [] }', '{ // mine\n "servers": {', "{ /* open"],
 )
 def test_a_file_that_is_not_json_even_without_its_comments_stays_invalid(
     tmp_path: Path, content: str
 ) -> None:
-    cursor = _cursor(tmp_path, content)
+    vscode = _vscode(tmp_path, content)
 
-    checked = _run(setup_config.check_clients, tmp_path, "cursor")["cursor"]
+    checked = _run(setup_config.check_clients, tmp_path, "vscode")["vscode"]
 
     assert checked.status == "FAIL"
     assert checked.message.startswith("Invalid or unreadable JSON")
-    assert cursor.read_text(encoding="utf-8") == content
+    assert vscode.read_text(encoding="utf-8") == content
+
+
+_DESKTOP = "roaming/Claude/claude_desktop_config.json"
+
+
+def _strict_file(root: Path, client: str, content: str) -> Path:
+    if client == "claude-desktop":
+        path = root / _DESKTOP
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content.encode("utf-8"))
+        return path
+    return _cursor(root, content)
+
+
+def _entry_of(root: Path, client: str) -> dict[str, Any]:
+    registry = setup_config.client_registry(
+        sys.executable,
+        environ={"APPDATA": str(root / "roaming")},
+        home=root / "home",
+        which=lambda _name: None,
+    )
+    return dict(registry[client].entry)
+
+
+@pytest.mark.parametrize("client", ["claude-desktop", "cursor"])
+def test_a_tool_that_reads_strict_json_is_not_said_to_be_fine_with_comments(
+    tmp_path: Path, client: str
+) -> None:
+    entry = json.dumps(_entry_of(tmp_path, client))
+    content = f'{{\n  // off for now\n  "mcpServers": {{"cortex": {entry}}}\n}}\n'
+    path = _strict_file(tmp_path, client, content)
+
+    checked = _run(setup_config.check_clients, tmp_path, client)[client]
+    named = _register(tmp_path, client)[client]
+    every = _register(tmp_path, "all")[client]
+
+    for result in (checked, named):
+        assert result.status == "FAIL"
+        assert result.message.startswith("Invalid or unreadable JSON")
+        assert "line 2 column 3" in result.message
+    assert every.status == "SKIP"
+    assert path.read_text(encoding="utf-8") == content
+
+
+@pytest.mark.parametrize("client", ["claude-desktop", "cursor"])
+@pytest.mark.parametrize(
+    "content,status,said",
+    [
+        ('{ // mine\n "mcpServers": {} }', "OK", "already unregistered"),
+        (
+            '{ // mine\n "mcpServers": {"cortex": {}} }',
+            "FAIL",
+            "Remove the Cortex entry by hand",
+        ),
+        # Still wrong beside the comment: the first fault is the one of the tool.
+        ('{ // cortex\n "mcpServers": [] }', "FAIL", "line 1 column 3"),
+    ],
+)
+def test_removal_reads_comments_for_every_tool(
+    tmp_path: Path, client: str, content: str, status: str, said: str
+) -> None:
+    _strict_file(tmp_path, client, content)
+
+    result = _unregister(tmp_path, client)[client]
+
+    assert result.status == status
+    assert said in result.message
+
+
+@pytest.mark.parametrize(
+    "content,status,said",
+    [
+        ('{ // mine\n "mcpServers": {} }', "FAIL", "does not edit a file with comments"),
+        ('{ // mine\n "mcpServers": {},\n}', "FAIL", "line 3 column 1"),
+    ],
+)
+def test_gemini_reads_comments_and_no_trailing_comma(
+    tmp_path: Path, content: str, status: str, said: str
+) -> None:
+    _file(tmp_path, ".gemini/settings.json", content)
+
+    result = _register(tmp_path, "gemini")["gemini"]
+
+    assert result.status == status
+    assert said in result.message
+
+
+def test_an_entry_that_is_there_is_replaced_and_not_added_twice(tmp_path: Path) -> None:
+    _vscode(tmp_path, _commented("gone.exe", "gone.py"))
+
+    message = _register(tmp_path, "vscode")["vscode"].message
+
+    assert 'Replace the command and args of the "cortex" entry under "servers"' in message
+    assert "Add this" not in message
+    assert ': "cortex": {' in message
+    assert "}}" not in message
+
+
+def test_a_missing_entry_is_added_without_outer_braces(tmp_path: Path) -> None:
+    _vscode(tmp_path, '{ // mine\n "servers": {} }')
+
+    message = _register(tmp_path, "vscode")["vscode"].message
+
+    assert 'Add this under "servers": "cortex": {' in message
+    assert "Replace" not in message
+
+
+def test_the_short_instruction_says_to_write_the_entry(tmp_path: Path) -> None:
+    _vscode(tmp_path, _commented("gone.exe", "gone.py"))
+
+    assert "entry to write by hand" in _register(tmp_path, "all")["vscode"].message
+
+
+@pytest.mark.parametrize(
+    "content,position",
+    [
+        ('{\n  // mine\n  "servers": {"a": {} "b": {}}\n}', "line 3 column 23"),
+        ('{ /* a long note */ "servers": {} "x": 1 }', "line 1 column 35"),
+        ('{ /* two\n lines */ "servers": {} "x": 1 }', "line 2 column 25"),
+        ('{ // mine\n "a": [1, ], "servers": {} "x": 1 }', "line 2 column 28"),
+        ('{\n  // mine\n  "servers": []\n}', "invalid 'servers' value"),
+    ],
+)
+def test_the_fault_beside_the_comments_is_the_one_reported(
+    tmp_path: Path, content: str, position: str
+) -> None:
+    _vscode(tmp_path, content)
+
+    for result in (
+        _register(tmp_path, "vscode")["vscode"],
+        _run(setup_config.check_clients, tmp_path, "vscode")["vscode"],
+    ):
+        assert result.status == "FAIL"
+        assert result.message.startswith("Invalid or unreadable JSON at")
+        assert position in result.message
+
+
+def _refuse_location(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Make every access to `folder` fail, as a denied or dropped share does."""
+    for method in ("stat", "open"):
+        real = getattr(Path, method)
+
+        def refusing(path: Path, *args: Any, _real: Any = real, **kwargs: Any) -> Any:
+            if path == folder or folder in path.parents:
+                raise PermissionError(13, "Access is denied", str(path))
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, method, refusing)
+
+
+@pytest.mark.parametrize(
+    "client,folder",
+    [("cursor", ".cursor"), ("codex", ".codex"), ("antigravity", ".gemini/antigravity")],
+)
+def test_a_location_that_refuses_is_reported_and_the_others_are_processed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, client: str, folder: str
+) -> None:
+    refused = tmp_path / "home" / folder
+    if client == "antigravity":
+        refused.mkdir(parents=True)
+        refused = tmp_path / "home" / ".gemini"
+    else:
+        refused.mkdir(parents=True)
+    _file(tmp_path, ".lmstudio/mcp.json", "{}")
+    _refuse_location(monkeypatch, refused)
+
+    for clients in (None, "all"):
+        results = _register(tmp_path, clients)
+        assert results[client].status == "SKIP"
+        assert "Access is denied" in results[client].message
+        assert results["lmstudio"].status == "OK"
+    skipped = _register(tmp_path, "registered")
+    named = _register(tmp_path, client)[client]
+    checked = _run(setup_config.check_clients, tmp_path, f"{client},lmstudio")
+    removed = _unregister(tmp_path, f"{client},lmstudio")
+
+    assert skipped[client].status == "SKIP"
+    for result in (named, checked[client], removed[client]):
+        assert result.status == "FAIL", result.message
+        assert "Access is denied" in result.message
+    assert checked["lmstudio"].status == "OK"
+    assert removed["lmstudio"].status == "OK"
+    assert removed["lmstudio"].changed
+
+
+def test_unregister_exits_with_an_error_when_a_location_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "home" / ".cursor").mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    monkeypatch.setattr(setup_config.shutil, "which", lambda _name: None)
+    _refuse_location(monkeypatch, tmp_path / "home" / ".cursor")
+
+    with pytest.raises(SystemExit) as stopped:
+        setup_config.main(["--unregister", "--clients", "cursor"])
+
+    assert stopped.value.code == 1
+
+
+def test_doctor_reports_a_location_that_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "home" / ".cursor").mkdir(parents=True)
+    context = doctor.default_context(
+        environ={"APPDATA": str(tmp_path / "roaming")},
+        home=tmp_path / "home",
+        config_path=tmp_path / "config.toml",
+    )
+    context = dataclasses.replace(context, which=lambda _name: None)
+    _refuse_location(monkeypatch, tmp_path / "home" / ".cursor")
+
+    checks = {check.id: check for check in doctor._client_checks(context)}
+
+    entry = checks["client.cursor.entry"]
+    assert entry.status == "FAIL"
+    assert "Access is denied" in entry.message

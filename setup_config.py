@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from bounded_process import run_bounded
 from data_home import (
@@ -224,6 +224,9 @@ class ClientTarget:
     detect_path: Path | None = None
     # TOML keys written when missing and never overwritten.
     toml_defaults: Mapping[str, Any] = field(default_factory=dict)
+    # What the tool itself reads in its JSON file beyond strict JSON.
+    accepts_comments: bool = False
+    accepts_trailing_commas: bool = False
 
 
 @dataclass(frozen=True)
@@ -353,6 +356,7 @@ def client_registry(
             config_format="json",
             entry=entry,
             executable=which("gemini"),
+            accepts_comments=True,
         ),
         "antigravity": ClientTarget(
             name="antigravity",
@@ -387,6 +391,8 @@ def client_registry(
             config_format="json-servers",
             entry=vscode_entry,
             executable=which("code"),
+            accepts_comments=True,
+            accepts_trailing_commas=True,
         ),
     }
 
@@ -409,13 +415,18 @@ def _client_is_detected(target: ClientTarget) -> bool:
     if target.name == "claude-code":
         return target.executable is not None
     config_path = _file_config_path(target)
-    if target.detect_path is not None:
-        return target.detect_path.is_dir() or config_path.exists()
-    return (
-        config_path.exists()
-        or config_path.parent.exists()
-        or target.executable is not None
-    )
+    try:
+        if target.detect_path is not None:
+            return target.detect_path.is_dir() or config_path.exists()
+        return (
+            config_path.exists()
+            or config_path.parent.exists()
+            or target.executable is not None
+        )
+    except OSError:
+        # A location that refuses says nothing: "not installed" would be a guess.
+        # Reading the file then reports the refusal.
+        return True
 
 
 def _json_servers_key(config_format: str) -> str:
@@ -428,15 +439,12 @@ def _json_servers_key(config_format: str) -> str:
 
 
 def _read_json_config(path: Path, key: str = "mcpServers") -> dict[str, Any]:
-    if not path.exists():
-        return {}
     try:
+        if not path.exists():
+            return {}
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as exc:
-        raise ClientConfigError(
-            f"Invalid or unreadable JSON at '{path}': {exc}. Fix or restore the "
-            "client configuration, then retry; Cortex did not write anything."
-        ) from exc
+        raise _unreadable_json(path, exc) from exc
     if not text.strip():
         # An existing but empty client file (for example Antigravity's global
         # mcp_config.json before any server is added) is a valid empty config.
@@ -444,43 +452,64 @@ def _read_json_config(path: Path, key: str = "mcpServers") -> dict[str, Any]:
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise ClientConfigError(
-            f"Invalid or unreadable JSON at '{path}': {exc}. Fix or restore the "
-            "client configuration, then retry; Cortex did not write anything."
-        ) from exc
+        raise _unreadable_json(path, exc) from exc
     return _checked_json_config(data, path, key)
+
+
+def _unreadable_json(path: Path, reason: object) -> ClientConfigError:
+    return ClientConfigError(
+        f"Invalid or unreadable JSON at '{path}': {reason}. Fix or restore the "
+        "client configuration, then retry; Cortex did not write anything."
+    )
+
+
+def _shape_fault(data: object, key: str) -> str | None:
+    """Name the value that keeps `data` from being a client configuration."""
+    if not isinstance(data, dict):
+        return "JSON root"
+    servers = data.get(key)
+    if servers is not None and not isinstance(servers, dict):
+        return f"'{key}' value"
+    return None
 
 
 def _checked_json_config(data: object, path: Path, key: str) -> dict[str, Any]:
     """Return `data` when it has the shape of a client configuration."""
-    if not isinstance(data, dict):
+    fault = _shape_fault(data, key)
+    if fault is not None:
         raise ClientConfigError(
-            f"Invalid JSON root at '{path}': expected an object. Cortex did not "
+            f"Invalid {fault} at '{path}': expected an object. Cortex did not "
             "write anything."
         )
-    servers = data.get(key)
-    if servers is not None and not isinstance(servers, dict):
-        raise ClientConfigError(
-            f"Invalid '{key}' value at '{path}': expected an object. Cortex "
-            "did not write anything."
-        )
-    return data
+    return cast("dict[str, Any]", data)
 
 
-def _read_commented_config(path: Path, key: str) -> dict[str, Any] | None:
-    """Read a file with comments, or return None when it is not one.
+def _read_commented_config(
+    path: Path, key: str, *, trailing_commas: bool
+) -> dict[str, Any] | None:
+    """Read a file with comments, or return None when it holds none.
 
-    What is read this way is never written back: the comments would be lost.
+    A file that is still wrong beside its comments raises, with the line and
+    column of that fault. What is read this way is never written back: the
+    comments would be lost.
     """
     text = _readable_text(path)
     if text is None or not any(m.group(1) is None for m in _JSON_COMMENT_RE.finditer(text)):
         return None
-    bare = _JSON_COMMENT_RE.sub(lambda m: m.group(1) or " ", text)
-    bare = _JSON_TRAILING_COMMA_RE.sub(lambda m: m.group(1) or "", bare)
+    # What is taken out leaves blanks, so that positions stay those of the file.
+    bare = _JSON_COMMENT_RE.sub(
+        lambda m: m.group(1) or re.sub(r"[^\n]", " ", m.group(0)), text
+    )
+    if trailing_commas:
+        bare = _JSON_TRAILING_COMMA_RE.sub(lambda m: m.group(1) or " ", bare)
     try:
-        return _checked_json_config(json.loads(bare), path, key)
-    except (json.JSONDecodeError, ClientConfigError):
-        return None
+        data = json.loads(bare)
+    except json.JSONDecodeError as exc:
+        raise _unreadable_json(path, exc) from exc
+    fault = _shape_fault(data, key)
+    if fault is not None:
+        raise _unreadable_json(path, f"invalid {fault}, expected an object")
+    return cast("dict[str, Any]", data)
 
 
 def _is_registered_entry(current: object, entry: Mapping[str, Any]) -> bool:
@@ -494,9 +523,9 @@ def _is_registered_entry(current: object, entry: Mapping[str, Any]) -> bool:
 
 
 def _read_toml_config(path: Path) -> tuple[str, dict[str, Any]]:
-    if not path.exists():
-        return "", {}
     try:
+        if not path.exists():
+            return "", {}
         # The text keeps a byte order mark, so that a rewrite can put it back.
         text = path.read_bytes().decode("utf-8")
         data = tomllib.loads(text.removeprefix(_TOML_BOM))
@@ -852,17 +881,26 @@ def _prepare_file_target(target: ClientTarget) -> bytes | None:
         try:
             config = _read_json_config(config_path, key)
         except ClientConfigError as exc:
-            commented = _read_commented_config(config_path, key)
+            if not target.accepts_comments:
+                raise
+            commented = _read_commented_config(
+                config_path, key, trailing_commas=target.accepts_trailing_commas
+            )
             if commented is None:
                 raise
             servers = commented.get(key) or {}
             if _is_registered_entry(servers.get("cortex"), target.entry):
                 return None
-            entry = json.dumps({"cortex": dict(target.entry)}, ensure_ascii=False)
+            # The member alone: braces pasted beside other servers break the file.
+            entry = json.dumps({"cortex": dict(target.entry)}, ensure_ascii=False)[1:-1]
+            action = (
+                'Replace the command and args of the "cortex" entry'
+                if "cortex" in servers
+                else "Add this"
+            )
             raise _CommentedFileError(
-                f"Cortex does not edit a file with comments: '{config_path}'. Add "
-                f"this entry by hand under \"{key}\": {entry}. "
-                "Cortex did not write anything."
+                f"Cortex does not edit a file with comments: '{config_path}'. "
+                f"{action} under \"{key}\": {entry}. Cortex did not write anything."
             ) from exc
         return _json_with_entry(config, target.entry, key)
     if target.config_format.startswith("toml-table:"):
@@ -890,7 +928,16 @@ def _prepare_file_unregistration(target: ClientTarget) -> bytes | None:
             try:
                 config = _read_json_config(config_path, key)
             except ClientConfigError as exc:
-                commented = _read_commented_config(config_path, key)
+                # "Already unregistered" and "remove by hand" hold whether or not
+                # the tool reads comments, so every file is read tolerantly here.
+                try:
+                    commented = _read_commented_config(
+                        config_path, key, trailing_commas=True
+                    )
+                except ClientConfigError:
+                    if target.accepts_comments:
+                        raise
+                    raise exc from None
                 if commented is None:
                     raise
                 if "cortex" not in (commented.get(key) or {}):
@@ -1107,7 +1154,7 @@ def _skipped_client(target: ClientTarget, error: Exception) -> ClientResult:
             target.name,
             "SKIP",
             "the file has comments, so Cortex does not edit it. Run "
-            f"`cortex register --clients {target.name}` to see the entry to add by hand.",
+            f"`cortex register --clients {target.name}` to see the entry to write by hand.",
         )
     reason = str(error)
     for note in _NOTHING_WRITTEN_NOTES:
@@ -1631,7 +1678,11 @@ def _entry_from_file(target: ClientTarget) -> Mapping[str, Any] | None:
         try:
             config = _read_json_config(config_path, key)
         except ClientConfigError:
-            commented = _read_commented_config(config_path, key)
+            if not target.accepts_comments:
+                raise
+            commented = _read_commented_config(
+                config_path, key, trailing_commas=target.accepts_trailing_commas
+            )
             if commented is None:
                 raise
             config = commented
