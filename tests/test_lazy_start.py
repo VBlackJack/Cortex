@@ -137,6 +137,8 @@ def _fail_every_opening(
     def refuse(_client: object, _embedding_function: object) -> None:
         raise make_error()
 
+    (tmp_path / "chroma_db").mkdir()
+    (tmp_path / "chroma_db" / "chroma.sqlite3").touch()
     monkeypatch.setattr(indexer, "get_client", object)
     monkeypatch.setattr(indexer, "get_embedding_function", object)
     monkeypatch.setattr(indexer, "get_validated_collection", refuse)
@@ -167,7 +169,7 @@ def _fail_the_freshness_reading(
         yield
         return
     chroma = tmp_path / "chroma_db"
-    chroma.mkdir()
+    chroma.mkdir(exist_ok=True)
     monkeypatch.setattr(server, "CHROMA_PATH", str(chroma))
     monkeypatch.setattr(server, "LEGACY_CHROMA_PATH", str(chroma))
     monkeypatch.setattr(index_metadata, "BUSY_WAIT_SECONDS", _SHORT_WAIT_SECONDS)

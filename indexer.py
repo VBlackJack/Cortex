@@ -22,6 +22,7 @@ Usage:
 
 import runtime_env as runtime_env
 
+import contextlib
 import logging
 import os
 import sqlite3
@@ -29,8 +30,14 @@ import sys
 import threading
 import warnings
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, ClassVar, Literal, TextIO
+
+from document_view import first_passage_id, heading_title, needs_heading_title
+from index_metadata import CHROMA_SQLITE_NAME
+from search_state import SourceLayout
+from section_policy import ServingPolicy
 
 log = logging.getLogger("cortex.indexer")
 
@@ -710,6 +717,19 @@ class CortexSearchError(RuntimeError):
     """Raised when Chroma cannot execute a semantic query."""
 
 
+SEARCH_REFILL_CANDIDATES = 200
+"""Candidates per branch of the second query, run when hidden passages took places."""
+
+
+class SearchArgumentError(CortexSearchError):
+    """A wrong argument of one search, with the parameter and the value it had."""
+
+    def __init__(self, message: str, *, parameter: str, value: str) -> None:
+        super().__init__(message)
+        self.parameter = parameter
+        self.value = value
+
+
 class SearchResults(list[dict[str, Any]]):
     """Backward-compatible hit list carrying retrieval-mode diagnostics."""
 
@@ -723,6 +743,11 @@ class SearchResults(list[dict[str, Any]]):
         super().__init__(hits)
         self.mode = mode
         self.fallback_reason = fallback_reason
+        self.index_empty = False
+        # The current settings hid at least one passage that was found.
+        self.hidden = False
+        # None when the keyword branch did not run.
+        self.keyword_match: bool | None = None
 
 
 def _filter_values(values: Sequence[str] | None, *, field: str) -> tuple[str, ...]:
@@ -732,7 +757,11 @@ def _filter_values(values: Sequence[str] | None, *, field: str) -> tuple[str, ..
     if field == "source_kinds":
         invalid = sorted(set(normalized) - SOURCE_KINDS)
         if invalid:
-            raise CortexSearchError(f"Invalid source kind filter: {', '.join(invalid)}")
+            raise SearchArgumentError(
+                f"Invalid source kind filter: {', '.join(invalid)}",
+                parameter=field,
+                value=invalid[0],
+            )
     return normalized
 
 
@@ -748,7 +777,9 @@ def _filter_timestamp(value: str | None, *, field: str) -> int | None:
         return None
     normalized = normalize_rfc3339(value)
     if normalized is None:
-        raise CortexSearchError(f"Invalid RFC 3339 timestamp for {field}: {value}")
+        raise SearchArgumentError(
+            f"Invalid RFC 3339 timestamp for {field}: {value}", parameter=field, value=value
+        )
     epoch_ms = timestamp_epoch_ms(normalized)
     if (
         epoch_ms is not None
@@ -939,6 +970,193 @@ def _vector_search(
     ]
 
 
+def index_exists() -> bool:
+    """True when a database is there; asking creates nothing."""
+    return (Path(CHROMA_PATH) / CHROMA_SQLITE_NAME).is_file()
+
+
+def open_index() -> Any | None:
+    """Return the collection for a read, or None when nothing was ever indexed.
+
+    Data left at the old location is reported first. A read never creates a database.
+    """
+    ensure_index_location(Path(LEGACY_CHROMA_PATH), Path(CHROMA_PATH))
+    return get_collection() if index_exists() else None
+
+
+def serving_policy() -> ServingPolicy:
+    """The rule of this process for the passages a read may show."""
+    return ServingPolicy(
+        index_whole_folder=INDEX_WHOLE_FOLDER,
+        included_sections=frozenset(INCLUDED_SECTIONS),
+        excluded_dirs=frozenset(EXCLUDED_DIRS),
+        exclude_files=frozenset(EXCLUDE_FILES),
+    )
+
+
+def source_layout() -> SourceLayout:
+    """Where the documents of this process are."""
+    return SourceLayout(
+        kb_path=KB_PATH,
+        index_whole_folder=INDEX_WHOLE_FOLDER,
+        included_sections=frozenset(INCLUDED_SECTIONS),
+        section_roots=SECTION_ROOTS,
+    )
+
+
+class _NoIndex:
+    """Stands for a collection that does not exist, so that no search creates one."""
+
+    def query(self, **_kwargs: object) -> dict[str, Any]:
+        return {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
+
+    def get(self, **_kwargs: object) -> dict[str, Any]:
+        return {"ids": [], "metadatas": [], "documents": []}
+
+
+@dataclass(frozen=True)
+class _SearchRequest:
+    query: str
+    section: str | None
+    lexical_filters: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class _Retrieval:
+    """What one query of both branches returned, after the serving rule."""
+
+    hits: list[dict[str, Any]]
+    fallback_reason: str | None
+    hidden: bool
+    keyword_match: bool | None
+
+
+def _served(
+    hits: list[dict[str, Any]], section: str | None, policy: ServingPolicy
+) -> tuple[list[dict[str, Any]], bool]:
+    """Apply the rule to one branch; the flag tells that the settings hid a hit."""
+    allowed = [hit for hit in hits if policy.serves(hit.get("metadata") or {})]
+    hidden = len(allowed) < len(hits)
+    if section is not None:
+        # The keyword index can hold an older section than Chroma does.
+        allowed = [hit for hit in allowed if hit["metadata"].get("section") == section]
+    return allowed, hidden
+
+
+def _retrieve(
+    collection: Any,
+    lexical: LexicalIndex | None,
+    request: _SearchRequest,
+    where: dict[str, Any] | None,
+    *,
+    vector_alone: int,
+    candidates: int,
+) -> _Retrieval:
+    """Query the branches once and fuse them; without keywords, the vector one alone."""
+    fallback_reason: str | None = None
+    lexical_hits: list[dict[str, Any]] = []
+    if lexical is not None:
+        if not lexical.path.is_file():
+            fallback_reason = "lexical index absent; run cortex sync"
+        elif not lexical.is_compatible():
+            fallback_reason = "lexical index version is incompatible; run cortex sync"
+        else:
+            try:
+                lexical_hits = lexical.search(
+                    request.query,
+                    section=request.section,
+                    **request.lexical_filters,
+                    limit=candidates,
+                )
+            except (OSError, sqlite3.Error, CortexSearchError) as exc:
+                fallback_reason = f"lexical query failed: {exc}"
+    keywords = lexical is not None and fallback_reason is None
+    if fallback_reason is not None:
+        log.warning("search_mode_vector_only reason=%s", fallback_reason)
+    vector_hits = _vector_search(
+        collection, request.query, where, candidates if keywords else vector_alone
+    )
+    if keywords:
+        known_metadata = {
+            str(hit["id"]): hit["metadata"]
+            for hit in vector_hits
+            if isinstance(hit.get("metadata"), dict)
+        }
+        try:
+            _hydrate_lexical_metadata(collection, lexical_hits, known_metadata=known_metadata)
+        except CortexSearchError as exc:
+            fallback_reason = f"lexical query failed: {exc}"
+            log.warning("search_mode_vector_only reason=%s", fallback_reason)
+            keywords = False
+    policy = serving_policy()
+    vector_hits, hidden = _served(vector_hits, request.section, policy)
+    if not keywords:
+        return _Retrieval(vector_hits, fallback_reason, hidden, None)
+    lexical_hits, lexical_hidden = _served(lexical_hits, request.section, policy)
+    return _Retrieval(
+        reciprocal_rank_fusion(vector_hits, lexical_hits),
+        None,
+        hidden or lexical_hidden,
+        bool(lexical_hits),
+    )
+
+
+def _refill_where(where: dict[str, Any] | None, section: str | None) -> dict[str, Any] | None:
+    """Keep the second vector query inside the searched sections, when there are some."""
+    if INDEX_WHOLE_FOLDER or section is not None:
+        return where
+    searched = [*sorted(INCLUDED_SECTIONS), ROOT_SECTION, INGESTION_DOCUMENT_SECTION]
+    condition = {"section": {"$in": searched}}
+    if where is None:
+        return condition
+    return {"$and": [*where.get("$and", [where]), condition]}
+
+
+def _final_results(
+    query: str, found: _Retrieval, retrieval_mode: str, top_k: int
+) -> SearchResults:
+    """Cut the retrieval to the answer; the reranker runs here, once."""
+    if retrieval_mode == "vector" or found.fallback_reason is not None:
+        return SearchResults(
+            found.hits[:top_k], mode="vector-only", fallback_reason=found.fallback_reason
+        )
+    if retrieval_mode == "hybrid":
+        return SearchResults(found.hits[:top_k], mode="hybrid")
+    warmup_reranker()
+    reranked, rerank_failure = rerank_fused_hits(query, found.hits)
+    if rerank_failure is not None:
+        log.warning("search_mode_hybrid reason=%s", rerank_failure)
+        return SearchResults(found.hits[:top_k], mode="hybrid", fallback_reason=rerank_failure)
+    return SearchResults(reranked[:top_k], mode="hybrid+rerank")
+
+
+def _attach_titles(collection: Any, hits: list[dict[str, Any]]) -> None:
+    """Show the first heading of a note whose stored title is only its file name."""
+    wanted: list[tuple[dict[str, Any], str]] = []
+    for hit in hits:
+        first_id = first_passage_id(str(hit["id"]))
+        if first_id is not None and needs_heading_title(hit.get("metadata") or {}):
+            wanted.append((hit, first_id))
+    if not wanted:
+        return
+    # A title is a comfort: the stored one stays when the heading cannot be read.
+    with contextlib.suppress(Exception):
+        ids = list(dict.fromkeys(first_id for _hit, first_id in wanted))
+        found = collection.get(ids=ids, include=["documents"])
+        texts = dict(zip(found["ids"], found["documents"], strict=True))
+        for hit, first_id in wanted:
+            title = heading_title(texts.get(first_id) or "")
+            if title:
+                hit["display_title"] = title
+
+
+def _holds_nothing(collection: Any) -> bool:
+    """True for a database without any passage; a failure to count says nothing."""
+    with contextlib.suppress(Exception):
+        return bool(collection.count() == 0)
+    return False
+
+
 def search(
     query: str,
     section: str | None = None,
@@ -957,10 +1175,14 @@ def search(
     Falls back cleanly to vector-only if the lexical index is absent or incompatible.
     `top_k` is clamped to SEARCH_TOP_K_MIN..SEARCH_TOP_K_MAX rather than
     rejected, so an over-eager caller still gets the bounded result set.
+    Passages the current settings would not index are never returned.
     """
     if retrieval_mode not in RETRIEVAL_MODES:
-        raise CortexSearchError("Unknown retrieval mode")
-    collection = get_collection()
+        raise SearchArgumentError(
+            "Unknown retrieval mode", parameter="retrieval_mode", value=str(retrieval_mode)
+        )
+    opened = open_index()
+    collection = _NoIndex() if opened is None else opened
     where, lexical_filters = build_chroma_where(
         section=section,
         source_kinds=source_kinds,
@@ -971,76 +1193,34 @@ def search(
         updated_at_to=updated_at_to,
     )
     bounded_top_k = max(SEARCH_TOP_K_MIN, min(top_k, SEARCH_TOP_K_MAX))
-    if retrieval_mode == "vector":
-        return SearchResults(
-            _vector_search(collection, query, where, bounded_top_k),
-            mode="vector-only",
-        )
-    lexical = LexicalIndex() if _lexical_provider is None else _lexical_provider()
-    fallback_reason: str | None = None
-    lexical_hits: list[dict[str, Any]] = []
-    if not lexical.path.is_file():
-        fallback_reason = "lexical index absent; run cortex sync"
-    elif not lexical.is_compatible():
-        fallback_reason = "lexical index version is incompatible; run cortex sync"
-    else:
-        try:
-            lexical_hits = lexical.search(
-                query,
-                section=section,
-                **lexical_filters,
-                limit=SEARCH_HYBRID_CANDIDATES,
-            )
-        except (OSError, sqlite3.Error, CortexSearchError) as exc:
-            fallback_reason = f"lexical query failed: {exc}"
-    if fallback_reason is not None:
-        log.warning("search_mode_vector_only reason=%s", fallback_reason)
-        vector_hits = _vector_search(collection, query, where, bounded_top_k)
-        return SearchResults(
-            vector_hits,
-            mode="vector-only",
-            fallback_reason=fallback_reason,
-        )
-
-    vector_hits = _vector_search(
+    lexical = None
+    if retrieval_mode != "vector":
+        lexical = LexicalIndex() if _lexical_provider is None else _lexical_provider()
+    request = _SearchRequest(query, section, lexical_filters)
+    found = _retrieve(
         collection,
-        query,
+        lexical,
+        request,
         where,
-        SEARCH_HYBRID_CANDIDATES,
+        vector_alone=bounded_top_k,
+        candidates=SEARCH_HYBRID_CANDIDATES,
     )
-    known_metadata = {
-        str(hit["id"]): hit["metadata"]
-        for hit in vector_hits
-        if isinstance(hit.get("metadata"), dict)
-    }
-    try:
-        _hydrate_lexical_metadata(
+    if found.hidden and len(found.hits) < bounded_top_k:
+        second = _retrieve(
             collection,
-            lexical_hits,
-            known_metadata=known_metadata,
+            lexical,
+            request,
+            _refill_where(where, section),
+            vector_alone=SEARCH_REFILL_CANDIDATES,
+            candidates=SEARCH_REFILL_CANDIDATES,
         )
-    except CortexSearchError as exc:
-        hydration_reason = f"lexical query failed: {exc}"
-        log.warning("search_mode_vector_only reason=%s", hydration_reason)
-        return SearchResults(
-            vector_hits[:bounded_top_k],
-            mode="vector-only",
-            fallback_reason=hydration_reason,
-        )
-
-    fused = reciprocal_rank_fusion(vector_hits, lexical_hits)
-    if retrieval_mode == "hybrid":
-        return SearchResults(fused[:bounded_top_k], mode="hybrid")
-    warmup_reranker()
-    reranked, rerank_failure = rerank_fused_hits(query, fused)
-    if rerank_failure is not None:
-        log.warning("search_mode_hybrid reason=%s", rerank_failure)
-        return SearchResults(
-            fused[:bounded_top_k],
-            mode="hybrid",
-            fallback_reason=rerank_failure,
-        )
-    return SearchResults(reranked[:bounded_top_k], mode="hybrid+rerank")
+        found = replace(second, hidden=True)
+    results = _final_results(query, found, retrieval_mode, bounded_top_k)
+    results.hidden = found.hidden
+    results.keyword_match = found.keyword_match
+    results.index_empty = opened is None or (not results and _holds_nothing(collection))
+    _attach_titles(collection, results)
+    return results
 
 
 def _sync_report_exit_code(report: SyncReport) -> int:

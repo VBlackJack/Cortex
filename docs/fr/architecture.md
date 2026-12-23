@@ -33,7 +33,7 @@ choisis par l'utilisateur vivent sous `kb_path` avec `source_kind=note`. Les
 writers optionnels publient des générations Markdown immuables sous la racine
 d'ingestion avec `source_kind=doc` ; seule la génération désignée par
 `current.json` est éligible. `indexer.py` écrit ChromaDB et SQLite FTS5, puis
-`server.py` expose la recherche hybride structurée et la fraîcheur en lecture
+`server.py` expose la recherche hybride, la lecture des documents et la fraîcheur en lecture
 seule aux clients MCP. La fraîcheur lit les métadonnées de l'index en SQL, en lecture
 seule : elle n'ouvre ni Chroma ni le modèle d'embedding.
 
@@ -54,7 +54,7 @@ client MCP --stdio--> cortex serve (relais) --+--> point local --> cortex daemon
 client MCP --stdio--> cortex serve (relais) --+                    (un par utilisateur)
 ```
 
-**Ce qui est partagé.** Le démon héberge l'unique instance FastMCP et ses quatre
+**Ce qui est partagé.** Le démon héberge l'unique instance FastMCP et ses cinq
 outils, le modèle d'embedding, le reranker, un client Chroma et une connexion
 lexicale en lecture seule, le verrou d'écriture et les journaux. Chaque
 connexion garde sa propre session MCP : initialisation, identifiants de requête
@@ -144,7 +144,7 @@ relais en lancent alors un nouveau.
 |-- freshness.py        <- Fraicheur du vault et de la generation courante
 |-- ingestion\          <- Generations atomiques, planification, sante, credentials
 |-- confluence_writer\  <- Source REST sur liste blanche et pont console
-|-- server.py           <- Serveur MCP FastMCP (4 outils Cortex)
+|-- server.py           <- Serveur MCP FastMCP (5 outils Cortex)
 |-- daemon_*.py         <- Mode partage : demon, relais, point d'acces, trames
 |-- sync.bat            <- Developpement : sync section par section (%~dp0)
 |-- setup_config.py     <- Enregistrement multi-client sur + validation

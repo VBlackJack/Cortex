@@ -107,17 +107,22 @@ cortex search "OSCARE" --top-k 10
 cortex search "OSCARE" --retrieval-mode rerank
 ```
 
-Search responses use metadata schema v2. In addition to `section`, searches can
-filter on `source_kinds`, `authors`, `occurred_at_from`, `occurred_at_to`,
-`updated_at_from`, and `updated_at_to`. Date bounds are RFC 3339 timestamps.
-Every result contains reconstructed metadata, a citation, relevance, and a
-freshness verdict resolved in its own vault or ingestion domain.
+Searches can filter on `section`, `source_kinds`, `authors`, `occurred_at_from`,
+`occurred_at_to`, `updated_at_from`, and `updated_at_to`. Dates are written
+`2026-12-22` or RFC 3339 with an offset. The answer to an MCP client is a short text:
+for each excerpt, its document, the part it is and the text. The client reads the rest
+with `cortex_read`.
 
-## The four MCP tools
+A folder or a section removed from the settings is no longer shown, even before the
+next update. An AI tool that is already open takes the change into account once it is
+restarted; the shared service follows by itself.
+
+## The five MCP tools
 
 | Tool | Description |
 |---|---|
 | `cortex_search` | Bilingual hybrid search (`vector` + lexical RRF) by default; optional `retrieval_mode` (`hybrid`, `vector`, `rerank`). Parameters: `query`, `section`, `top_k` (1-10), source/author filters, and occurred/updated date ranges. |
+| `cortex_read` | Reads an indexed document, or the rest of it, from the part a search showed. Parameters: `path`, `part`, `source_kind`, `max_chars`. It opens no file. |
 | `cortex_sync` | Triggers an incremental sync and includes the current document generation on a full sync. Parameter: `section` (optional). |
 | `cortex_list_sections` | Lists included sections and "out of policy" folders. |
 | `cortex_freshness` | Read-only vault and two-stage ingestion freshness. Parameters: `section` (optional), `include_entries` (`false` by default). |
@@ -132,7 +137,7 @@ Each MCP client normally starts its own Cortex server, which loads the model and
 the index for itself. With many editors and agents open, those copies add up.
 The shared mode runs one daemon per user instead; every `cortex serve` started
 by a client becomes a light relay to it. Nothing changes in the clients: no
-re-registration, the same four tools, the same results.
+re-registration, the same five tools, the same results.
 
 The configuration default is `per-client`, but the Windows installer selects
 shared mode unless you choose otherwise (see

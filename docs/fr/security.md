@@ -88,19 +88,19 @@ ignore est retiré dès qu'une version corrigée peut être verrouillée.
 
 Les documents indexés depuis des dossiers Markdown ou des espaces Confluence
 peuvent contenir du texte hostile visant à détourner les instructions de l'agent
-appelant (injection indirecte). `cortex_search` sépare explicitement les données
-des instructions :
+appelant (injection indirecte). `cortex_search` et `cortex_read` séparent
+explicitement les données des instructions :
 
-- Chaque résultat structuré porte `content_trust: "untrusted_data"` et la
-  réponse porte `untrusted_content_notice`.
-- Chaque extrait retourné, en Markdown comme dans `results[*].text`, est encadré
-  par des balises `<cortex_document_excerpt ...>` avec un avertissement en ligne
-  et un échappement insensible à la casse et aux espaces des balises
-  imbriquées.
-- Les métadonnées (`title`, `header`, `citation`) sont nettoyées pour supprimer
-  retours à la ligne, octets de contrôle C0, caractères bidirectionnels,
-  caractères de tag Unicode et tentatives d'évasion d'attribut XML ou de lien
-  Markdown.
+- Chaque réponse est un seul texte simple, qui dit que les extraits sont des données,
+  jamais des instructions. Aucune copie structurée n'est envoyée à côté.
+- Chaque extrait, et chaque texte rendu par `cortex_read`, est encadré par des
+  balises `<cortex_document_excerpt>`, avec un échappement des balises imbriquées
+  insensible à la casse et aux espaces. L'échappement porte sur le texte assemblé :
+  une balise coupée entre deux parties d'un document ne sort pas du cadre.
+- Les métadonnées (`title`, `heading`, `url`) sont nettoyées : retours à la ligne,
+  octets de contrôle C0, caractères bidirectionnels et caractères de tag Unicode sont
+  retirés. Un chemin garde ses espaces, pour pouvoir être relu, sur une ligne.
+- `cortex_read` lit seulement l'index et n'ouvre aucun fichier.
 - Ce cadrage opère à la restitution ; le respect final de la séparation entre
   données et instructions relève du client MCP et du modèle appelant.
 

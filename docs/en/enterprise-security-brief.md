@@ -42,10 +42,9 @@ used.
 
 Retrieved Confluence pages and team notes are treated as untrusted inputs:
 
-- `cortex_search` wraps every hit inside `<cortex_document_excerpt ...>` tags
-  with an inline untrusted-data warning, and sets
-  `content_trust: "untrusted_data"` plus `untrusted_content_notice` in the
-  structured payload.
+- `cortex_search` and `cortex_read` answer with plain text. The document text sits
+  between `<cortex_document_excerpt>` tags, and the answer says that it is data,
+  never instructions.
 - Embedded boundary tag variants (`</cortex_document_excerpt>` with arbitrary
   case or whitespace), C0 control bytes, bidi overrides, Unicode tag characters,
   XML attribute quotes, and Markdown link breakout sequences are neutralized.

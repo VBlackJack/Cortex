@@ -31,7 +31,7 @@ demandés, selon sa propre politique.
 - [Installation](setup.md) : prérequis, installation éditable de développement depuis un
   clone, connexion des clients MCP (Claude, Codex, Gemini).
 - [Guide d'utilisation](user-guide.md) : indexation et sync, recherche, les
-  quatre outils MCP, le doctor, les logs.
+  cinq outils MCP, le doctor, les logs.
 - [FAQ](faq.md) : installation, données locales, sync, diagnostic et sécurité.
 - [Notes de version](notes-de-version.md) : changements visibles par version et
   avis sur l'historique publié.

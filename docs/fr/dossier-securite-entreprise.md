@@ -45,10 +45,9 @@ port réseau en écoute.
 Les pages Confluence et notes d'équipe indexées sont traitées comme des données
 non fiables :
 
-- `cortex_search` encadre chaque extrait entre des balises
-  `<cortex_document_excerpt ...>` avec un avertissement en ligne, et ajoute
-  `content_trust: "untrusted_data"` ainsi que `untrusted_content_notice` dans
-  la charge structurée.
+- `cortex_search` et `cortex_read` répondent en texte simple. Le texte des documents
+  est placé entre des balises `<cortex_document_excerpt>`, et la réponse dit que ce
+  sont des données, jamais des instructions.
 - Les tentatives d'évasion de balise (`</cortex_document_excerpt>` quelle que
   soit la casse ou les espaces internes), les caractères de contrôle C0, les
   contrôles bidirectionnels, les caractères de tag Unicode, les guillemets

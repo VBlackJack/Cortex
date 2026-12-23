@@ -41,19 +41,20 @@ mechanism for `kb_path`. The separate operator CLI may publish generated source
 content through an explicitly configured writer.
 
 <!-- spec:mcp-tools -->
-## 2. Transport and four-tool MCP surface
+## 2. Transport and five-tool MCP surface
 
 The `cortex serve` entry point starts FastMCP through `mcp.run()` over stdio.
 With `[server] mode = "shared"`, it relays the same stdio session to one daemon
 per user (`cortex daemon run`) over a local endpoint restricted to that user, a
 Windows named pipe or a Unix domain socket; the tools, their parameters and
 their results are the same in both modes. The Cortex CLI exposes no HTTP or
-WebSocket transport and opens no network listener. The server code registers exactly four tools and no Cortex-specific
+WebSocket transport and opens no network listener. The server code registers exactly five tools and no Cortex-specific
 MCP resource or prompt.
 
 | Tool | Parameters | Behavior | Response format |
 |---|---|---|---|
-| `cortex_search` | `query: str`, optional `section`, `top_k`, `source_kinds`, `authors`, and occurred/updated RFC 3339 bounds | Bilingual hybrid search (`vector` + lexical RRF) by default, optional `retrieval_mode` (`hybrid`, `vector`, `rerank`), metadata filters, vector fallback, and domain-aware freshness | Structured schema v2 object with effective filters, results, citations, relevance, freshness, metadata, and compatibility Markdown |
+| `cortex_search` | `query: str`, optional `section`, `top_k`, `source_kinds`, `authors`, and occurred/updated RFC 3339 bounds | Bilingual hybrid search (`vector` + lexical RRF) by default, optional `retrieval_mode` (`hybrid`, `vector`, `rerank`), metadata filters, vector fallback, and domain-aware freshness | Text only: for each excerpt its title, path, part, date, heading, address when safe, freshness when not fresh, and the framed text |
+| `cortex_read` | `path: str`, optional `part`, `source_kind`, `max_chars` (6000, clamped to 500..20000) | Joins the indexed passages of one document from a part, without the overlaps; opens no file | Text only: title, path, parts shown, framed text, then the call that continues or `End of document.` |
 | `cortex_sync` | `section: Optional[str] = None` | Incremental reconciliation of one section or the full configured scope | Markdown: `published_files`, `added_chunks`, `deleted_chunks`, `removed_files`, `skipped_files`, `empty_files`, `errors` |
 | `cortex_list_sections` | none | Lists included sections and top-level folders outside policy | Markdown: indexable sections followed by `out of policy` folders |
 | `cortex_freshness` | `section: Optional[str] = None`, `include_entries: bool = False` | Compares live sources with index metadata without modifying them | Structured object: contract, scope, summary, duration, and optional per-file entries |
@@ -109,10 +110,20 @@ each placed in quotes. It is derived exclusively from ChromaDB chunks. ChromaDB
 remains authoritative: a lexical failure degrades search but does not invalidate
 the vector index.
 
-Each Markdown hit contains its title or path, section and heading, vector
-relevance when available, freshness verdict, and chunk text. A lexical-only hit
-has the relevance `lexical-only`. A search with no results still reports the
-mode and any fallback reason.
+The answer of `cortex_search` is one text. Each excerpt shows its title (the first
+level 1 heading when the stored title is only the file name), its path, its part and
+the number of parts, the date, the headings of its passage and, when it is not fresh,
+what is known of the file. No score and no hash is shown. Above the excerpts, one line
+each tells when it applies that the index is older than 7 days or its date unknown,
+that a configured section has no folder, that keyword search is not available, that
+no document matches the words, or that the documents folder cannot be reached. An
+empty answer says whether nothing is indexed, the filters excluded everything, what
+was found is no longer searched, or nothing matches.
+
+A passage is shown only when it is a collected document or a file that the current
+settings would index: its section is included and no folder or file rule excludes it.
+The rule is applied to each branch before the fusion. When it leaves fewer than
+`top_k` results, the search runs once more with 200 candidates per branch.
 
 <!-- spec:indexing -->
 ## 4. Indexing and synchronization pipeline
@@ -183,6 +194,10 @@ watcher and performs no implicit sweep before a read. Run `cortex sync`,
 each unique returned path against its own domain: `kb_path` for vault hits and
 the current generation's `documents/` root for `doc` hits. An unavailable root
 preserves the hit and marks freshness as `unavailable`.
+
+With `include_entries=true`, the MCP tool lists only the entries that call for an
+action (neither `fresh`, `excluded` nor `no_chunks`), 50 at most per list, and
+`entries_left_out` counts the others.
 
 When ingestion state exists, `cortex_freshness` also returns two-stage
 freshness. The source stage reports remote-to-disk health; the index stage folds

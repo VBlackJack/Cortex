@@ -90,6 +90,7 @@ def test_default_json_search_does_not_warm_the_unused_reranker(
 ) -> None:
     from tests.test_indexer_search import Collection, Lexical
 
+    monkeypatch.setattr(indexer, "index_exists", lambda: True)
     monkeypatch.setattr(indexer, "get_collection", Collection)
     monkeypatch.setattr(indexer, "warmup_reranker", lambda: pytest.fail("unused reranker"))
     monkeypatch.setattr(indexer, "LexicalIndex", Lexical)

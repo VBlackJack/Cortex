@@ -84,16 +84,19 @@ release can be locked.
 
 Documents indexed from Markdown folders or Confluence spaces can contain hostile
 text designed to hijack the calling agent's instructions (indirect prompt
-injection). `cortex_search` enforces explicit data-versus-instruction separation:
+injection). `cortex_search` and `cortex_read` enforce explicit data-versus-instruction
+separation:
 
-- Every structured hit carries `content_trust: "untrusted_data"` and the top-level
-  response carries `untrusted_content_notice`.
-- Every retrieved passage, both in Markdown and in `results[*].text`, is
-  wrapped inside `<cortex_document_excerpt ...>` boundary tags with an inline
-  untrusted-data notice and case- and whitespace-insensitive breakout escaping.
-- Document metadata (`title`, `header`, `citation`) is sanitized to collapse
-  newlines, strip C0 control bytes, bidi overrides, and Unicode tag characters,
-  and prevent XML attribute or Markdown link breakout.
+- Each answer is one plain text that states that excerpts are data, never
+  instructions. No structured copy is sent beside it.
+- Every excerpt, and every text returned by `cortex_read`, is wrapped inside
+  `<cortex_document_excerpt>` boundary tags with case- and whitespace-insensitive
+  breakout escaping. The escaping runs on the joined text, so a tag cut between two
+  parts of a document cannot leave the frame.
+- Document metadata (`title`, `heading`, `url`) is sanitized to collapse newlines and
+  to strip C0 control bytes, bidi overrides, and Unicode tag characters. A path keeps
+  its spaces so that it can be read back, on one line.
+- `cortex_read` reads the index only and never opens a file.
 - This defense is boundary framing at retrieval time; final instruction/data
   separation remains enforced by the host MCP client and model policy.
 

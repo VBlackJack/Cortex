@@ -112,7 +112,7 @@ def present_hit(
     )
     return {
         "id": str(hit["id"]),
-        "title": str(meta.get("title") or path),
+        "title": str(hit.get("display_title") or meta.get("title") or path),
         "excerpt": str(hit.get("text", ""))[:EXCERPT_LIMIT],
         "path": path,
         "section": str(meta.get("section", "")),

@@ -146,6 +146,16 @@ def frame_untrusted_excerpt(
     return "\n".join([open_tag, *body_lines, close_tag])
 
 
+def frame_compact_excerpt(text: str) -> str:
+    """Frame document text with the two boundary lines only.
+
+    Call it once on a whole text: a tag cut between two parts is only seen after
+    the parts are joined.
+    """
+    safe_text = escape_tag_breakouts(strip_stealth_controls(text, preserve_newlines=True))
+    return f"<{EXCERPT_TAG_NAME}>\n{safe_text}\n</{EXCERPT_TAG_NAME}>"
+
+
 __all__ = [
     "CONTENT_TRUST_UNTRUSTED",
     "EXCERPT_INLINE_WARNING",
@@ -153,6 +163,7 @@ __all__ = [
     "UNTRUSTED_CONTENT_NOTICE",
     "escape_tag_breakouts",
     "escape_xml_attribute",
+    "frame_compact_excerpt",
     "frame_untrusted_excerpt",
     "is_safe_markdown_uri",
     "sanitize_inline_metadata",

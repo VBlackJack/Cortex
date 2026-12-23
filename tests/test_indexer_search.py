@@ -29,6 +29,15 @@ def isolated_reranker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(indexer, "warmup_reranker", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def existing_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The collections are stubs: an index exists, and every path of theirs is served."""
+    monkeypatch.setattr(indexer, "index_exists", lambda: True)
+    monkeypatch.setattr(indexer, "INDEX_WHOLE_FOLDER", True)
+    monkeypatch.setattr(indexer, "EXCLUDED_DIRS", frozenset())
+    monkeypatch.setattr(indexer, "EXCLUDE_FILES", frozenset())
+
+
 class Collection:
     def __init__(self, error: Exception | None = None) -> None:
         self.error = error

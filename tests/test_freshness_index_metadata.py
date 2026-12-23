@@ -199,6 +199,11 @@ def _through_chroma(
     return report
 
 
+def _keep_every_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tool lists what needs an action; these tests compare the whole report."""
+    monkeypatch.setattr(server, "_actionable_entries", lambda report: report)
+
+
 def _statuses(report: dict[str, Any]) -> dict[str, str]:
     return {entry["path"]: entry["status"] for entry in report["entries"]}
 
@@ -208,6 +213,7 @@ def test_report_is_the_one_computed_through_chroma(
     section: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     corpus = _Corpus(tmp_path, monkeypatch)
+    _keep_every_entry(monkeypatch)
 
     report = server.cortex_freshness(section=section, include_entries=True)
 
@@ -255,6 +261,7 @@ def test_the_call_opens_no_chroma_client_and_loads_no_model(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _Corpus(tmp_path, monkeypatch)
+    _keep_every_entry(monkeypatch)
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("freshness must not open Chroma or load a model")

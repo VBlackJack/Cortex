@@ -157,6 +157,7 @@ cortex setup --yes --kb-path "D:\Documents\Knowledge"
 |---|---|
 | `cortex_search` | Bilingual hybrid search (`vector` + lexical RRF) by default; optional `retrieval_mode` (`hybrid`, `vector`, `rerank`). Parameters: `query`, `section`, `top_k` (1-10), source/author filters, and occurred/updated date ranges. |
 | `cortex_sync` | Triggers an incremental sync of the selected folder and, on a full sync, the current published document generation. |
+| `cortex_read` | Reads an indexed document, or the rest of it, part by part. Parameters: `path`, `part`, `source_kind`, `max_chars`. |
 | `cortex_list_sections` | Lists included sections and "out of policy" folders. |
 | `cortex_freshness` | Read-only vault and ingestion freshness summary. Parameters: `section` (optional), `include_entries` (`false` by default). |
 

@@ -115,18 +115,22 @@ cortex search "OSCARE" --top-k 10
 cortex search "OSCARE" --retrieval-mode rerank
 ```
 
-Les réponses de recherche utilisent le schema de métadonnées v2. En plus de
-`section`, la recherche accepte `source_kinds`, `authors`, `occurred_at_from`,
-`occurred_at_to`, `updated_at_from` et `updated_at_to`. Les bornes de dates sont
-des timestamps RFC 3339. Chaque résultat contient les métadonnées reconstruites,
-une citation, la pertinence et un verdict de fraîcheur résolu dans son propre
-domaine vault ou ingestion.
+La recherche peut être filtrée par `section`, `source_kinds`, `authors`,
+`occurred_at_from`, `occurred_at_to`, `updated_at_from` et `updated_at_to`. Les dates
+s'écrivent `2026-12-22` ou en RFC 3339 avec un décalage. La réponse à un client MCP est
+un texte court : pour chaque extrait, son document, la partie montrée et le texte. Le
+client lit la suite avec `cortex_read`.
 
-## Les quatre outils MCP
+Un dossier ou une section retiré des réglages n'est plus montré, même avant la
+prochaine mise à jour. Un outil d'IA déjà ouvert prend le changement en compte après
+son redémarrage ; le service partagé suit de lui-même.
+
+## Les cinq outils MCP
 
 | Outil | Description |
 |---|---|
 | `cortex_search` | Recherche hybride bilingue (vectoriel + lexical RRF) par défaut ; `retrieval_mode` facultatif (`hybrid`, `vector`, `rerank`). Paramètres : `query`, `section`, `top_k` (1-10), filtres source/auteur et plages de dates de création/mise à jour. |
+| `cortex_read` | Lit un document indexé, ou sa suite, à partir de la partie montrée par une recherche. Paramètres : `path`, `part`, `source_kind`, `max_chars`. N'ouvre aucun fichier. |
 | `cortex_sync` | Déclenche un sync incrémental et inclut la génération documentaire courante sur un sync complet. Paramètre : `section` (optionnel). |
 | `cortex_list_sections` | Liste les sections incluses et les dossiers "out of policy". |
 | `cortex_freshness` | Fraîcheur du vault et de l'ingestion en deux étages, en lecture seule. Paramètres : `section` (optionnel), `include_entries` (`false` par défaut). |
@@ -143,7 +147,7 @@ lui seul le modèle et l'index. Avec beaucoup d'éditeurs et d'agents ouverts, c
 copies s'additionnent. Le mode partagé fait tourner à la place un démon unique
 par utilisateur ; chaque `cortex serve` lancé par un client devient un relais
 léger vers lui. Rien ne change dans les clients : pas de réenregistrement, les
-mêmes quatre outils, les mêmes résultats.
+mêmes cinq outils, les mêmes résultats.
 
 Le défaut de la configuration est `per-client`, mais l'installeur Windows
 choisit le mode partagé sauf indication contraire (voir
