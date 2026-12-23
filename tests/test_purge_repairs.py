@@ -120,8 +120,11 @@ def test_a_held_index_folder_names_only_the_files_of_cortex(
         "11111110-2222-3333-4444-555555555555, "
         "11111111-2222-3333-4444-555555555555, "
         "11111112-2222-3333-4444-555555555555, "
-        "11111113-2222-3333-4444-555555555555, and 2 more; "
-        f"to finish: remove {_setting(profile, 'chroma_path')}, then run purge again"
+        "11111113-2222-3333-4444-555555555555, "
+        "11111114-2222-3333-4444-555555555555, "
+        "chroma.sqlite3; "
+        f"to finish: delete only these, remove {_setting(profile, 'chroma_path')}, "
+        "then run purge again"
     )
 
 
@@ -210,10 +213,7 @@ def test_documents_in_a_settings_folder_reached_through_a_link(
 
     assert code == EXIT_ERROR
     assert note.is_file()
-    assert _line(output, profile.settings) == (
-        f"your documents folder is {note.parent}; to finish: move your documents "
-        f"folder out of {profile.settings}, then run purge again"
-    )
+    assert _line(output, note.parent) == f"your documents folder is {note.parent}; {_FOREIGN}"
 
 
 def test_a_held_lock_of_the_downloads_says_to_wait(
@@ -355,9 +355,11 @@ def test_a_search_file_beside_the_index_is_never_said_to_be_deleted(
     _code, output = _purged(profile, capsys)
 
     assert beside.is_file()
-    note = _line(output, beside)
-    assert "delete" not in note
-    assert "remove the setting chroma_path" in note
+    assert _line(output, profile.documents) == (
+        f"your documents folder is {profile.documents}; only these are Cortex's: "
+        "lexical.db; to finish: delete only these, remove "
+        f"{_setting(profile, 'chroma_path')}, then run purge again"
+    )
 
 
 def test_a_relative_settings_file_names_its_variable(
@@ -412,7 +414,11 @@ def test_the_question_follows_the_list_of_what_goes(
             "a program is using it: close your AI tools and any program that has it "
             "open, then run purge again",
         ),
-        (5, "Access is denied; then run purge again"),
+        (
+            5,
+            "Windows refuses access; to finish: give your account access to this file, "
+            "then run purge again",
+        ),
     ],
 )
 def test_a_file_that_cannot_be_deleted_says_why(

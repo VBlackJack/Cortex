@@ -86,9 +86,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Home:
 
 
 def _reset(home: _Home, *extra: str) -> int:
-    return setup_wizard.main(
-        ["--yes", "--reset", "--no-index", "--clients", "none", *extra]
-    )
+    return setup_wizard.main(["--yes", "--reset", "--no-index", "--clients", "none", *extra])
 
 
 def _case(home: _Home, case: str) -> tuple[bytes, Path]:
@@ -114,18 +112,13 @@ def _case(home: _Home, case: str) -> tuple[bytes, Path]:
         )
     elif case == "section_folder":
         note = home.note(home.data_home / "my-notes")
-        content = home.settings(
-            home.data_home.parent, 'included_sections = ["Cortex"]\n'
-        )
+        content = home.settings(home.data_home.parent, 'included_sections = ["Cortex"]\n')
     elif case == "damaged_by_backslashes":
         note = home.note(home.data_home / "logs" / "notes")
         content = f'schema_version = 1\nkb_path = "{note.parent}"\n'
     elif case == "damaged_mount":
         note = home.note(home.data_home / "logs" / "notes")
-        content = (
-            "this is not TOML [\n[section_roots]\n"
-            f'knowledge = "{note.parent}"\n'
-        )
+        content = f'this is not TOML [\n[section_roots]\nknowledge = "{note.parent}"\n'
     else:
         raise AssertionError(case)
     return home.write(content), note
@@ -158,7 +151,10 @@ def test_reset_refuses_documents_in_the_data_home(
     assert _reset(home, "--kb-path", str(home.outside)) == 1
 
     out = capsys.readouterr().out
-    assert "The documents folder is inside the Cortex data folder (" in out
+    refusal = "The documents folder is inside the Cortex data folder ("
+    if case == "folder_is_the_data_home":
+        refusal = "The documents folder is the Cortex data folder. To finish: "
+    assert refusal in out
     assert "Nothing was deleted." in out
     _assert_untouched(home, settings, note)
 
@@ -176,9 +172,7 @@ def test_the_deletion_has_its_own_guard(home: _Home, case: str) -> None:
 @pytest.mark.parametrize(
     "encoding", ["utf-8-sig", "utf-16", "cp1252"], ids=["bom", "utf16", "cp1252"]
 )
-def test_a_folder_is_read_from_a_file_in_another_encoding(
-    home: _Home, encoding: str
-) -> None:
+def test_a_folder_is_read_from_a_file_in_another_encoding(home: _Home, encoding: str) -> None:
     note = home.note(home.data_home / "logs" / "r\u00e9sum\u00e9")
     settings = home.write(home.settings(note.parent).replace("\\u00e9", "\u00e9").encode(encoding))
 
@@ -188,9 +182,7 @@ def test_a_folder_is_read_from_a_file_in_another_encoding(
     assert home.config.read_bytes() == settings
 
 
-@pytest.mark.parametrize(
-    "content", ["not = valid = toml\n", None], ids=["unreadable", "absent"]
-)
+@pytest.mark.parametrize("content", ["not = valid = toml\n", None], ids=["unreadable", "absent"])
 def test_unknown_settings_protect_what_cortex_did_not_create(
     home: _Home, content: str | None, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -216,9 +208,7 @@ def test_unknown_settings_let_a_reset_remove_what_cortex_created(home: _Home) ->
 
 
 @pytest.mark.parametrize("where", ["ancestor", "sibling"])
-def test_a_folder_that_only_holds_the_data_home_is_reset(
-    home: _Home, where: str
-) -> None:
+def test_a_folder_that_only_holds_the_data_home_is_reset(home: _Home, where: str) -> None:
     folder = home.root if where == "ancestor" else home.data_home.parent / "Cortex-KB"
     note = home.note(folder / "mine")
     home.write(home.settings(folder))
@@ -255,7 +245,10 @@ def test_a_caller_of_run_setup_cannot_choose_a_folder_in_the_data_home(
     settings = home.write(home.settings(home.outside))
     note = home.note(home.data_home / "new-notes")
     plan = setup_wizard.SetupPlan(
-        clients="none", build_index=False, assume_yes=True, reset=True,
+        clients="none",
+        build_index=False,
+        assume_yes=True,
+        reset=True,
         kb_path=str(note.parent),
     )
 
@@ -304,7 +297,10 @@ def test_a_failure_after_the_reset_still_says_the_reset_ran(home: _Home) -> None
         raise CortexConfigError("no room left")
 
     plan = setup_wizard.SetupPlan(
-        clients="none", build_index=False, assume_yes=True, reset=True,
+        clients="none",
+        build_index=False,
+        assume_yes=True,
+        reset=True,
         kb_path=str(home.outside),
     )
     with pytest.raises(CortexConfigError, match="no room left"):
@@ -408,11 +404,17 @@ def test_a_reset_names_the_index_it_leaves_elsewhere(
 
     assert _reset(home, "--kb-path", str(home.outside)) == 0
 
-    [line] = [line for line in _warnings(capsys) if "previous index" in line]
-    assert line.startswith("[WARN] The previous index was not deleted: ")
-    assert len(line) < 300
-    assert named[0][:40] in line
+    lines = [line for line in _warnings(capsys) if "previous index" in line]
+    assert all(line.startswith("[WARN] The previous index was not deleted: ") for line in lines)
+    assert all(len(line) < 300 for line in lines)
+    assert named[0][:40] in lines[0]
     if index == "present":
+        folders = (named[0], str(Path(named[1]).parent))
+        files = ("chroma.sqlite3", "lexical.db")
+        assert len(lines) == len(folders)
+        for line, folder, name in zip(lines, folders, files, strict=True):
+            assert folder[:40] in line
+            assert name in line
         assert Path(named[0], "chroma.sqlite3").is_file()
         assert Path(named[1]).is_file()
 
@@ -456,7 +458,7 @@ def test_a_reset_deletes_only_its_files_in_a_folder_the_settings_name(
     folder = home.data_home / "mine"
     ours = folder / ("chroma.sqlite3" if setting == "chroma_path" else "doc/current.json")
     ours.parent.mkdir(parents=True)
-    ours.write_text("cortex", encoding="utf-8")
+    ours.write_text('{"schema_version": 1, "generation_id": "one"}', encoding="utf-8")
     note = home.note(ours.parent)
     value = json.dumps(str(folder))
     if setting == "chroma_path":
@@ -531,9 +533,7 @@ def test_damaged_settings_still_name_the_index_in_the_data_home(home: _Home) -> 
     vectors = home.data_home / "vectors"
     vectors.mkdir()
     (vectors / "chroma.sqlite3").write_text("index", encoding="utf-8")
-    home.write(
-        f'kb_path = "\\Notes\\q"\nchroma_path = "{vectors}"\nnot = valid = toml\n'
-    )
+    home.write(f'kb_path = "\\Notes\\q"\nchroma_path = "{vectors}"\nnot = valid = toml\n')
 
     assert reset_refusal(os.environ, home.config) is None
 

@@ -24,6 +24,7 @@ Imports stay light: `cortex config` uses this module.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -53,6 +54,11 @@ __all__ = [
     "ResetLeftovers",
     "cortex_entries",
     "data_home_tree",
+    "document_sources",
+    "hollow_folders",
+    "is_retired_models",
+    "named_once",
+    "place_content",
     "documents_inside",
     "emptied",
     "is_link",
@@ -95,9 +101,9 @@ CORTEX_DATA_ENTRIES: Final = frozenset(
         SOCKET_FALLBACK_DIRECTORY_NAME,
     }
 )
-# The entries of the data home that are Cortex's as a whole, besides the restore
-# copies and the retired models: nobody puts documents in them. In every other
-# folder, only the files that Cortex recognizes are deleted.
+# The files of the data home that are Cortex's by their name alone, besides the
+# restore copies: nobody writes a document under these. In every folder, only the
+# files that Cortex recognizes are deleted.
 _WHOLE_FILES: Final = frozenset(
     {
         "chroma_db.write.lock",
@@ -124,6 +130,12 @@ _BACKUP_ENTRY: Final = re.compile(
     re.IGNORECASE,
 )
 _BACKUP_INDEX_NAME: Final = "chroma"
+# What stands directly in a folder of models: the cache of `huggingface_hub`, which
+# `fastembed` fills (`models--*`, `.locks`, `CACHEDIR.TAG`), the licenses the
+# installer copies, the manifest of the payload (`offline_models`) and the
+# temporary files of the installer.
+_MODEL_FOLDER: Final = re.compile(r"models--.+|\.locks|licenses", re.IGNORECASE)
+_MODEL_FILE: Final = re.compile(r"cachedir\.tag|manifest\.json|is-.+\.tmp", re.IGNORECASE)
 # The installer retires the models of an earlier version beside the new ones.
 _RETIRED_MODELS_PREFIX: Final = "models.retired"
 _REFUSAL: Final = (
@@ -135,6 +147,11 @@ _UNKNOWN_CONTENT_REFUSAL: Final = (
     "the settings do not say where your documents are. Move it, then try again. "
     "Nothing was deleted."
 )
+_DATA_HOME_DOCUMENTS_REFUSAL: Final = (
+    "The documents folder is the Cortex data folder. To finish: move your documents "
+    "out of {path}, {change}, then try again. Nothing was deleted."
+)
+_CHANGE_KB_PATH: Final = "run: cortex config set --kb-path <their new folder>"
 _KB_PATH_VARIABLE: Final = "CORTEX_KB_PATH"
 _WRITE_LOCK_VARIABLE: Final = "CORTEX_WRITE_LOCK_PATH"
 _INGESTION_ROOT_VARIABLE: Final = "CORTEX_INGESTION_DATA_ROOT"
@@ -178,6 +195,14 @@ _INGESTION_SOURCE_NAME: Final = "doc"
 _INGESTION_FOLDERS: Final = frozenset({"generations"})
 _INGESTION_FILES: Final = frozenset({"current.json", "source-health.json", "sync.lock"})
 _INGESTION_TEMPORARY: Final = re.compile(r"\.(current|source-health)\.json\..*\.tmp")
+_PENDING_GENERATION_PREFIX: Final = ".pending-"
+_GENERATION_MANIFEST_NAME: Final = "manifest.json"
+_GENERATION_DOCUMENTS_NAME: Final = "documents"
+_PAGE_LOCK_NAME: Final = "sync.lock"
+# The keys that show Cortex wrote a file of downloaded pages, in a folder that a
+# setting names and that can be a folder of work.
+_HEALTH_KEYS: Final = frozenset({"schema_version", "source_kind", "status"})
+_POINTER_KEYS: Final = frozenset({"schema_version", "generation_id"})
 # The reparse tags that redirect a path; other reparse points are plain entries.
 _LINK_TAGS: Final = frozenset({0xA000000C, 0xA0000003})
 _MAXIMUM_LINK_HOPS: Final = 40
@@ -202,6 +227,9 @@ def same_folder(left: str, right: str) -> bool:
 
 
 def _without_long_prefix(path: str) -> str:
+    # The same prefix can be typed with forward slashes.
+    if path.startswith("//?/"):
+        path = path.replace("/", "\\")
     if path.startswith(_EXTENDED_UNC_PREFIX):
         return "\\\\" + path[len(_EXTENDED_UNC_PREFIX) :]
     if _EXTENDED_DRIVE.match(path):
@@ -475,11 +503,39 @@ def named_folders(
     return folders
 
 
+def document_sources(
+    environ: Mapping[str, str], settings: Mapping[str, Any], config_path: Path
+) -> tuple[tuple[str, str], ...]:
+    """List the documents folders as written, each with how to change it."""
+    sources = [
+        (settings.get("kb_path"), _CHANGE_KB_PATH),
+        (
+            environ.get(_KB_PATH_VARIABLE, "").strip().strip('"'),
+            f"change the variable {_KB_PATH_VARIABLE}",
+        ),
+    ]
+    roots = settings.get("section_roots")
+    if isinstance(roots, dict):
+        change = f"change this section folder in {config_path}"
+        sources.extend((root, change) for root in roots.values())
+    return tuple(
+        (plain_path(folder), change)
+        for folder, change in sources
+        if isinstance(folder, str) and folder.strip()
+    )
+
+
+def is_retired_models(name: str) -> bool:
+    """Tell whether a folder of that name holds the models of an earlier version."""
+    return os.path.normcase(name).startswith(_RETIRED_MODELS_PREFIX)
+
+
 def made_by_cortex(name: str) -> bool:
-    """Tell whether an entry of the data home is Cortex's as a whole."""
+    """Tell whether an entry of the data home is Cortex's by its name.
+
+    A file or a link of that name is Cortex's. A folder is read entry by entry.
+    """
     folded = os.path.normcase(name)
-    if folded.startswith(_RETIRED_MODELS_PREFIX):
-        return True
     if folded == _MODELS_NAME or folded in _WHOLE_FILES:
         return True
     return _is_restore_copy(name, _DEFAULT_INDEX_NAME)
@@ -584,22 +640,33 @@ def _is_folder(entry: os.DirEntry[str]) -> bool:
     return stat.S_ISDIR(status.st_mode) and not _is_link_status(status)
 
 
-def _is_chroma_segment(entry: os.DirEntry[str]) -> bool:
-    if _CHROMA_SEGMENT_NAME.fullmatch(entry.name) is None or not _is_folder(entry):
-        return False
-    return all(
-        os.path.normcase(child.name) in _CHROMA_SEGMENT_FILES and not _is_folder(child)
-        for child in _listing(entry.path)
-    )
+# What a folder holds of Cortex: its files, and the folders to read below it.
+_Found = tuple[list[str], list[tuple[str, "_Rule"]]]
+_Rule = Callable[[str], _Found]
 
 
-def _index_entries(folder: str) -> list[str]:
-    return [
-        entry.path
-        for entry in _listing(folder)
-        if (os.path.normcase(entry.name) in _CHROMA_FILES and not _is_folder(entry))
-        or _is_chroma_segment(entry)
-    ]
+def _is_segment_file(entry: os.DirEntry[str]) -> bool:
+    return os.path.normcase(entry.name) in _CHROMA_SEGMENT_FILES and not _is_folder(entry)
+
+
+def _segment_rule(folder: str) -> _Found:
+    return [entry.path for entry in _listing(folder) if _is_segment_file(entry)], []
+
+
+def _index_rule(folder: str) -> _Found:
+    """The files of a vector index; a segment that holds only its own goes whole."""
+    entries: list[str] = []
+    below: list[tuple[str, _Rule]] = []
+    for entry in _listing(folder):
+        if os.path.normcase(entry.name) in _CHROMA_FILES and not _is_folder(entry):
+            entries.append(entry.path)
+        elif _CHROMA_SEGMENT_NAME.fullmatch(entry.name) and _is_folder(entry):
+            children = _listing(entry.path)
+            if all(map(_is_segment_file, children)):
+                entries.append(entry.path)
+            elif any(map(_is_segment_file, children)):
+                below.append((entry.path, _segment_rule))
+    return entries, below
 
 
 def _beside_entries(folder: str, index_name: str) -> list[str]:
@@ -612,40 +679,194 @@ def _beside_entries(folder: str, index_name: str) -> list[str]:
     ]
 
 
-def _ingestion_entries(folder: str) -> list[str]:
-    source = os.path.join(folder, _INGESTION_SOURCE_NAME)
-    if is_link(source):
-        return []
-    found: list[str] = []
-    for entry in _listing(source):
-        name = os.path.normcase(entry.name)
+def _has_the_keys_of_cortex(entry: os.DirEntry[str]) -> bool:
+    name = os.path.normcase(entry.name)
+    if name == _PAGE_LOCK_NAME:
+        return entry.stat(follow_symlinks=False).st_size == 0
+    keys = _HEALTH_KEYS if "source-health" in name else _POINTER_KEYS
+    try:
+        content = json.loads(Path(entry.path).read_bytes())
+    except ValueError:
+        return False
+    return isinstance(content, dict) and keys <= content.keys()
+
+
+def _listed_in_generation(folder: str) -> frozenset[str] | None:
+    """Return what the manifest of a generation lists, or None without a valid one."""
+    from ingestion.models import GenerationManifest
+
+    manifest_path = Path(folder) / _GENERATION_MANIFEST_NAME
+    try:
+        if not stat.S_ISREG(os.lstat(manifest_path).st_mode):
+            return None
+        content = manifest_path.read_bytes()
+    except FileNotFoundError:
+        return None
+    try:
+        manifest = GenerationManifest.model_validate(json.loads(content))
+    except ValueError:
+        return None
+    if manifest.generation_id != os.path.basename(folder):
+        return None
+    paths = [_GENERATION_MANIFEST_NAME]
+    for document in manifest.documents:
+        for item in (document, *document.artifacts):
+            paths.append(f"{_GENERATION_DOCUMENTS_NAME}/{item.path}")
+    return frozenset(map(os.path.normcase, paths))
+
+
+def _all_listed(folder: str, listed: frozenset[str], below: str) -> bool:
+    for entry in _listing(folder):
+        name = os.path.normcase(os.path.join(below, entry.name))
         if _is_folder(entry):
-            if name in _INGESTION_FOLDERS:
-                found.append(entry.path)
-        elif name in _INGESTION_FILES or _INGESTION_TEMPORARY.fullmatch(name):
-            found.append(entry.path)
-    return found
+            if not _all_listed(entry.path, listed, name):
+                return False
+        elif is_link(entry.path) or name not in listed:
+            return False
+    return True
+
+
+def _listed_rule(listed: frozenset[str], below: str) -> _Rule:
+    def rule(folder: str) -> _Found:
+        entries: list[str] = []
+        folders: list[tuple[str, _Rule]] = []
+        for entry in _listing(folder):
+            name = os.path.normcase(os.path.join(below, entry.name))
+            if _is_folder(entry):
+                folders.append((entry.path, _listed_rule(listed, name)))
+            elif name in listed and not is_link(entry.path):
+                entries.append(entry.path)
+        return entries, folders
+
+    return rule
+
+
+def _generations_rule(folder: str) -> _Found:
+    """A generation goes whole when its manifest lists every file it holds."""
+    entries: list[str] = []
+    below: list[tuple[str, _Rule]] = []
+    for entry in _listing(folder):
+        if not _is_folder(entry):
+            continue
+        if entry.name.startswith(_PENDING_GENERATION_PREFIX):
+            entries.append(entry.path)
+            continue
+        listed = _listed_in_generation(entry.path)
+        if listed is None:
+            continue
+        if _all_listed(entry.path, listed, ""):
+            entries.append(entry.path)
+        else:
+            below.append((entry.path, _listed_rule(listed, "")))
+    return entries, below
+
+
+def _pages_rule(by_content: bool) -> _Rule:
+    """What `ingestion.storage` writes for one source.
+
+    In a folder that a setting names, a name alone does not make a file Cortex's.
+    """
+
+    def rule(folder: str) -> _Found:
+        entries: list[str] = []
+        below: list[tuple[str, _Rule]] = []
+        for entry in _listing(folder):
+            name = os.path.normcase(entry.name)
+            if _is_folder(entry):
+                if name in _INGESTION_FOLDERS:
+                    below.append((entry.path, _generations_rule))
+            elif name in _INGESTION_FILES or _INGESTION_TEMPORARY.fullmatch(name):
+                if not by_content or _has_the_keys_of_cortex(entry):
+                    entries.append(entry.path)
+        return entries, below
+
+    return rule
+
+
+def place_content(place: Place) -> tuple[list[str], list[str]]:
+    """List what is Cortex's in one absolute place, and its folders below the place.
+
+    Raises:
+        OSError: A folder cannot be read, so nobody knows what is in it.
+    """
+    if place.kind == "beside":
+        return _beside_entries(place.path, place.index_name), []
+    if place.kind == "index":
+        entries, below = _index_rule(place.path)
+    elif place.kind == "ingestion":
+        source = os.path.join(place.path, _INGESTION_SOURCE_NAME)
+        if is_link(source):
+            return [], []
+        entries, below = [], [(source, _pages_rule(bool(place.setting)))]
+    else:
+        return _file_entries(place), []
+    tree = _walk(below, raising=True)
+    return [*entries, *map(str, tree.entries)], list(map(str, tree.folders))
+
+
+def _file_entries(place: Place) -> list[str]:
+    try:
+        status = os.lstat(place.path)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    # A lock of Cortex is an empty file: one with content is somebody's.
+    if place.kind == "lock" and (not stat.S_ISREG(status.st_mode) or status.st_size):
+        return []
+    return [place.path]
 
 
 def cortex_entries(place: Place) -> list[str]:
     """List what is Cortex's in one absolute place.
 
     Raises:
-        OSError: A folder cannot be listed, so nobody knows what is in it.
+        OSError: A folder cannot be read, so nobody knows what is in it.
     """
-    if place.kind == "index":
-        return _index_entries(place.path)
-    if place.kind == "beside":
-        return _beside_entries(place.path, place.index_name)
-    if place.kind == "ingestion":
-        return _ingestion_entries(place.path)
+    return place_content(place)[0]
+
+
+def hollow_folders(folder: str | os.PathLike[str]) -> list[Path]:
+    """List a folder and those below it, deepest first, when they hold nothing else.
+
+    Empty when a file or a link is anywhere in it: it is then left as it is.
+    """
+    if is_link(folder):
+        return []
+    found: list[Path] = []
     try:
-        status = os.lstat(place.path)
-    except (FileNotFoundError, NotADirectoryError):
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                below = hollow_folders(entry.path) if _is_folder(entry) else []
+                if not below:
+                    return []
+                found.extend(below)
+    except OSError:
         return []
-    if place.kind == "lock" and not stat.S_ISREG(status.st_mode):
-        return []
-    return [place.path]
+    return [*found, Path(folder)]
+
+
+def _holds_only(folder: str, keys: AbstractSet[str]) -> bool:
+    try:
+        return all(
+            place_key(entry.path) in keys or (_is_folder(entry) and _holds_only(entry.path, keys))
+            for entry in _listing(folder)
+        )
+    except OSError:
+        return False
+
+
+def named_once(folder: str, paths: Sequence[str]) -> list[str]:
+    """Name paths relative to a folder; a folder below it that holds nothing else once."""
+    keys = {place_key(path) for path in paths}
+    names: dict[str, None] = {}
+    for path in paths:
+        shown = path
+        parent = os.path.dirname(path)
+        while place_key(parent).startswith(place_key(folder).rstrip(os.sep) + os.sep):
+            if not _holds_only(parent, keys):
+                break
+            shown, parent = parent, os.path.dirname(parent)
+        names[os.path.relpath(shown, folder)] = None
+    return list(names)
 
 
 def emptied(folder: str | os.PathLike[str], gone: AbstractSet[str]) -> bool:
@@ -659,11 +880,6 @@ def emptied(folder: str | os.PathLike[str], gone: AbstractSet[str]) -> bool:
         return False
 
 
-# What a folder holds of Cortex: its files, and the folders to read below it.
-_Found = tuple[list[str], list[tuple[str, "_Rule"]]]
-_Rule = Callable[[str], _Found]
-
-
 def _files_like(folder: str, pattern: re.Pattern[str]) -> list[str]:
     return [
         entry.path
@@ -672,8 +888,14 @@ def _files_like(folder: str, pattern: re.Pattern[str]) -> list[str]:
     ]
 
 
-def _index_rule(folder: str) -> _Found:
-    return _index_entries(folder), []
+def _models_rule(folder: str) -> _Found:
+    found = [
+        entry.path
+        for entry in _listing(folder)
+        if (_MODEL_FOLDER if _is_folder(entry) else _MODEL_FILE).fullmatch(entry.name)
+        and not is_link(entry.path)
+    ]
+    return found, []
 
 
 def _log_rule(folder: str) -> _Found:
@@ -689,7 +911,8 @@ def _service_rule(folder: str) -> _Found:
 
 
 def _probe_rule(folder: str) -> _Found:
-    return [*_index_entries(folder), *_files_like(folder, _PROBE_ENTRY)], []
+    entries, below = _index_rule(folder)
+    return [*entries, *_files_like(folder, _PROBE_ENTRY)], below
 
 
 def _probes_rule(folder: str) -> _Found:
@@ -731,22 +954,25 @@ class DataHomeTree:
     """What is Cortex's inside its folders of the data home.
 
     Attributes:
-        entries: The files of Cortex, and the segment folders of an index.
+        entries: The files of Cortex, and the folders that hold nothing but them.
         folders: The folders of Cortex that are there: they go once empty.
-        silent: Folders that cannot be listed.
+        silent: Folders that cannot be read.
+        refused: Those of them that the system refuses access to.
     """
 
     entries: tuple[Path, ...] = ()
     folders: tuple[Path, ...] = ()
     silent: tuple[Path, ...] = ()
+    refused: tuple[Path, ...] = ()
 
 
-def data_home_tree(data_home: Path) -> DataHomeTree:
-    """List what is Cortex's in its folders of the data home, without entering links."""
+def _walk(start: Sequence[tuple[str, _Rule]], *, raising: bool = False) -> DataHomeTree:
+    """Read folders by their rules, without entering links."""
     entries: list[Path] = []
     folders: list[Path] = []
     silent: list[Path] = []
-    waiting = [(str(data_home / name), rule) for name, rule in _FOLDER_RULES]
+    refused: list[Path] = []
+    waiting = list(start)
     while waiting:
         folder, rule = waiting.pop(0)
         try:
@@ -756,13 +982,35 @@ def data_home_tree(data_home: Path) -> DataHomeTree:
             found, below = rule(folder)
         except (FileNotFoundError, NotADirectoryError):
             continue
-        except OSError:
+        except OSError as exc:
+            if raising:
+                raise
             silent.append(Path(folder))
+            if isinstance(exc, PermissionError):
+                refused.append(Path(folder))
             continue
         folders.append(Path(folder))
         entries.extend(map(Path, found))
         waiting.extend(below)
-    return DataHomeTree(tuple(entries), tuple(folders), tuple(silent))
+    return DataHomeTree(tuple(entries), tuple(folders), tuple(silent), tuple(refused))
+
+
+def data_home_tree(data_home: Path, *, include_models: bool = False) -> DataHomeTree:
+    """List what is Cortex's in its folders of the data home, without entering links."""
+    start = [(str(data_home / name), rule) for name, rule in _FOLDER_RULES]
+    try:
+        children = _listing(str(data_home))
+    except OSError:
+        children = []
+    for child in children:
+        if not _is_folder(child):
+            continue
+        folded = os.path.normcase(child.name)
+        if is_retired_models(folded) or (include_models and folded == _MODELS_NAME):
+            start.append((child.path, _models_rule))
+        elif _is_restore_copy(folded, _DEFAULT_INDEX_NAME):
+            start.append((child.path, _index_rule))
+    return _walk(start)
 
 
 def leftovers(folder: Path, walked: AbstractSet[str], accounted: AbstractSet[str]) -> list[Path]:
@@ -803,7 +1051,7 @@ class ResetLeftovers:
         foreign: What Cortex did not create and no setting names, one by one.
         named: What Cortex did not create in an entry that a setting names.
         entries: The files and folders of Cortex to delete, besides the entries
-            that are Cortex's as a whole.
+            that are Cortex's by their name.
         folders: Folders to remove once nothing is left in them, deepest first.
         links: Links that the reset removes, each with its target and its state.
         elsewhere: The previous index where the reset does not go.
@@ -815,6 +1063,8 @@ class ResetLeftovers:
     folders: tuple[Path, ...] = ()
     links: tuple[tuple[Path, str, PlaceState], ...] = ()
     elsewhere: tuple[str, ...] = ()
+    # Downloaded pages are among what goes.
+    pages: bool = False
 
 
 def _steps_below(path: str | os.PathLike[str], folder: Path) -> list[str] | None:
@@ -827,6 +1077,24 @@ def _steps_below(path: str | os.PathLike[str], folder: Path) -> list[str] | None
     return key[len(root) :].split(os.sep) if key.startswith(root) else None
 
 
+def _index_names(place: Place) -> list[tuple[str, list[str]]] | None:
+    """Return the folders of a present index with the names of Cortex's files there."""
+    beside = Place(str(Path(place.path).parent), "beside", place.setting, Path(place.path).name)
+    found = []
+    try:
+        for item in (place, beside):
+            entries = cortex_entries(item)
+            if item.kind == "beside":
+                entries = [
+                    entry for entry in entries if os.path.basename(entry).startswith("lexical.db")
+                ]
+            if entries:
+                found.append((item.path, named_once(item.path, entries)))
+    except OSError:
+        return None
+    return found
+
+
 def _index_elsewhere(data_home: Path, places: Sequence[Place]) -> list[str]:
     """Name the index the settings put where a reset deletes nothing."""
     found: list[str] = []
@@ -836,11 +1104,18 @@ def _index_elsewhere(data_home: Path, places: Sequence[Place]) -> list[str]:
         if place.relative:
             found.append(place.path)
             continue
-        for path in (place.path, str(Path(place.path).parent / "lexical.db")):
-            below = _steps_below(path, data_home)
-            reached = below is not None and below[:1] != [os.path.normcase("models")]
-            if not reached and place_state(path) != "absent":
-                found.append(path)
+        below = _steps_below(place.path, data_home)
+        reached = below is not None and below[:1] != [os.path.normcase(_MODELS_NAME)]
+        state = place_state(place.path)
+        if reached or state == "absent":
+            continue
+        names = _index_names(place) if state == "present" else None
+        if names is None:
+            found.append(place.path)
+            continue
+        found.extend(
+            f"{folder} (only these are Cortex's: {', '.join(items)})" for folder, items in names
+        )
     return found
 
 
@@ -883,26 +1158,36 @@ def reset_leftovers(environ: Mapping[str, str], config_path: Path) -> ResetLefto
         if place.setting:
             named.update(below[:1])
         _add_named(data_home, place, below, entries, folders, links)
-    # The service folder's files are Cortex's, though not listed for deletion.
-    accounted = set(entries) | {place_key(entry) for entry in tree.entries}
+    pages = any(map(_is_page_entry, entries.values()))
+    # What cannot be read is not called somebody's, and the service folder's files
+    # are Cortex's though they are not listed for deletion.
+    accounted = set(entries) | {place_key(item) for item in (*tree.entries, *tree.silent)}
     for child in data_home.iterdir():
         key = place_key(child)
         folded = os.path.normcase(child.name)
         if is_link(child):
             if folded == _MODELS_NAME:
                 accounted.add(key)
-            elif made_by_cortex(folded) or folded in CORTEX_DATA_ENTRIES:
+            elif (
+                made_by_cortex(folded)
+                or folded in CORTEX_DATA_ENTRIES
+                or is_retired_models(folded)
+            ):
                 links[key] = child
                 accounted.add(key)
                 # The caller of a reset handles the service folder and its link.
                 if not made_by_cortex(folded) and folded != DAEMON_DIRECTORY_NAME:
                     entries[key] = child
-        elif made_by_cortex(folded) and not _holds_under_a_file_name(child):
+        elif folded == _MODELS_NAME or (made_by_cortex(folded) and not child.is_dir()):
             accounted.add(key)
     walked = set(folders)
     foreign: list[Path] = []
     held: list[Path] = []
     for path in leftovers(data_home, walked, accounted):
+        hollow = hollow_folders(path)
+        if hollow:
+            folders.update({place_key(folder): folder for folder in hollow})
+            continue
         top = os.path.normcase(path.relative_to(data_home).parts[0])
         (held if top in named else foreign).append(path)
     folders.pop(service, None)
@@ -913,17 +1198,15 @@ def reset_leftovers(environ: Mapping[str, str], config_path: Path) -> ResetLefto
         folders=tuple(folders[key] for key in sorted(folders, key=lambda k: -k.count(os.sep))),
         links=tuple(_described_link(link) for link in links.values()),
         elsewhere=elsewhere,
+        pages=pages,
     )
 
 
-def _holds_under_a_file_name(child: Path) -> bool:
-    """A folder under the name of a file of Cortex, with something in it."""
-    if os.path.normcase(child.name) not in _WHOLE_FILES or not child.is_dir():
-        return False
-    try:
-        return any(child.iterdir())
-    except OSError:
-        return True
+def _is_page_entry(entry: Path) -> bool:
+    parts = [os.path.normcase(part) for part in entry.parts[:-1]]
+    return bool(_INGESTION_FOLDERS & set(parts)) and not entry.name.startswith(
+        _PENDING_GENERATION_PREFIX
+    )
 
 
 def _add_named(
@@ -943,13 +1226,15 @@ def _add_named(
         links[place_key(folder)] = entries[place_key(folder)] = folder
         return
     try:
-        found = [Path(entry) for entry in cortex_entries(place)]
+        listed, below_place = place_content(place)
     except OSError:
-        found = []
+        listed, below_place = [], []
+    found = [Path(entry) for entry in listed]
     for entry in found:
         steps = _steps_below(entry, data_home)
         if not (steps and made_by_cortex(steps[0])):
             entries[place_key(entry)] = entry
+    folders.update({place_key(item): Path(item) for item in below_place})
     current = folder.parent if place.kind == "lock" else folder
     while _steps_below(current, data_home):
         folders[place_key(current)] = current
@@ -970,9 +1255,17 @@ def reset_refusal(
     ``new_config`` is what the setup would write after the reset.
     """
     data_home = local_data_home(environ)
+    sources = document_sources(environ, _read_leniently(config_path), config_path)
     for folder in named_folders(config_path, environ, new_config):
         refusal = documents_inside(folder, data_home)
         if refusal is not None:
+            changes = [
+                change for written, change in sources if same_folder(written, str(data_home))
+            ]
+            if same_folder(folder, str(data_home)) and changes:
+                return _DATA_HOME_DOCUMENTS_REFUSAL.format(
+                    path=folder, change=", ".join(dict.fromkeys(changes))
+                )
             return refusal
     if _settings_are_valid(config_path, environ) or not data_home.is_dir():
         return None

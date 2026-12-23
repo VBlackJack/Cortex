@@ -114,6 +114,12 @@ def _seed_environment(tmp_path: Path) -> tuple[dict[str, str], dict[str, Path]]:
     return environ, paths
 
 
+def _as_a_model_cache(models: Path) -> None:
+    """Put the seeded weights where a model cache holds them."""
+    (models / "models--x").mkdir()
+    (models / "weights.onnx").rename(models / "models--x" / "weights.onnx")
+
+
 def test_purge_requires_confirmation_when_non_interactive(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -199,6 +205,7 @@ def test_purge_include_models_removes_everything_and_deletes_custom_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     environ, paths = _seed_environment(tmp_path)
+    _as_a_model_cache(paths["models_dir"])
     custom_store = tmp_path / "custom_store"
     custom_chroma = custom_store / "chroma_custom"
     custom_chroma.mkdir(parents=True)
@@ -206,8 +213,13 @@ def test_purge_include_models_removes_everything_and_deletes_custom_paths(
     (custom_store / "lexical.db").write_bytes(b"lex")
     (custom_store / "lexical.db-wal").write_bytes(b"wal")
     custom_ingestion = tmp_path / "custom_ingestion"
-    (custom_ingestion / "doc" / "generations").mkdir(parents=True)
-    (custom_ingestion / "doc" / "generations" / "p.md").write_text("hi", encoding="utf-8")
+    generation = custom_ingestion / "doc" / "generations" / "g1"
+    generation.mkdir(parents=True)
+    (generation / "manifest.json").write_text(
+        '{"schema_version": 1, "generation_id": "g1", '
+        '"published_at": "2026-01-01T00:00:00+00:00", "documents": [], "tombstones": []}',
+        encoding="utf-8",
+    )
 
     (paths["cfg_dir"] / "config.toml").write_text(
         f'schema_version = 1\nkb_path = "{paths["kb_path"].as_posix()}"\n'
@@ -695,6 +707,7 @@ def test_purge_holds_the_service_lock_while_it_deletes(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     environ, paths = _seed_environment(tmp_path)
+    _as_a_model_cache(paths["models_dir"])
     service = DaemonPaths.from_environ(environ)
     service.directory.mkdir()
     service.token.write_text("token", encoding="ascii")
@@ -719,7 +732,7 @@ def test_purge_holds_the_service_lock_while_it_deletes(
     assert held == {
         "chroma.sqlite3": True,
         "cortex.log": True,
-        "models": True,
+        "models--x": True,
         # The settings, file by file.
         "confluence.toml": True,
         "config.toml": True,
@@ -873,6 +886,8 @@ def test_purge_keeps_what_cortex_did_not_create(
     tmp_path: Path, settings: str, models: tuple[str, ...]
 ) -> None:
     environ, paths = _seed_environment(tmp_path)
+    if models:
+        _as_a_model_cache(paths["models_dir"])
     note = _note(paths["data_home"] / "my-notes")
     if settings == "absent":
         (paths["cfg_dir"] / "config.toml").unlink()

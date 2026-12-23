@@ -739,7 +739,7 @@ def test_installer_shows_the_whole_refusal_of_a_long_path(tmp_path: Path) -> Non
     environ = {"LOCALAPPDATA": str(tmp_path)}
     data_home = tmp_path / "Cortex"
     data_home.mkdir()
-    (data_home / "stray").mkdir()
+    (data_home / "stray").write_text("mine", encoding="utf-8")
     refusal = reset_refusal(environ, tmp_path / "absent.toml")
     assert refusal is not None
     longest = refusal.replace(str(data_home / "stray"), "x" * 120)

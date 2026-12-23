@@ -19,6 +19,7 @@ import json
 import ntpath
 import os
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,9 @@ import purge_command
 from confluence_writer.constants import EXIT_ERROR, EXIT_OK
 from folder_guard import CORTEX_DATA_ENTRIES, place_state
 from ingestion import constants as ingestion_constants
+from ingestion.engine import GenerationEngine
+from ingestion.models import CollectedArtifact, CollectedDocument, GenerationAttempt
+from ingestion.storage import IngestionStorage
 from tests.tree_tools import dead_drive, make_link, snapshot, under
 
 _SEGMENT = "0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -74,9 +78,24 @@ class _Profile:
         self.file(folder / "chroma.sqlite3")
         self.file(folder / _SEGMENT / "header.bin")
 
-    def pages(self, root: Path) -> None:
-        self.file(root / "doc" / "current.json")
-        self.file(root / "doc" / "generations" / "one" / "page.md")
+    def pages(self, root: Path) -> Path:
+        """Publish one real generation of downloaded pages and return its folder."""
+        document = CollectedDocument(
+            source_uid="page-1",
+            path="space/page-1.md",
+            content=b"page\n",
+            artifacts=(CollectedArtifact(path="space/files/plan.png", content=b"png"),),
+        )
+        attempt = GenerationAttempt(
+            documents=(document,),
+            remote_seen_source_uids=frozenset({"page-1"}),
+            enumeration_complete=True,
+            enumeration_succeeded=True,
+        )
+        storage = IngestionStorage(root, "doc", 2)
+        result = GenerationEngine(storage).run(attempt, now=datetime.now(UTC))
+        assert result.generation_id is not None
+        return storage.generation_path(result.generation_id)
 
     def purge(self, *arguments: str) -> tuple[int, purge_command.PurgeReport]:
         code, report = purge_command.run_purge(
@@ -135,10 +154,10 @@ def _user_files_in_data_root(p: _Profile) -> list[Path]:
     root = p.root / "pages"
     p.data_root(root)
     p.pages(root)
-    p.file(root / "doc" / "source-health.json")
-    p.file(root / "doc" / "sync.lock")
-    p.file(root / "doc" / ".current.json.abc.tmp")
-    p.file(root / "doc" / ".source-health.json.abc.tmp")
+    p.file(root / "doc" / "sync.lock", "")
+    for name in ("current.json", "source-health.json"):
+        content = (root / "doc" / name).read_text(encoding="utf-8")
+        p.file(root / "doc" / f".{name}.abc.tmp", content)
     return [p.file(root / "doc" / "mine.md"), p.file(root / "mine.txt")]
 
 
@@ -151,8 +170,8 @@ def _user_files_in_index_folder(p: _Profile) -> list[Path]:
     for name in ("lexical.db", "lexical.db-journal", f"lexical.db.pre-restore-{_STAMP}"):
         p.file(work.parent / name)
     p.index(work.parent / f"index.pre-restore-{_STAMP}")
+    p.file(work / _OTHER_SEGMENT / "header.bin")
     return [
-        p.file(work / _OTHER_SEGMENT / "header.bin"),
         p.file(work / _OTHER_SEGMENT / "mine.txt"),
         p.file(work / "chroma.sqlite3.bak"),
         p.file(work / "mine.txt"),
@@ -368,6 +387,7 @@ def _assert_no_advice_loses_documents(p: _Profile, output: str) -> None:
         )
         if risky:
             allowed = note.replace("delete this file", "").replace("delete the link", "")
+            allowed = allowed.replace("delete only these", "")
             assert "delete" not in allowed, line
 
 
@@ -681,13 +701,15 @@ def test_a_place_is_absent_only_when_its_drive_answers(tmp_path: Path) -> None:
 def test_the_names_of_the_downloaded_pages_match_their_writer(profile: _Profile) -> None:
     root = profile.root / "pages"
     profile.data_root(root)
+    profile.pages(root)
+    profile.file(root / "doc" / ingestion_constants.LOCK_FILE_NAME, "")
     for name in (
         ingestion_constants.CURRENT_POINTER_FILE_NAME,
         ingestion_constants.HEALTH_FILE_NAME,
-        ingestion_constants.LOCK_FILE_NAME,
     ):
-        profile.file(root / "doc" / name, "")
-    profile.file(root / "doc" / ingestion_constants.GENERATIONS_DIRECTORY_NAME / "one")
+        assert (root / "doc" / name).is_file()
+    generations = root / "doc" / ingestion_constants.GENERATIONS_DIRECTORY_NAME
+    profile.file(generations / f"{ingestion_constants.PENDING_PREFIX}one" / "half.md")
 
     code, _report = profile.purge("--yes")
 
