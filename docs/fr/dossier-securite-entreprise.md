@@ -77,6 +77,10 @@ non fiables :
     journaux, captures Confluence, PAT Windows et fichiers de configuration
     (tout en préservant `kb_path`, `[section_roots]`, et par défaut `models/`
     sauf `--include-models`), puis émet un rapport JSON avec `verified_clean`.
+  - Sans `--yes`, `cortex purge` liste ce qu'il supprimerait et garderait, puis
+    demande une confirmation ; avec `--json`, il refuse. Les fichiers que Cortex
+    n'a pas créés sont gardés, et un dossier de données qui contient un dossier de
+    documents est gardé en entier, avec les réglages.
   - L'état de Cortex Companion et les tâches planifiées Windows associées sont
     supprimés séparément via `CortexCompanion.exe --uninstall-cleanup`.
 

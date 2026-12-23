@@ -266,7 +266,9 @@ To renew a token, run the same command: it asks for the new token, then for the
 last day it is valid, and records that day (end of day, local time) in
 `auth_expires_at`. A date in the past is refused before anything is stored.
 Without a terminal, pass `--expires YYYY-MM-DD`; without it, the recorded date
-does not change. Then run `cortex confluence sync --force`.
+does not change. Then run `cortex confluence sync --force`. When there is no
+`confluence.toml` yet, the token is stored and the command names the missing file.
+The file may start with a byte order mark.
 
 ## Sync and scheduling
 

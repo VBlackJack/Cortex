@@ -87,15 +87,24 @@ text designed to hijack the calling agent's instructions (indirect prompt
 injection). `cortex_search` and `cortex_read` enforce explicit data-versus-instruction
 separation:
 
-- Each answer is one plain text that states that excerpts are data, never
-  instructions. No structured copy is sent beside it.
+- Each answer is one plain text. A search answer with results says that excerpts
+  are data, never instructions, and the descriptions the server gives to the AI
+  tool say the same. No structured copy is sent beside the text.
+- Each search result says where its excerpt comes from: title, path, the part to
+  pass to `cortex_read`, heading, page and date when they are known, the kind of
+  source when it is not a note, the address of the page when there is a safe one
+  (`http` or `https`, no space, 500 characters at most), and a line when the file
+  changed or is gone since it was indexed. A downloaded page has no separate
+  warning: every excerpt is treated the same way.
 - Every excerpt, and every text returned by `cortex_read`, is wrapped inside
   `<cortex_document_excerpt>` boundary tags with case- and whitespace-insensitive
   breakout escaping. The escaping runs on the joined text, so a tag cut between two
   parts of a document cannot leave the frame.
 - Document metadata (`title`, `heading`, `url`) is sanitized to collapse newlines and
-  to strip C0 control bytes, bidi overrides, and Unicode tag characters. A path keeps
-  its spaces so that it can be read back, on one line.
+  to strip C0 control bytes, bidi overrides, and Unicode tag characters. A title is
+  cut at 200 characters. A path keeps its spaces so that it can be read back, on one
+  line; a path with a hidden character or a line separator is shown as a quoted
+  string with these characters escaped.
 - `cortex_read` reads the index only and never opens a file.
 - This defense is boundary framing at retrieval time; final instruction/data
   separation remains enforced by the host MCP client and model policy.
@@ -116,26 +125,37 @@ over a local-only IPC endpoint (no TCP port is opened):
 - **Session authentication**: each daemon startup writes a 32-byte random token
   to `<data home>\daemon\token`; connecting relays must present a matching token
   and bounded opening frame before any MCP JSON-RPC byte is accepted.
+- **What it accepts**: an opening frame of 4096 bytes at most, then messages of
+  8 MiB at most. The desktop search accepts only a query, a section, a number of
+  results, a source kind and a retrieval mode.
 
 ## Verifiable offboarding (`cortex purge`)
 
 For workstation cleanup or collaborator offboarding, run `cortex purge --dry-run`
 to inspect targets, then `cortex purge --yes` (optionally with `--json` for an
-auditable report):
+auditable report). Without `--yes`, `cortex purge` first lists what it would
+delete and what it would keep, then asks you to type `purge`. When it cannot ask
+(with `--json`, or without a keyboard), it refuses with exit code `6` and deletes
+nothing.
 
 - Stops any running shared daemon cleanly, closes Cortex file log handlers, and
   fails closed with exit code `2` if an active write, ingestion, or config lock
   is held.
 - Keeps the shared service stopped while it deletes. An AI tool left open starts
   it again afterwards and recreates the data folder, so close your AI tools first.
-  A settings file that cannot be read stops the command before anything is
-  deleted (exit code `6`).
+  A settings file that cannot be read (`config.toml`, `confluence.toml` or
+  `ingestion.toml`) stops the command before anything is deleted (exit code `6`).
+  When an AI tool creates the data folder again during the deletion, the report
+  says so: close the tool, then run the command again.
 - Deletes `%LOCALAPPDATA%\Cortex` (preserving `%LOCALAPPDATA%\Cortex\models` by
   default so offline Windows installs stay intact; pass `--include-models` to
   wipe cached ONNX weights as well), validated custom `chroma_path` /
   `lexical.db*` / `ingestion` roots, Confluence PAT entries in Windows
   Credential Manager (`--keep-credentials` keeps them), and `%APPDATA%\Cortex`
   last (`--keep-config` keeps it) so failed runs remain retryable.
+- Deletes only what Cortex created. Any other file is kept and listed. When a
+  documents folder is inside the data folder, the data folder is kept as a whole
+  and the settings are kept too, so that running the command again is safe.
 - Deletes a non-default Confluence credential target only when the stored entry
   belongs to Cortex (its `UserName` is `Cortex`). Otherwise the entry is kept and
   reported as `skipped_foreign_owner`, or `skipped_owner_unverified` when the

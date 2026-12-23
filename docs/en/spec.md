@@ -54,13 +54,14 @@ MCP resource or prompt.
 | Tool | Parameters | Behavior | Response format |
 |---|---|---|---|
 | `cortex_search` | `query: str`, optional `section`, `top_k`, `source_kinds`, `authors`, and occurred/updated RFC 3339 bounds | Bilingual hybrid search (`vector` + lexical RRF) by default, optional `retrieval_mode` (`hybrid`, `vector`, `rerank`), metadata filters, vector fallback, and domain-aware freshness | Text only: for each excerpt its title, path, part, date, heading, address when safe, freshness when not fresh, and the framed text |
-| `cortex_read` | `path: str`, optional `part`, `source_kind`, `max_chars` (6000, clamped to 500..20000) | Joins the indexed passages of one document from a part, without the overlaps; opens no file | Text only: title, path, parts shown, framed text, then the call that continues or `End of document.` |
+| `cortex_read` | `path: str`, optional `part`, `source_kind`, `max_chars` (6000, clamped to 500..20000) | Joins the indexed passages of one document from a part, without the overlaps; opens no file | Text only: title, path, parts shown, framed text, then the call that continues, `End of document.`, or, when parts are missing from the index, `Only N of M parts are in the index: an update is running or did not finish.` A path with a hidden character or a line separator is shown as a quoted string |
 | `cortex_sync` | `section: Optional[str] = None` | Incremental reconciliation of one section or the full configured scope | Markdown: `published_files`, `added_chunks`, `deleted_chunks`, `removed_files`, `skipped_files`, `empty_files`, `errors` |
 | `cortex_list_sections` | none | Lists included sections and top-level folders outside policy | Markdown: indexable sections followed by `out of policy` folders |
-| `cortex_freshness` | `section: Optional[str] = None`, `include_entries: bool = False` | Compares live sources with index metadata without modifying them | Structured object: contract, scope, summary, duration, and optional per-file entries |
+| `cortex_freshness` | `section: Optional[str] = None`, `include_entries: bool = False` | Compares live sources with index metadata without modifying them | Structured object: contract, scope, summary, duration, optional per-file entries, and, when a documents folder is gone or empty, `folders_gone` or `folder_empty` with a `note` sentence |
 
 Section names are resolved case-insensitively. An unknown section returns an
-error with the available sections. Configuration, migration, fingerprint, and
+error with the available sections; a configured section whose folder is gone stays
+listed, marked `(folder missing)`, and can still be searched. Configuration, migration, fingerprint, and
 lock errors are converted into explicit responses; they do not become raw
 traces on the client side.
 
@@ -137,7 +138,7 @@ The rule is applied to each branch before the fusion. When it leaves fewer than
 | Identity | `{path}::{content_hash}::{chunking_contract_version}::{ordinal}` with relative POSIX path, SHA-256 of exact bytes, and version `v4` |
 | Vector publication | ChromaDB upsert in batches of 100, followed by read-back and verification of all expected IDs and metadata |
 | Deletion | Old IDs are deleted only after verified publication of the new version |
-| Lexical index | SQLite FTS5 is updated after ChromaDB and rebuilt from ChromaDB if absent, incompatible, or out of sync |
+| Lexical index | SQLite FTS5 is updated after ChromaDB and rebuilt from ChromaDB if absent, incompatible, or out of sync, or after a change of settings or a failed lexical update; a damaged file is deleted and built again |
 
 A Markdown chunk keeps the simple frontmatter title when present, otherwise the
 file stem. A PDF chunk uses a title derived from the filename and a `Page N`
@@ -188,9 +189,10 @@ The report always contains `contract_id`, `read_only: true`,
 added only with `include_entries=true`. Out-of-policy folders are listed in the
 scope without being presented as indexable sources.
 
-Freshness is diagnosed and never repaired automatically. Cortex installs no
-watcher and performs no implicit sweep before a read. Run `cortex sync`,
-`sync.bat`, or `cortex_sync` after changing the corpus. `cortex_search` rehashes
+Freshness is diagnosed and never repaired automatically. Cortex itself installs no
+watcher and performs no implicit sweep before a read; the index changes on its own
+only when the automatic update of Cortex Companion is turned on. Otherwise run
+`cortex sync`, `sync.bat`, or `cortex_sync` after changing the corpus. `cortex_search` rehashes
 each unique returned path against its own domain: `kb_path` for vault hits and
 the current generation's `documents/` root for `doc` hits. An unavailable root
 preserves the hit and marks freshness as `unavailable`.
@@ -225,7 +227,8 @@ Multiple clients can search concurrently. Only one sync operation can write at
 a time; other writers must wait or retry after the timeout. The lock path and
 timeout are configurable. If the lexical update fails after a valid vector
 publication, ChromaDB remains authoritative and the next lexical preparation
-detects the ID mismatch and rebuilds FTS5.
+detects the ID mismatch and rebuilds FTS5. It also rebuilds after a change of
+settings, and it deletes a damaged file and builds it again.
 
 <!-- spec:clients -->
 ## 7. Nine user-scope MCP clients
@@ -248,7 +251,8 @@ configuration target.
 A Python installation registers the absolute interpreter with `server.py`. A
 standalone binary registers its own path with the `serve` argument.
 Registration and uninstallation change only the `cortex` entry, preserve other
-servers, and create a backup before modifying an existing file. Detection is
+servers, and create a backup before modifying an existing file. A JSON file that
+contains comments is read but never edited: the entry to add is printed instead. Detection is
 best-effort; Antigravity requires its live `~/.gemini/antigravity` profile to
 avoid a Gemini false positive.
 
@@ -257,7 +261,7 @@ avoid a Gemini false positive.
 
 | Data | Default location | Contract |
 |---|---|---|
-| Knowledge base | Path selected as `kb_path` | User source, never deleted by setup or reset |
+| Knowledge base | Path selected as `kb_path` | User source, never deleted by setup or reset; reset also keeps the files of the data home that Cortex did not create |
 | Mounted sections | Optional `[section_roots]` table: section name to absolute folder | Sections mode only, keys from `included_sections`, no environment override |
 | Configuration | Windows: `%APPDATA%\Cortex\config.toml`; others: `~/.config/Cortex/config.toml` | Strict TOML, `schema_version = 1`, unknown keys rejected |
 | Data home | Windows: `%LOCALAPPDATA%\Cortex`; others: `$XDG_DATA_HOME/Cortex` or `~/.local/share/Cortex` | Root for generated machine-local data |
@@ -284,7 +288,8 @@ These five carry `contract_version: 1`:
 
 - `cortex config get --json`: operation `config_get`;
 - `cortex config set --json --kb-path <path>` with `--expected-hash <hash>` or
-  `--expect-absent`: operation `config_set`;
+  `--expect-absent`: operation `config_set`; `<path>` must be a full path without a
+  double quote, otherwise `invalid_argument` (exit code 6);
 - `cortex config roots --json`: operation `config_roots`;
 - `cortex config set-root <section> <path> --json --expected-hash <hash>`:
   operation `config_set_root`;
@@ -381,26 +386,31 @@ state; 6 means the configuration is invalid, and the document is still printed.
 ```
 
 `state` is the first that applies: `configuration_invalid`, `no_folder`,
-`folder_missing`, `never` (no index, or no passage and no record),
+`folder_missing`, `never` (no index, an empty or deleted vector index, or no
+passage and no record),
 `rebuild_required` (`rebuild.reasons` among `chunking` and `embedding`),
 `outdated` (a change, a pending Confluence generation, other settings, an
 interrupted sync, or a last sync that did not finish cleanly), then `current`,
 or `unknown` when there is no record and nothing differs, when the walk stopped
-at its 10 second limit, or when indexed content sits under a folder that cannot
-be read, or when the whole documents folder is empty and the index is not.
+at its 10 second limit (no next step is then advised), when indexed content sits
+under a folder that cannot be read, when the collected Confluence pages cannot be
+checked, or when the whole documents folder is empty and the index is not.
 `last_update`, `last_usable_update_at`, `changes`, `confluence`,
 `index.documents`, `index.passages`, `knowledge_base.path` and
 `service_configuration` may be `null`; `samples` hold five names at most.
 `service_configuration` is the value the shared server sends in its opening
 reply, so a client can tell whether a running server would answer with these
 settings. Notice codes are `environment_override`, `private_config_copy`,
-`update_interrupted` and `folder_empty` (the whole documents folder, named in
-`detail`, holds no file: a sync keeps what was indexed from it); readers must
-ignore a code they do not know.
+`update_interrupted`, `folder_empty` (the documents folder, named in `detail`,
+holds no file and is the folder of the last complete update: a sync keeps what was
+indexed from it), `confluence_settings_unreadable` and
+`confluence_pages_unreadable` (the state is then `unknown`); readers must ignore a
+code they do not know.
 
-Each sync leaves a record in the `meta` table of the lexical index: when it
-started and ended, its result, the sections it covered, and the files that gave
-no passage. Writing it never fails a sync.
+Each sync leaves a record in the lexical index: in the `meta` table when it started
+and ended, its result, the sections it covered and the documents folder; in the
+`seen_files` table one row per file seen, with its size, date, outcome and chunking
+version. Writing it never fails a sync.
 
 If a legacy index exists next to the code, Cortex refuses to create a second
 active index. Migration uses an atomic rename with no copy fallback; if both the
@@ -443,7 +453,7 @@ forced offline.
 | Document writing | No MCP tool writes source content; `cortex_sync` writes derived indexes, while explicit source CLIs may publish immutable generated generations outside `kb_path` |
 | Client scope | User registration only; no project scope |
 | Source formats | UTF-8 Markdown and native PDF only, with configured size limits |
-| Change detection | No watcher; explicit sync required |
+| Change detection | No watcher; an explicit sync, or the automatic update of Cortex Companion when it is turned on |
 | Encryption and authentication | No Cortex encryption at rest and no MCP client authentication |
 | Network | The verified installer operates offline; source and bare binary may download missing models; the optional Confluence writer reads its configured HTTPS origin |
 | Secrets | Confluence PATs are accepted only through an interactive prompt and stored in Windows Credential Manager, never TOML, environment, arguments, or logs |

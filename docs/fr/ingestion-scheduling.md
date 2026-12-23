@@ -66,7 +66,8 @@ d'un téléchargement, il s'est donc écoulé un peu moins de 24 heures au contr
 du lendemain. Un fichier qui contient encore `86400` télécharge un jour sur deux
 avec une planification quotidienne.
 
-Chaque clé ci-dessus est optionnelle ; le fichier lui-même peut être absent. La
+Chaque clé ci-dessus est optionnelle ; le fichier lui-même peut être absent, et il
+peut commencer par une marque d'ordre des octets. La
 valeur par défaut de `data_root` est `%LOCALAPPDATA%\Cortex\ingestion`.
 L'option globale `--config` permet d'inspecter un autre fichier sans changer le
 défaut :

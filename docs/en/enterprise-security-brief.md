@@ -73,6 +73,10 @@ Retrieved Confluence pages and team notes are treated as untrusted inputs:
     `[section_roots]`, and by default installer-owned `models/` unless
     `--include-models` is given), and outputs a machine-verifiable
     `verified_clean` JSON report.
+  - Without `--yes`, `cortex purge` lists what it would delete and keep, then asks
+    for confirmation; with `--json` it refuses instead. Files that Cortex did not
+    create are kept, and a data folder that holds a documents folder is kept as a
+    whole, together with the settings.
   - Companion desktop settings and Windows Scheduled Tasks are removed
     separately with `CortexCompanion.exe --uninstall-cleanup`.
 

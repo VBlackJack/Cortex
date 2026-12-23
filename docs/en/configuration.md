@@ -8,7 +8,7 @@
 
 | Variable | Role | Default |
 |---|---|---|
-| `CORTEX_KB_PATH` | Optional override of `kb_path` | none |
+| `CORTEX_KB_PATH` | Optional override of `kb_path` (full path) | none |
 | `CORTEX_WRITE_LOCK_PATH` | Override the lock path | `<data_home>/chroma_db.write.lock` |
 | `CORTEX_WRITE_LOCK_TIMEOUT_SECONDS` | Override the lock timeout | `30` |
 | `CORTEX_MAX_MARKDOWN_FILE_SIZE_BYTES` | Override the Markdown size limit | `1000000` |
@@ -16,7 +16,32 @@
 The user configuration lives in `%APPDATA%\Cortex\config.toml` with
 `schema_version = 1`. It never contains a secret. Precedence is environment
 variable > TOML file > product default. Historical environment variables remain
-compatible for existing setups.
+compatible for existing setups. The three TOML files of the next section may
+start with a byte order mark.
+
+`cortex config` shows the settings file, the documents folder and where that
+folder comes from:
+
+```powershell
+cortex config
+```
+
+The folder line ends with `(from the settings file)` or
+`(from the CORTEX_KB_PATH variable)`. While that variable is set, it wins:
+`cortex config set --kb-path` warns that the new folder is not used until you
+remove the variable. It also warns when the folder does not exist yet, and it
+refuses a path that is not a full path.
+
+If the settings file is damaged, `cortex config set --kb-path` writes a new one
+that keeps only this folder, and keeps the damaged bytes beside it, under a name
+ending in `.invalid.bak`.
+
+### A private copy of the settings
+
+An application installed from the Microsoft Store can keep its own copy of the
+settings under `%LOCALAPPDATA%\Packages`. That copy may differ from the one you
+edit. `cortex status` then names its path, and `cortex doctor` asks you to keep
+one configuration file and delete the other copy.
 
 Schema v1 accepts the optional `chroma_path` and `index_whole_folder` keys, so
 any existing v1 file stays valid. By default the lightweight configuration
@@ -126,9 +151,14 @@ $env:CORTEX_INDEX_MODE = "whole"
 cortex setup --reset --yes
 ```
 
-Reset removes `config.toml` and generated data from the data home before
-rebuilding the index. It never deletes `kb_path`. Without `--reset`, an
-existing configuration remains untouched.
+Reset first checks the new choices and stops the shared service, then removes
+`config.toml` and the generated data (model files stay) before rebuilding the
+index. It never deletes `kb_path`. Files that Cortex did not create are kept and
+listed. Reset is refused when a documents folder is inside the Cortex data
+folder, or when the settings cannot be read and that folder holds something
+unknown. Without `--reset`, an existing configuration remains untouched. The full
+procedure is in
+[Reinstall and reset](windows-install.md#reinstall-and-reset).
 
 Indexable sections are defined by `included_sections` in `config.toml`. A
 top-level folder absent from both the allowlist and the denylist is never

@@ -61,7 +61,8 @@ every day: the last success is recorded when a download starts, so slightly less
 than 24 hours have passed at the next daily check. A file that still holds `86400`
 downloads every second day with a daily schedule.
 
-Every key above is optional; the file itself may be absent. The default
+Every key above is optional; the file itself may be absent, and it may start
+with a byte order mark. The default
 `data_root` is `%LOCALAPPDATA%\Cortex\ingestion`. Use the top-level `--config`
 option to inspect another file without changing the default:
 

@@ -91,15 +91,26 @@ peuvent contenir du texte hostile visant à détourner les instructions de l'age
 appelant (injection indirecte). `cortex_search` et `cortex_read` séparent
 explicitement les données des instructions :
 
-- Chaque réponse est un seul texte simple, qui dit que les extraits sont des données,
-  jamais des instructions. Aucune copie structurée n'est envoyée à côté.
+- Chaque réponse est un seul texte simple. Une réponse de recherche avec des résultats
+  dit que les extraits sont des données, jamais des instructions, et les descriptions
+  que le serveur donne à l'outil d'IA le disent aussi. Aucune copie structurée n'est
+  envoyée à côté du texte.
+- Chaque résultat de recherche dit d'où vient son extrait : titre, chemin, partie à
+  passer à `cortex_read`, titre de section, page et date quand ils sont connus, type
+  de source quand ce n'est pas une note, adresse de la page quand elle est sûre
+  (`http` ou `https`, sans espace, 500 caractères au plus), et une ligne quand le
+  fichier a changé ou a disparu depuis son indexation. Une page téléchargée n'a pas
+  d'avertissement à part : tous les extraits sont traités de la même façon.
 - Chaque extrait, et chaque texte rendu par `cortex_read`, est encadré par des
   balises `<cortex_document_excerpt>`, avec un échappement des balises imbriquées
   insensible à la casse et aux espaces. L'échappement porte sur le texte assemblé :
   une balise coupée entre deux parties d'un document ne sort pas du cadre.
 - Les métadonnées (`title`, `heading`, `url`) sont nettoyées : retours à la ligne,
   octets de contrôle C0, caractères bidirectionnels et caractères de tag Unicode sont
-  retirés. Un chemin garde ses espaces, pour pouvoir être relu, sur une ligne.
+  retirés. Un titre est coupé à 200 caractères. Un chemin garde ses espaces, pour
+  pouvoir être relu, sur une ligne ; un chemin contenant un caractère invisible ou un
+  séparateur de ligne est affiché comme une chaîne entre guillemets où ces caractères
+  sont échappés.
 - `cortex_read` lit seulement l'index et n'ouvre aucun fichier.
 - Ce cadrage opère à la restitution ; le respect final de la séparation entre
   données et instructions relève du client MCP et du modèle appelant.
@@ -120,20 +131,28 @@ lecture seule sur un canal strictement local (aucun port TCP ouvert) :
 - **Jeton de session** : au démarrage, le démon écrit un jeton aléatoire de
   32 octets dans `<data home>\daemon\token` ; chaque relais doit présenter le
   jeton valide dans une trame d'ouverture bornée avant tout message MCP JSON-RPC.
+- **Ce qu'il accepte** : une trame d'ouverture de 4096 octets au plus, puis des
+  messages de 8 Mio au plus. La recherche de bureau n'accepte qu'une requête, une
+  section, un nombre de résultats, un type de source et un mode de recherche.
 
 ## Offboarding vérifiable (`cortex purge`)
 
 Pour nettoyer un poste ou lors du départ d'un collaborateur, exécuter
 `cortex purge --dry-run` pour vérifier les cibles puis `cortex purge --yes`
-(avec `--json` pour un rapport traçable) :
+(avec `--json` pour un rapport traçable). Sans `--yes`, `cortex purge` liste
+d'abord ce qu'il supprimerait et ce qu'il garderait, puis vous demande de taper
+`purge`. Quand il ne peut pas poser la question (avec `--json`, ou sans clavier),
+il refuse avec le code `6` et ne supprime rien.
 
 - Arrête proprement un éventuel démon partagé actif, ferme les fichiers journaux
   Cortex et échoue proprement (code `2`) si un verrou d'écriture, d'ingestion ou
   de mutation est tenu.
 - Garde le service partagé arrêté pendant la suppression. Un outil d'IA resté
   ouvert le relance ensuite et recrée le dossier de données : fermez d'abord vos
-  outils d'IA. Un fichier de réglages illisible arrête la commande avant toute
-  suppression (code `6`).
+  outils d'IA. Un fichier de réglages illisible (`config.toml`, `confluence.toml`
+  ou `ingestion.toml`) arrête la commande avant toute suppression (code `6`).
+  Quand un outil d'IA recrée le dossier de données pendant la suppression, le
+  rapport le dit : fermez cet outil, puis relancez la commande.
 - Supprime `%LOCALAPPDATA%\Cortex` (tout en conservant `%LOCALAPPDATA%\Cortex\models`
   par défaut afin de préserver les installations Windows hors ligne ; passer
   `--include-models` pour supprimer aussi les poids ONNX), les emplacements
@@ -141,6 +160,10 @@ Pour nettoyer un poste ou lors du départ d'un collaborateur, exécuter
   PAT Confluence du Gestionnaire d'identifiants Windows (`--keep-credentials`
   les conserve), puis `%APPDATA%\Cortex` en dernier (`--keep-config` le conserve)
   afin qu'un essai partiel reste relançable.
+- Ne supprime que ce que Cortex a créé. Tout autre fichier est gardé et listé.
+  Quand un dossier de documents est à l'intérieur du dossier de données, ce
+  dossier est gardé en entier et les réglages aussi, pour qu'une nouvelle
+  exécution reste sans danger.
 - Ne supprime une cible d'identifiants Confluence non standard que si l'entrée
   stockée appartient à Cortex (son `UserName` vaut `Cortex`). Sinon l'entrée est
   conservée et signalée `skipped_foreign_owner`, ou `skipped_owner_unverified`

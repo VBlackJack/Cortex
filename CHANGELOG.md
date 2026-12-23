@@ -7,8 +7,40 @@ available in [French](docs/fr/notes-de-version.md) and
 
 ## [Unreleased]
 
+**Upgrade notes.** The index format does not change: nothing is rebuilt, and search keeps working on the existing content while the first update runs. The installer does not index; run an update afterwards (`cortex sync`, or "Update my documents" in Companion). As before, an update reads every document and computes vectors again only for those that changed. Until the first complete update, `cortex status` cannot confirm that the index is up to date. AI tools may stay open during the install: restart them afterwards. Passages that the current settings would no longer index are not shown any more. A script that reads the structured answer of `cortex_search` must be changed: the answer is now text only (`cortex search --json` keeps its contract). An `ingestion.toml` that still holds `schedule_interval_seconds = 86400` downloads every second day with a daily schedule.
+
+### Added
+- `cortex status`, with `--json` (contract version 1): says whether the index is up to date, what changed, which files could not be read and what to do next. Every update now leaves a record in the lexical index for it.
+- `cortex_read`, a fifth MCP tool: an AI tool can read the rest of a document from the index, without opening a file.
+- `cortex sections`, `sections add` and `sections remove`, a readable `cortex config`, and `cortex config roots`, `set-root` and `clear-root` without any option.
+- `cortex confluence store-credential` asks for the last day the new token is valid and records it (`--expires` without a terminal), so renewing a token no longer needs a file edit.
+
+### Changed
+- A first run works on an ordinary folder: `cortex setup` asks for the folder, then the AI tools, then indexes, and a new configuration indexes the whole folder. Before, it created a sections configuration that indexed nothing on such a folder and still reported success. A new configuration also excludes `node_modules`, `venv`, `site-packages`, `__pycache__`, `$RECYCLE.BIN` and `System Volume Information`. Existing configurations are not rewritten.
+- `cortex sync` and `cortex search` print a readable result, with exit codes that tell an unknown section, invalid settings and a busy index apart. `cortex doctor` shows the problems first, each with its fix (`--all` lists every check). `cortex help` groups the commands by task.
+- Search answers are shorter and plain text: title, path, part, date, heading and a freshness line, without scores or hashes. They say when the index is old, when the documents folder cannot be reached, and why an answer is empty.
+- The MCP server answers at once and loads the model on the first search (in our measurements, about 1.1 GB of memory before, about 100 MB at rest now). Searches answer while an update runs, and `cortex_sync` returns after 40 seconds with "Index update still running" instead of blocking.
+- When a document is edited, passages whose text did not change keep their vectors instead of computing them again.
+- The daily Confluence download now runs every day: the default interval is 72000 seconds instead of 86400.
+- The Windows installer upgrades with AI tools open, restores the previous version when something blocks, keeps your settings and index, and names the reason of a failure. Silent installs report exit codes 3, 7 and 20 (see the installation guide).
+- `cortex register` keeps the keys you added to an AI tool entry, reads JSON files with comments without editing them (the entry to add is printed), and no longer waits without limit on a slow client.
+
+### Fixed
+- A reset (`cortex setup --reset`, or Reset in the installer) could delete documents kept inside the Cortex data folder. It is now refused, files that Cortex did not create are kept and listed, and the shared service is stopped first.
+- `cortex purge` could delete documents kept inside the Cortex data folder when run a second time or when a settings file could not be read, deleted files Cortex had not created, and asked for confirmation without listing anything. It now lists what it deletes and keeps, keeps the settings and foreign files, and refuses an unreadable settings file.
+- An update deleted from the index the content of a folder it could not read, and of a documents folder that was empty or not mounted. That content is now kept and the update says which folder to check.
+- An update started from an AI tool after another program had written to the index could damage the vector index. The index is now reopened before writing.
+- Drives that stop answering, refused dates and unreadable settings no longer stop or freeze `cortex status`, `doctor`, `sync` or the MCP tools. `config.toml`, `confluence.toml` and `ingestion.toml` may start with a byte order mark.
+- The shared service keeps working after two quick configuration changes or a broken settings file, waits longer for a slow start, and a client only attaches to a service that uses the same settings. An AI tool whose entry passes an extra argument still starts.
+- `cortex doctor` no longer reports a slow Claude Code, a slow answer or a locked index as a broken installation.
+- Removing the last Confluence source ends cleanly, another collection no longer overwrites the health of a source, and a success dated in the future no longer blocks the next download.
+
+### Security
+- Always open ChromaDB with the embedded implementation and read no `.env` file, so no environment variable or stray file can turn the client into a network client.
+- Record the assessment of five more advisories, in `orjson` and `pillow`, none of which this use reaches ([Ignored vulnerabilities](docs/en/security.md#ignored-vulnerabilities)).
+
 ### Documentation
-- Document the in-place upgrade in the Windows installation guide (EN and FR): quit every MCP client first, because an open client restarts `cortex serve` while the installer closes it, locks `cortex.exe`, and makes a silent install abort with exit code 5 and roll back (measured on the 2026.0909.04 to 2026.1205.00 upgrade).
+- Rewrite the user documentation around the first run, the states of the index, search results, the upgrade, reset and removal, in English and French. The advice to quit every AI tool before an upgrade is removed.
 
 ## [2026.1205.00] - 2026-12-05
 

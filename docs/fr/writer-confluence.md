@@ -273,7 +273,9 @@ puis son dernier jour de validité, et enregistre ce jour (fin de journée, heur
 locale) dans `auth_expires_at`. Une date passée est refusée avant tout
 enregistrement. Sans terminal, passez `--expires AAAA-MM-JJ` (format
 `YYYY-MM-DD`) ; sans cette option, la date enregistrée ne change pas. Lancez
-ensuite `cortex confluence sync --force`.
+ensuite `cortex confluence sync --force`. Quand il n'y a pas encore de
+`confluence.toml`, le jeton est enregistré et la commande nomme le fichier
+manquant. Le fichier peut commencer par une marque d'ordre des octets.
 
 ## Synchronisation et planification
 

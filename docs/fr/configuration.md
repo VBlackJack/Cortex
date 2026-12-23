@@ -8,7 +8,7 @@
 
 | Variable | Rôle | Défaut |
 |---|---|---|
-| `CORTEX_KB_PATH` | Surcharge optionnelle de `kb_path` | aucune |
+| `CORTEX_KB_PATH` | Surcharge optionnelle de `kb_path` (chemin complet) | aucune |
 | `CORTEX_WRITE_LOCK_PATH` | Surcharge du chemin de verrou | `<data_home>/chroma_db.write.lock` |
 | `CORTEX_WRITE_LOCK_TIMEOUT_SECONDS` | Surcharge du timeout de verrou | `30` |
 | `CORTEX_MAX_MARKDOWN_FILE_SIZE_BYTES` | Surcharge de la limite Markdown | `1000000` |
@@ -17,7 +17,33 @@ La configuration utilisateur vit dans `%APPDATA%\Cortex\config.toml` avec
 `schema_version = 1`. Elle ne contient jamais de secret. La précédence est
 variable d'environnement > fichier TOML > défaut produit. Les variables
 d'environnement historiques restent donc compatibles avec les installations
-existantes.
+existantes. Les trois fichiers TOML de la section suivante peuvent commencer par
+une marque d'ordre des octets.
+
+`cortex config` affiche le fichier de réglages, le dossier de documents et
+l'origine de ce dossier :
+
+```powershell
+cortex config
+```
+
+La ligne du dossier se termine par `(from the settings file)` ou
+`(from the CORTEX_KB_PATH variable)`. Tant que cette variable est définie, elle
+l'emporte : `cortex config set --kb-path` vous prévient que le nouveau dossier ne
+sera pas utilisé tant que vous ne retirez pas la variable. La commande prévient
+aussi quand le dossier n'existe pas encore, et elle refuse un chemin qui n'est pas
+complet.
+
+Si le fichier de réglages est abîmé, `cortex config set --kb-path` en écrit un
+nouveau qui ne garde que ce dossier, et conserve les octets abîmés à côté, sous un
+nom qui se termine par `.invalid.bak`.
+
+### Une copie privée des réglages
+
+Une application installée depuis le Microsoft Store peut garder sa propre copie des
+réglages sous `%LOCALAPPDATA%\Packages`. Cette copie peut différer de celle que
+vous modifiez. `cortex status` indique alors son chemin, et `cortex doctor` vous
+demande de garder un seul fichier de configuration et de supprimer l'autre copie.
 
 Le schéma v1 accepte les clés optionnelles `chroma_path` et
 `index_whole_folder`, donc tout fichier v1 existant reste valide. Par défaut,
@@ -135,9 +161,15 @@ $env:CORTEX_INDEX_MODE = "whole"
 cortex setup --reset --yes
 ```
 
-Le reset supprime `config.toml` et les données générées du data home avant de
-reconstruire l'index. Il ne supprime jamais `kb_path`. Sans `--reset`, une
-configuration existante reste préservée.
+La remise à zéro vérifie d'abord les nouveaux choix et arrête le service partagé,
+puis supprime `config.toml` et les données générées (les fichiers de modèles
+restent) avant de reconstruire l'index. Elle ne supprime jamais `kb_path`. Les
+fichiers que Cortex n'a pas créés sont gardés et listés. Elle est refusée quand un
+dossier de documents est à l'intérieur du dossier de données de Cortex, ou quand
+les réglages sont illisibles et que ce dossier contient quelque chose d'inconnu.
+Sans `--reset`, une configuration existante reste préservée. La procédure complète
+est dans
+[Réinstallation et remise à zéro](installation-windows.md#réinstallation-et-remise-à-zéro).
 
 Les sections indexables sont définies par `included_sections` dans
 `config.toml`. Un dossier de premier niveau absent de l'allowlist et de la
