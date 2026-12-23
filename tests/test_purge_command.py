@@ -796,3 +796,147 @@ def test_stop_waits_for_the_service_process_to_end(
         assert service.poll() is not None
     finally:
         service.wait(30)
+
+
+def _purge(
+    environ: dict[str, str], *arguments: str
+) -> tuple[int, purge_command.PurgeReport]:
+    code, report = purge_command.run_purge(
+        list(arguments),
+        environ=environ,
+        stop_daemon_fn=lambda _env: "not_running",
+        credential_deleter=_RecordingDeleter(),
+    )
+    assert report is not None
+    return code, report
+
+
+def _note(folder: Path) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    note = folder / "note.md"
+    note.write_text("mine", encoding="utf-8")
+    return note
+
+
+def _point_to(paths: dict[str, Path], folder: Path, extra: str = "") -> None:
+    (paths["cfg_dir"] / "config.toml").write_text(
+        f'schema_version = 1\nkb_path = "{folder.as_posix()}"\n{extra}', encoding="utf-8"
+    )
+
+
+def test_a_second_purge_keeps_the_documents_and_the_settings(tmp_path: Path) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    note = _note(paths["data_home"] / "my-notes")
+    _point_to(paths, note.parent)
+
+    for _run in range(2):
+        code, report = _purge(environ, "--yes")
+
+        assert code == EXIT_ERROR
+        assert note.is_file()
+        assert (paths["cfg_dir"] / "config.toml").is_file()
+        assert str(paths["cfg_dir"]) in report.skipped_paths
+
+
+def test_the_preview_of_a_refused_data_home_equals_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    note = _note(paths["data_home"] / "my-notes")
+    _point_to(paths, note.parent)
+
+    _code, preview = _purge(environ, "--dry-run")
+    _code, done = _purge(environ, "--yes")
+
+    assert preview.skipped_paths == done.skipped_paths
+    assert preview.removed_paths == done.removed_paths == []
+    assert preview.kept_for_documents == done.kept_for_documents
+    assert set(done.kept_for_documents) == set(done.skipped_paths)
+    assert done.remaining == done.skipped_paths
+    assert str(paths["data_home"]) in done.skipped_paths
+    capsys.readouterr()
+    purge_command._render_text_report(done)
+    kept = [line for line in capsys.readouterr().out.splitlines() if "my-notes" in line]
+    assert len(kept) == len(done.skipped_paths)
+    assert all("(your documents folder is " in line for line in kept)
+
+
+@pytest.mark.parametrize("models", [(), ("--include-models",)], ids=["keep", "include"])
+@pytest.mark.parametrize("settings", ["absent", "another_folder"])
+def test_purge_keeps_what_cortex_did_not_create(
+    tmp_path: Path, settings: str, models: tuple[str, ...]
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    note = _note(paths["data_home"] / "my-notes")
+    if settings == "absent":
+        (paths["cfg_dir"] / "config.toml").unlink()
+
+    _code, preview = _purge(environ, "--dry-run", *models)
+    code, report = _purge(environ, "--yes", *models)
+
+    assert code == EXIT_ERROR
+    assert note.is_file()
+    for listed in (preview, report):
+        assert str(note.parent) in listed.skipped_paths
+        assert str(note.parent) not in listed.removed_paths
+        assert str(paths["data_home"]) not in listed.removed_paths
+    assert str(paths["data_home"] / "chroma_db") in preview.removed_paths
+    assert str(paths["data_home"] / "chroma_db") in report.removed_paths
+    left = {child.name for child in paths["data_home"].iterdir()}
+    assert left == ({"my-notes"} if models else {"my-notes", "models"})
+    assert str(paths["data_home"]) not in report.remaining
+    assert report.kept_for_documents == {}
+
+
+@pytest.mark.parametrize("where", ["vectors", "indexes/vectors"])
+def test_purge_deletes_the_files_the_settings_place_in_the_data_home(
+    tmp_path: Path, where: str
+) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    data_home = paths["data_home"]
+    chroma = data_home / where
+    chroma.mkdir(parents=True)
+    (chroma / "chroma.sqlite3").write_bytes(b"sqlite")
+    (chroma.parent / "lexical.db").write_bytes(b"words")
+    lock = data_home / "my.lock"
+    lock.write_bytes(b"")
+    snapshots = data_home / "snapshots"
+    snapshots.mkdir()
+    environ["CORTEX_INGESTION_DATA_ROOT"] = str(snapshots)
+    _point_to(
+        paths,
+        paths["kb_path"],
+        f'chroma_path = "{chroma.as_posix()}"\nwrite_lock_path = "{lock.as_posix()}"\n',
+    )
+
+    _purge(environ, "--yes")
+
+    assert not chroma.exists()
+    assert not (chroma.parent / "lexical.db").exists()
+    assert not lock.exists()
+    assert not snapshots.exists()
+
+
+@pytest.mark.parametrize("variable", ["CORTEX_KB_PATH", "CORTEX_WRITE_LOCK_PATH"])
+def test_purge_reads_a_variable_typed_with_quotes(tmp_path: Path, variable: str) -> None:
+    environ, paths = _seed_environment(tmp_path)
+    if variable == "CORTEX_KB_PATH":
+        note = _note(paths["data_home"] / "logs" / "notes")
+        environ[variable] = f'"{note.parent}"'
+
+        _purge(environ, "--yes")
+
+        assert note.is_file()
+    else:
+        lock_path = tmp_path / "elsewhere" / "my.lock"
+        lock_path.parent.mkdir()
+        environ[variable] = f'"{lock_path}"'
+        with filelock.FileLock(str(lock_path)):
+            code, report = purge_command.run_purge(
+                ["--yes"],
+                environ=environ,
+                stop_daemon_fn=lambda _env: "not_running",
+                credential_deleter=_RecordingDeleter(),
+            )
+
+        assert (code, report) == (EXIT_LOCKED, None)

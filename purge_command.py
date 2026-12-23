@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import filelock
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from confluence_writer.constants import (
     DEFAULT_CREDENTIAL_TARGET,
@@ -54,6 +54,7 @@ from daemon_contract import (
     DaemonFrameError,
 )
 from daemon_transport import EndpointForeignError, EndpointUnavailableError
+from folder_guard import foreign_entries, own_paths
 from ingestion.credentials import (
     CORTEX_CREDENTIAL_USER_NAME,
     CredentialDeleteError,
@@ -123,6 +124,8 @@ class PurgeReport(BaseModel):  # type: ignore[misc]
     unregistered_clients: list[str]
     remaining: list[str]
     out_of_scope: list[str]
+    # Kept paths, each with the documents folder that protects it.
+    kept_for_documents: dict[str, str] = Field(default_factory=dict)
 
 
 class _UnreadableSettingsError(RuntimeError):
@@ -146,6 +149,10 @@ class _PurgePlan:
     credential_targets: tuple[str, ...]
     system_guards: tuple[Path, ...]
     kb_guards: tuple[Path, ...]
+    # The documents folders as written, to name the one that protects a path.
+    documents: tuple[str, ...]
+    # Where the settings put files of Cortex: never taken for someone else's.
+    own_paths: tuple[str, ...]
 
 
 def build_parser(prog: str = "cortex purge") -> argparse.ArgumentParser:
@@ -267,7 +274,7 @@ def _ingestion_config_file(environ: Mapping[str, str]) -> Path:
 def _collect_guards(
     environ: Mapping[str, str],
     raw_user_config: Mapping[str, Any],
-) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+) -> tuple[tuple[Path, ...], tuple[Path, ...], tuple[str, ...]]:
     system_raw: list[Path] = [Path.home()]
     for key in ("APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
         raw = environ.get(key)
@@ -277,17 +284,19 @@ def _collect_guards(
     kb_cfg = raw_user_config.get("kb_path")
     if isinstance(kb_cfg, str) and kb_cfg.strip():
         kb_raw.append(Path(kb_cfg.strip()))
-    kb_env = environ.get("CORTEX_KB_PATH")
-    if kb_env and kb_env.strip():
-        kb_raw.append(Path(kb_env.strip()))
+    kb_env = (environ.get("CORTEX_KB_PATH") or "").strip().strip('"')
+    if kb_env:
+        kb_raw.append(Path(kb_env))
     roots = raw_user_config.get("section_roots")
     if isinstance(roots, Mapping):
         for value in roots.values():
             if isinstance(value, str) and value.strip():
                 kb_raw.append(Path(value.strip()))
-    return _deduplicate_paths(
-        [_normalize_path(p) for p in system_raw]
-    ), _deduplicate_paths([_normalize_path(p) for p in kb_raw])
+    return (
+        _deduplicate_paths([_normalize_path(p) for p in system_raw]),
+        _deduplicate_paths([_normalize_path(p) for p in kb_raw]),
+        tuple(str(p) for p in kb_raw),
+    )
 
 
 def _is_safe_removable_path(
@@ -303,14 +312,21 @@ def _is_safe_removable_path(
     for guard in system_guards:
         if norm_candidate == guard or _is_relative_to(guard, norm_candidate):
             return False
-    for guard in kb_guards:
-        if (
-            norm_candidate == guard
-            or _is_relative_to(norm_candidate, guard)
-            or _is_relative_to(guard, norm_candidate)
-        ):
-            return False
-    return True
+    return not any(_overlaps(norm_candidate, guard) for guard in kb_guards)
+
+
+def _overlaps(path: Path, guard: Path) -> bool:
+    """True when one of two normalized paths is the other or lies inside it."""
+    return path == guard or _is_relative_to(path, guard) or _is_relative_to(guard, path)
+
+
+def _documents_reason(path: Path, documents: Sequence[str]) -> str | None:
+    """Return the documents folder that keeps `path`, if one does."""
+    candidate = _normalize_path(path)
+    for folder in documents:
+        if _overlaps(candidate, _normalize_path(Path(folder))):
+            return folder
+    return None
 
 
 def _resolve_custom_chroma_and_lexical(
@@ -394,10 +410,12 @@ def _build_purge_plan(
     models_dir = data_home / _MODEL_CACHE_DIRNAME
     models_present = models_dir.exists() or _is_reparse_or_symlink(models_dir)
     models_preserved = (not include_models) and models_present
-    system_guards, kb_guards = _collect_guards(environ, raw_user)
+    system_guards, kb_guards, documents = _collect_guards(environ, raw_user)
+    own = tuple(own_paths(environ, raw_user, raw_ingestion))
 
     extra_data = _resolve_custom_chroma_and_lexical(raw_user, data_home)
-    raw_lock = environ.get("CORTEX_WRITE_LOCK_PATH") or raw_user.get("write_lock_path")
+    env_lock = (environ.get("CORTEX_WRITE_LOCK_PATH") or "").strip().strip('"')
+    raw_lock = env_lock or raw_user.get("write_lock_path")
     write_lock = (
         Path(raw_lock.strip())
         if isinstance(raw_lock, str) and raw_lock.strip()
@@ -409,6 +427,9 @@ def _build_purge_plan(
     ingestion_root = _resolve_ingestion_root(environ, raw_ingestion, data_home)
     if ingestion_root is not None:
         extra_data.append(ingestion_root)
+    if data_home.name.casefold() == "cortex":
+        # A file of Cortex inside a folder it keeps is deleted on its own.
+        extra_data.extend(foreign_entries(data_home, own)[1])
 
     if not _is_windows():
         xdg_runtime = environ.get("XDG_RUNTIME_DIR")
@@ -455,6 +476,8 @@ def _build_purge_plan(
         credential_targets=_collect_credential_targets(environ, raw_confluence),
         system_guards=system_guards,
         kb_guards=kb_guards,
+        documents=documents,
+        own_paths=own,
     )
 
 
@@ -501,9 +524,21 @@ def _safe_delete_path(
     return "removed", None
 
 
+def _data_home_refused(
+    data_home: Path, system_guards: Sequence[Path], kb_guards: Sequence[Path]
+) -> bool:
+    """True when the data home is kept as a whole, with everything in it."""
+    if data_home.name.casefold() != "cortex":
+        return True
+    if not (data_home.exists() or _is_reparse_or_symlink(data_home)):
+        return False
+    return not _is_safe_removable_path(data_home, system_guards, kb_guards)
+
+
 def _clean_data_home(
     data_home: Path,
     *,
+    own: Sequence[str],
     include_models: bool,
     system_guards: Sequence[Path],
     kb_guards: Sequence[Path],
@@ -511,20 +546,21 @@ def _clean_data_home(
     skipped: list[str],
     failed: list[str],
 ) -> None:
-    if data_home.name.casefold() != "cortex":
+    if _data_home_refused(data_home, system_guards, kb_guards):
         skipped.append(str(data_home))
         return
-    if not (data_home.exists() or _is_reparse_or_symlink(data_home)):
+    if not data_home.exists():
         return
-    if not _is_safe_removable_path(data_home, system_guards, kb_guards):
-        skipped.append(str(data_home))
-        return
+    foreign = foreign_entries(data_home, own)[0]
     delete_models = _deletes_whole_data_home(data_home, include_models=include_models)
     for child in sorted(data_home.iterdir()):
         # The folder of the service lock goes last, once the lock is released.
         if child.name == DAEMON_DIRECTORY_NAME:
             continue
         if child.name == _MODEL_CACHE_DIRNAME and not delete_models:
+            continue
+        if child in foreign:
+            skipped.append(str(child))
             continue
         if delete_models and _is_reparse_or_symlink(child):
             # The whole folder goes: the link is removed, its target is not entered.
@@ -721,6 +757,32 @@ def _can_ask(namespace: argparse.Namespace) -> bool:
     return True
 
 
+def _kept_line(report: PurgeReport, path: str) -> str:
+    folder = report.kept_for_documents.get(path)
+    return f"  {path}" if folder is None else f"  {path}   (your documents folder is {folder})"
+
+
+def _settings_targets(plan: _PurgePlan) -> tuple[Path, ...]:
+    """The settings files and folder, in the order they are deleted."""
+    config_dirs = () if plan.config_dir is None else (plan.config_dir,)
+    return (*plan.extra_config_paths, *config_dirs)
+
+
+def _kept_reasons(plan: _PurgePlan, skipped: Sequence[str]) -> dict[str, str]:
+    """Name the documents folder beside each path it makes purge keep."""
+    # The settings stay because the data home stays, so they share its reason.
+    home_folder = _documents_reason(plan.data_home, plan.documents)
+    settings = {str(path) for path in _settings_targets(plan)}
+    reasons: dict[str, str] = {}
+    for path in skipped:
+        folder = _documents_reason(Path(path), plan.documents)
+        if folder is None and path in settings:
+            folder = home_folder
+        if folder is not None:
+            reasons[path] = folder
+    return reasons
+
+
 def _render_plan(preview: PurgeReport, plan: _PurgePlan, *, unregister: bool) -> None:
     """List, before the question, everything the answer would delete."""
     lines = ["Cortex purge will delete:"]
@@ -738,7 +800,7 @@ def _render_plan(preview: PurgeReport, plan: _PurgePlan, *, unregister: bool) ->
         lines.append("  nothing: no Cortex data was found")
     if preview.skipped_paths:
         lines.append("It will keep:")
-        lines.extend(f"  {path}" for path in preview.skipped_paths)
+        lines.extend(_kept_line(preview, path) for path in preview.skipped_paths)
     sys.stdout.write("\n".join(lines) + "\n")
     sys.stdout.flush()
 
@@ -767,25 +829,30 @@ def _dry_run_report(
     planned_remove: list[str] = []
     planned_skip: list[str] = []
     data_home_targets: list[Path] = []
-    if plan.data_home.exists() or _is_reparse_or_symlink(plan.data_home):
-        if plan.models_preserved and not _is_reparse_or_symlink(plan.data_home):
-            data_home_targets.extend(
-                child
-                for child in sorted(plan.data_home.iterdir())
-                if child.name != _MODEL_CACHE_DIRNAME
-            )
-            planned_skip.append(str(plan.models_dir))
+    home_kept = _data_home_refused(plan.data_home, plan.system_guards, plan.kb_guards)
+    if home_kept:
+        planned_skip.append(str(plan.data_home))
+    elif plan.data_home.exists():
+        foreign = foreign_entries(plan.data_home, plan.own_paths)[0]
+        if plan.models_preserved or foreign:
+            for child in sorted(plan.data_home.iterdir()):
+                if plan.models_preserved and child.name == _MODEL_CACHE_DIRNAME:
+                    continue
+                if child in foreign:
+                    planned_skip.append(str(child))
+                else:
+                    data_home_targets.append(child)
+            if plan.models_preserved:
+                planned_skip.append(str(plan.models_dir))
         else:
             data_home_targets.append(plan.data_home)
-    for candidate in (
-        *data_home_targets,
-        *plan.extra_data_paths,
-        *plan.extra_config_paths,
-        *([] if plan.config_dir is None else [plan.config_dir]),
-    ):
+    settings = _settings_targets(plan)
+    for candidate in (*data_home_targets, *plan.extra_data_paths, *settings):
         if not (candidate.exists() or _is_reparse_or_symlink(candidate)):
             continue
-        if _is_safe_removable_path(candidate, plan.system_guards, plan.kb_guards):
+        if not (home_kept and candidate in settings) and _is_safe_removable_path(
+            candidate, plan.system_guards, plan.kb_guards
+        ):
             planned_remove.append(str(candidate))
         else:
             planned_skip.append(str(candidate))
@@ -808,18 +875,24 @@ def _dry_run_report(
         unregistered_clients=[],
         remaining=planned_remove,
         out_of_scope=list(_OUT_OF_SCOPE_NOTES),
+        kept_for_documents=_kept_reasons(plan, planned_skip),
     )
 
 
 def _remaining_targets(plan: _PurgePlan, *, include_models: bool) -> list[str]:
     leftovers: list[str] = []
     if plan.data_home.exists():
-        if include_models or not plan.models_preserved:
+        refused = _data_home_refused(plan.data_home, plan.system_guards, plan.kb_guards)
+        preserved = plan.models_preserved and not include_models
+        foreign = [] if refused else foreign_entries(plan.data_home, plan.own_paths)[0]
+        if refused or not (preserved or foreign):
             leftovers.append(str(plan.data_home))
         else:
-            for child in sorted(plan.data_home.iterdir()):
-                if child.name != _MODEL_CACHE_DIRNAME:
-                    leftovers.append(str(child))
+            leftovers.extend(
+                str(child)
+                for child in sorted(plan.data_home.iterdir())
+                if not (preserved and child.name == _MODEL_CACHE_DIRNAME)
+            )
     for item in (*plan.extra_data_paths, *plan.extra_config_paths):
         if item.exists() or _is_reparse_or_symlink(item):
             leftovers.append(str(item))
@@ -861,7 +934,7 @@ def _render_text_report(report: PurgeReport) -> None:
     ):
         if entries:
             lines.append(label)
-            lines.extend(f"  {entry}" for entry in entries)
+            lines.extend(_kept_line(report, entry) for entry in entries)
     if report.models_preserved:
         lines.append("The downloaded models are kept (--include-models deletes them).")
     for credential in report.credentials:
@@ -906,6 +979,28 @@ def _delete_targets(
             skipped.append(str(target))
         elif status == "failed":
             failed.append(str(target))
+
+
+def _delete_settings(
+    plan: _PurgePlan,
+    removed: list[str],
+    skipped: list[str],
+    failed: list[str],
+    *,
+    credentials_failed: bool,
+) -> None:
+    """Delete the settings last, and only when the next run will not need them.
+
+    They name the documents folder that keeps the data home, and after a failure
+    they say what is left to delete.
+    """
+    targets = _settings_targets(plan)
+    if str(plan.data_home) in skipped:
+        skipped.extend(
+            str(path) for path in targets if path.exists() or _is_reparse_or_symlink(path)
+        )
+    elif not failed and not credentials_failed:
+        _delete_targets(targets, plan, removed, skipped, failed)
 
 
 def _preview_or_confirm(
@@ -1001,6 +1096,7 @@ def run_purge(
 
         _clean_data_home(
             plan.data_home,
+            own=plan.own_paths,
             include_models=namespace.include_models,
             system_guards=plan.system_guards,
             kb_guards=plan.kb_guards,
@@ -1025,12 +1121,7 @@ def run_purge(
             unregistered = run_unreg(values, namespace.json)
             unregister_failed = any(entry.endswith(":FAIL") for entry in unregistered)
 
-        # Delete config directory last so failed data purges preserve config for retry.
-        if not failed and not cred_failed:
-            config_dirs = () if plan.config_dir is None else (plan.config_dir,)
-            _delete_targets(
-                (*plan.extra_config_paths, *config_dirs), plan, removed, skipped, failed
-            )
+        _delete_settings(plan, removed, skipped, failed, credentials_failed=cred_failed)
     finally:
         if holds_lock:
             service_lock.release()
@@ -1061,6 +1152,7 @@ def run_purge(
         unregistered_clients=unregistered,
         remaining=remaining,
         out_of_scope=list(_OUT_OF_SCOPE_NOTES),
+        kept_for_documents=_kept_reasons(plan, skipped),
     )
     return (EXIT_OK if verified_clean else EXIT_ERROR), report
 

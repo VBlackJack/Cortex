@@ -16,7 +16,8 @@
 A reset deletes what the Cortex data home holds. It is refused when the
 documents folder or a section folder is the data home or lies inside it, and,
 when the settings cannot name those folders, when the data home holds something
-Cortex did not create. Imports stay light: `cortex config` uses this module.
+Cortex did not create. Such content is never deleted, by a reset or by a purge.
+Imports stay light: `cortex config` uses this module.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from __future__ import annotations
 import os
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -37,7 +38,15 @@ from user_config import (
     local_data_home,
 )
 
-__all__ = ["CORTEX_DATA_ENTRIES", "documents_inside", "reset_refusal", "same_folder"]
+__all__ = [
+    "CORTEX_DATA_ENTRIES",
+    "documents_inside",
+    "foreign_entries",
+    "own_paths",
+    "reset_leftovers",
+    "reset_refusal",
+    "same_folder",
+]
 
 # Everything Cortex and its installer create directly in the data home. A test
 # compares these names with the constants of the modules that write them.
@@ -73,6 +82,14 @@ _UNKNOWN_CONTENT_REFUSAL: Final = (
     "Nothing was deleted."
 )
 _KB_PATH_VARIABLE: Final = "CORTEX_KB_PATH"
+_WRITE_LOCK_VARIABLE: Final = "CORTEX_WRITE_LOCK_PATH"
+_INGESTION_ROOT_VARIABLE: Final = "CORTEX_INGESTION_DATA_ROOT"
+_INGESTION_CONFIG_VARIABLE: Final = "CORTEX_INGESTION_CONFIG_PATH"
+_INGESTION_CONFIG_NAME: Final = "ingestion.toml"
+# The word index lives beside the vector index, wherever the settings put that.
+_LEXICAL_NAMES: Final = tuple(
+    sorted(name for name in CORTEX_DATA_ENTRIES if name.startswith("lexical.db"))
+)
 _UTF16_MARKS: Final = (b"\xff\xfe", b"\xfe\xff")
 _TABLE_LINE: Final = re.compile(r"^\s*\[\s*([^\]]*?)\s*\]")
 _QUOTED_ASSIGNMENT: Final = re.compile(
@@ -89,7 +106,13 @@ def same_folder(left: str, right: str) -> bool:
 
 
 def _real(path: str) -> str:
-    return os.path.normcase(os.path.realpath(path))
+    try:
+        real = os.path.realpath(path)
+    except OSError:
+        # A share can refuse to answer. Its path as written still tells whether
+        # it lies in the local data folder.
+        real = os.path.abspath(path)
+    return os.path.normcase(real)
 
 
 def documents_inside(folder: str, data_home: Path) -> str | None:
@@ -199,6 +222,67 @@ def _made_by_cortex(name: str) -> bool:
     )
 
 
+def _text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def own_paths(
+    environ: Mapping[str, str],
+    settings: Mapping[str, Any],
+    ingestion: Mapping[str, Any],
+) -> list[str]:
+    """List the places the settings give Cortex for its own files."""
+    chroma = _text(settings.get("chroma_path"))
+    lock = environ.get(_WRITE_LOCK_VARIABLE, "").strip().strip('"')
+    root = environ.get(_INGESTION_ROOT_VARIABLE, "").strip()
+    paths = [
+        chroma,
+        lock or _text(settings.get("write_lock_path")),
+        root or _text(ingestion.get("data_root")),
+    ]
+    if chroma:
+        paths.extend(os.path.join(os.path.dirname(chroma), name) for name in _LEXICAL_NAMES)
+    return [path for path in paths if path]
+
+
+def foreign_entries(data_home: Path, own: Sequence[str]) -> tuple[list[Path], list[Path]]:
+    """Return what Cortex did not create in the data home, and its files below that.
+
+    The first list is what a reset or a purge keeps. The second holds the places
+    of ``own`` that lie inside a kept entry: they are Cortex's and can go.
+    """
+    foreign: list[Path] = []
+    below: list[Path] = []
+    if not data_home.is_dir():
+        return foreign, below
+    places = [(path, _real(path)) for path in own]
+    for child in sorted(data_home.iterdir()):
+        if _made_by_cortex(child.name):
+            continue
+        real = _real(str(child))
+        if any(place == real for _path, place in places):
+            continue
+        foreign.append(child)
+        is_junction = getattr(child, "is_junction", lambda: False)
+        if not (child.is_symlink() or is_junction()):
+            below.extend(
+                Path(os.path.abspath(path))
+                for path, place in places
+                if place.startswith(real + os.sep)
+            )
+    return foreign, below
+
+
+def reset_leftovers(
+    environ: Mapping[str, str], config_path: Path
+) -> tuple[list[Path], list[Path]]:
+    """Answer `foreign_entries` for the present settings, however damaged."""
+    override = environ.get(_INGESTION_CONFIG_VARIABLE, "").strip()
+    ingestion = Path(override) if override else config_path.with_name(_INGESTION_CONFIG_NAME)
+    own = own_paths(environ, _read_leniently(config_path), _read_leniently(ingestion))
+    return foreign_entries(local_data_home(environ), own)
+
+
 def reset_refusal(
     environ: Mapping[str, str],
     config_path: Path,
@@ -216,7 +300,6 @@ def reset_refusal(
             return refusal
     if _settings_are_valid(config_path, environ) or not data_home.is_dir():
         return None
-    for child in sorted(data_home.iterdir()):
-        if not _made_by_cortex(child.name):
-            return _UNKNOWN_CONTENT_REFUSAL.format(path=child)
+    for child in reset_leftovers(environ, config_path)[0]:
+        return _UNKNOWN_CONTENT_REFUSAL.format(path=child)
     return None
