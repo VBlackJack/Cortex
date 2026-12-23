@@ -199,8 +199,8 @@ What a reset never touches:
 
 - your documents;
 - the model files;
-- files that you put in `%LOCALAPPDATA%\Cortex`: they are kept and named
-  (`Kept (not created by Cortex)`);
+- files in `%LOCALAPPDATA%\Cortex` that Cortex does not recognize, even inside
+  its own folders: they are kept and named (`Kept (not created by Cortex)`);
 - an index or downloaded pages that you placed outside that folder. The reset
   names a previous index (`The previous index was not deleted`): delete it
   yourself if you no longer need it.
@@ -209,11 +209,17 @@ A reset is refused, and nothing is deleted, when:
 
 - your documents folder or a section folder is inside `%LOCALAPPDATA%\Cortex`;
 - the settings cannot be read and that folder holds something Cortex did not
-  create.
+  create;
+- `config.toml` cannot be changed (read-only, or held by a program);
+- `%LOCALAPPDATA%\Cortex` or `%APPDATA%\Cortex` is a link or a mounted volume;
+- a download of Confluence pages is running;
+- an AI tool has the index open.
+
+The message says what to do.
 
 A reset stops the shared Cortex service itself. If something still holds it,
 nothing is deleted: close your AI tools, run `cortex daemon stop --wait`, then try
-again. In per-client mode, close your AI tools first.
+again.
 
 If a reset or the setup fails, a message window says why before the last page:
 read it before you close it. The installer log holds the output of the setup.
@@ -277,15 +283,15 @@ Your documents are never deleted.
 downloaded Confluence pages and the stored Confluence token.
 
 It keeps the downloaded models (`--include-models` deletes them) and your own
-files, listed under `Kept:`. It deletes nothing when a settings file cannot be
+files, wherever they are, listed under `Kept:`. It deletes nothing when a settings file cannot be
 read.
 
 Something of Cortex can stay: a drive that is not connected
 (`Cannot be reached:`), an index inside your documents folder, a link. The
 settings then stay too, and each line says how to finish:
 
-1. Reconnect the drive, or delete what the line names yourself.
+1. Do what the line says.
 2. Run `cortex purge` again.
 
-Already uninstalled? Delete `%APPDATA%\Cortex` and `%LOCALAPPDATA%\Cortex` by
-hand. First check that no document of yours is inside them.
+Already uninstalled? Install Cortex again, then run `cortex purge`: it deletes
+only what Cortex wrote.

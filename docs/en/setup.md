@@ -60,8 +60,9 @@ cortex setup --yes --kb-path "D:\Documents"
 # Skip building the index (useful on a RAM-constrained machine)
 cortex setup --no-index
 
-# Explicitly reset config and generated index before setup
-cortex setup --reset --yes
+# Reset config and generated index, then set up. A reset does not keep the
+# present folder by itself: give it again
+cortex setup --reset --yes --kb-path "D:\Documents"
 
 # Target specific clients
 cortex setup --clients claude-desktop,codex

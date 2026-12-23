@@ -213,8 +213,9 @@ Ce qu'une réinitialisation ne touche jamais :
 
 - vos documents ;
 - les fichiers de modèles ;
-- les fichiers que vous avez mis dans `%LOCALAPPDATA%\Cortex` : ils sont
-  conservés et nommés (`Kept (not created by Cortex)`) ;
+- les fichiers de `%LOCALAPPDATA%\Cortex` que Cortex ne reconnaît pas, même dans
+  ses propres dossiers : ils sont conservés et nommés
+  (`Kept (not created by Cortex)`) ;
 - un index ou des pages téléchargées que vous avez placés hors de ce dossier. La
   réinitialisation nomme un ancien index
   (`The previous index was not deleted`) : supprimez-le vous-même si vous n'en
@@ -225,12 +226,18 @@ Une réinitialisation est refusée, et rien n'est supprimé, quand :
 - votre dossier de documents ou un dossier de section est dans
   `%LOCALAPPDATA%\Cortex` ;
 - les réglages sont illisibles et ce dossier contient quelque chose que Cortex
-  n'a pas créé.
+  n'a pas créé ;
+- `config.toml` ne peut pas être modifié (lecture seule, ou tenu par un
+  programme) ;
+- `%LOCALAPPDATA%\Cortex` ou `%APPDATA%\Cortex` est un lien ou un volume monté ;
+- un téléchargement de pages Confluence est en cours ;
+- un outil d'IA a l'index ouvert.
+
+Le message dit quoi faire.
 
 Une réinitialisation arrête elle-même le service partagé Cortex. Si quelque chose
 le retient encore, rien n'est supprimé : fermez vos outils d'IA, lancez
-`cortex daemon stop --wait`, puis recommencez. En mode un serveur par client,
-fermez d'abord vos outils d'IA.
+`cortex daemon stop --wait`, puis recommencez.
 
 Si la réinitialisation ou la configuration échoue, une fenêtre de message dit
 pourquoi avant la dernière page : lisez-la avant de la fermer. Le journal de
@@ -298,16 +305,15 @@ Vos documents ne sont jamais supprimés.
 journaux, les pages Confluence téléchargées et le jeton Confluence enregistré.
 
 Il conserve les modèles téléchargés (`--include-models` les supprime) et vos
-propres fichiers, listés sous `Kept:`. Il ne supprime rien quand un fichier de
+propres fichiers, où qu'ils soient, listés sous `Kept:`. Il ne supprime rien quand un fichier de
 réglages est illisible.
 
 Quelque chose de Cortex peut rester : un lecteur non branché
 (`Cannot be reached:`), un index dans votre dossier de documents, un lien. Les
 réglages restent alors aussi, et chaque ligne dit comment finir :
 
-1. Rebranchez le lecteur, ou supprimez vous-même ce que la ligne nomme.
+1. Faites ce que la ligne indique.
 2. Relancez `cortex purge`.
 
-Déjà désinstallé ? Supprimez à la main `%APPDATA%\Cortex` et
-`%LOCALAPPDATA%\Cortex`. Vérifiez d'abord qu'aucun de vos documents ne s'y
-trouve.
+Déjà désinstallé ? Réinstallez Cortex, puis lancez `cortex purge` : la commande
+ne supprime que ce que Cortex a écrit.

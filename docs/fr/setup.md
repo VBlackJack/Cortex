@@ -62,8 +62,9 @@ cortex setup --yes --kb-path "D:\Documents"
 # Sauter la construction de l'index (utile sur poste a RAM contrainte)
 cortex setup --no-index
 
-# Reinitialiser explicitement config + index genere avant le setup
-cortex setup --reset --yes
+# Reinitialiser config + index genere, puis setup. La reinitialisation ne garde
+# pas le dossier actuel : le redonner
+cortex setup --reset --yes --kb-path "D:\Documents"
 
 # Cibler des clients precis
 cortex setup --clients claude-desktop,codex
