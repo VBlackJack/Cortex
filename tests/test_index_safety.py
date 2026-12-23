@@ -200,6 +200,8 @@ class _FakeStat:
     def __init__(self, tag: int, attributes: int) -> None:
         self.st_reparse_tag = tag
         self.st_file_attributes = attributes
+        self.st_size = 0
+        self.st_mtime_ns = 0
 
 
 class _FakeEntry:

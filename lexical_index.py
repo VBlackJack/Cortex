@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
 import sqlite3
 import unicodedata
@@ -34,7 +35,14 @@ from config import (
 )
 from index_metadata import read_only_uri as read_only_uri
 
+_LOG = logging.getLogger("cortex.lexical_index")
+
 LEXICAL_SCHEMA_VERSION = "3"
+# The primary SQLite codes of a file that cannot be used any more. A locked file or
+# a full disk must never be taken for one: the index would be destroyed.
+_DAMAGED_FILE_CODES = frozenset({sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT})
+_PRIMARY_RESULT_CODE_MASK = 0xFF
+_SIDECAR_SUFFIXES = ("-wal", "-shm")
 DEFAULT_LEXICAL_PATH = Path(CHROMA_PATH).parent / "lexical.db"
 _LEXICAL_BATCH_FLUSH_OPS = 100
 _TOKEN_PATTERN = re.compile(r"\w+", re.UNICODE)
@@ -188,8 +196,13 @@ class LexicalIndex:
     def _connect_write(self) -> sqlite3.Connection:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.path)
-        connection.execute("PRAGMA journal_mode = WAL")
-        connection.execute("PRAGMA foreign_keys = ON")
+        try:
+            connection.execute("PRAGMA journal_mode = WAL")
+            connection.execute("PRAGMA foreign_keys = ON")
+        except BaseException:
+            # A connection left open would forbid deleting a damaged file.
+            connection.close()
+            raise
         return connection
 
     @contextmanager
@@ -534,7 +547,32 @@ class LexicalIndex:
         connection.execute("COMMIT")
 
     def rebuild(self, collection: Any) -> None:
-        """Rebuild every table from Chroma atomically; a failure keeps the old tables."""
+        """Rebuild every table from Chroma atomically; a failure keeps the old tables.
+
+        A file that SQLite can no longer read is deleted and built again, once.
+        """
+        try:
+            self._rebuild_tables(collection)
+            return
+        except sqlite3.DatabaseError as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & _PRIMARY_RESULT_CODE_MASK
+            if code not in _DAMAGED_FILE_CODES:
+                raise
+            self._delete_damaged_file(exc)
+        self._rebuild_tables(collection)
+
+    def _delete_damaged_file(self, damage: sqlite3.DatabaseError) -> None:
+        _LOG.warning("lexical_index_damaged path=%s reason=%s", self.path, damage)
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError as exc:
+            # Another program holds it: its two companion files stay as they are.
+            _LOG.error("lexical_index_not_deleted path=%s reason=%s", self.path, exc)
+            raise damage from exc
+        for suffix in _SIDECAR_SUFFIXES:
+            self.path.with_name(self.path.name + suffix).unlink(missing_ok=True)
+
+    def _rebuild_tables(self, collection: Any) -> None:
         with (
             closing(self._connect_write()) as connection,
             self._explicit_transaction(connection),
@@ -615,11 +653,16 @@ def prepare_lexical_index(
     path: str | Path = DEFAULT_LEXICAL_PATH,
     *,
     source_ids: set[str] | None = None,
+    rebuild: bool = False,
 ) -> LexicalIndex:
-    """Return a synchronized index, rebuilding from Chroma when necessary."""
+    """Return a synchronized index, rebuilding from Chroma when necessary.
+
+    ``rebuild`` asks for it even when the ids match: the labels of the passages
+    may be out of date.
+    """
     index = LexicalIndex(path)
     resolved_source_ids = chroma_ids(collection) if source_ids is None else source_ids
-    ready = index.is_compatible()
+    ready = not rebuild and index.is_compatible()
     if ready:
         try:
             ready = index.count() == len(resolved_source_ids) and (

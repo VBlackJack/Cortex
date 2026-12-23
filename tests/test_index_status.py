@@ -44,7 +44,7 @@ from index_contract import CHUNKING_CONTRACT_VERSION
 from ingestion.constants import CONFIG_FILE_NAME, INGESTION_DIRECTORY_NAME
 from ingestion.models import CurrentGenerationPointer
 from ingestion.storage import IngestionStorage
-from tests.test_doctor import _checks, _context
+from tests.test_doctor import _checks, _context, _create_index
 from tests.test_sync_hash_aware import Collection, _chunks
 from user_config import load_user_config
 
@@ -99,6 +99,12 @@ def _note(folder: Path, name: str, body: str | None = None) -> Path:
     text = f"# {name}\n\n" + f"words about {name} " * 30 if body is None else body
     path.write_text(text, encoding="utf-8")
     return path
+
+
+def _vector_database(chroma: Path) -> None:
+    """Stand in for the vector database, which the fake collection never writes."""
+    if not (chroma / "chroma.sqlite3").exists():
+        _create_index(chroma)
 
 
 class _Installation:
@@ -166,6 +172,7 @@ class _Installation:
 
     def sync(self, section: str | None = None) -> Any:
         report = indexer.sync_report(section, verbose=False)
+        _vector_database(self.chroma)
         time.sleep(_CLOCK_STEP_SECONDS)
         return report
 
@@ -189,6 +196,11 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Installati
     made.note("knowledge/first.md")
     made.note("projects/second.md")
     return made
+
+
+def _rows(installation: _Installation) -> dict[str, index_record.SeenFile]:
+    with contextlib.closing(sqlite3.connect(installation.lexical)) as link:
+        return index_record.read_seen_files(link)
 
 
 def _counts(report: dict[str, Any]) -> tuple[int, int, int]:
@@ -295,9 +307,7 @@ def test_a_section_sync_does_not_refresh_the_other_sections(
     assert _counts(report) == (0, 1, 0)
     assert report["changes"]["samples"] == ["projects/second.md"]
     assert report["last_update"]["section"] == "knowledge"
-    record = index_record.load_record(installation.lexical)
-    assert record.last_update is not None
-    assert record.last_update["without_content"] == {"projects/empty.md": "empty"}
+    assert _rows(installation)["projects/empty.md"].outcome == "empty"
 
 
 def test_a_whole_folder_index_compares_every_file(
@@ -567,6 +577,7 @@ def test_another_embedding_requires_a_rebuild(installation: _Installation) -> No
 
 
 def test_an_older_index_is_counted_without_listing_it(installation: _Installation) -> None:
+    _vector_database(installation.chroma)
     installation.lexical.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.closing(sqlite3.connect(installation.lexical)) as link, link:
         link.execute("CREATE VIRTUAL TABLE chunks USING fts5(id UNINDEXED, path UNINDEXED, text)")

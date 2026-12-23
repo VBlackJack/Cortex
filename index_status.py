@@ -15,7 +15,8 @@
 
 Nothing is opened for writing and neither the vector database nor a model is loaded:
 the answer comes from the lexical index, the record of the last sync and one walk of
-the folder, so that it takes about a second.
+the folder, so that it takes about a second. The vector database file is only asked
+with one SQL query whether it still holds a passage.
 """
 
 from __future__ import annotations
@@ -36,21 +37,29 @@ from _version import __version__
 from daemon_client import configuration_fingerprint as service_fingerprint
 from index_contract import (
     CHUNKING_CONTRACT_VERSION,
+    COLLECTION_NAME,
     ROOT_SECTION,
     build_embedding_fingerprint,
     classify_index_domain,
     is_attested_fastembed_migration,
 )
-from index_metadata import read_only_uri
+from index_metadata import find_collection_id, open_read_only, read_only_uri
 from index_record import (
     EMBEDDING_KEYS,
+    INDEXED_OUTCOME,
     LEXICAL_FILE_NAME,
+    SEEN_TABLE,
     SOURCE_SUFFIXES,
+    UNREADABLE_OUTCOME,
     IndexRecord,
+    SeenFile,
     configuration_fingerprint,
+    is_recorded_folder,
+    is_under,
     is_usable,
     parse_time,
     read_record,
+    read_seen_files,
 )
 from section_roots import locate_section
 from source_walk import walk_source_files
@@ -84,8 +93,6 @@ _VECTOR_PDF_SUFFIX = ".pdf"
 _INGESTION_VARIABLE_PREFIX = "CORTEX_INGESTION_"
 _INGESTION_CONFIG_NAME = "ingestion.toml"
 _INGESTION_DIRECTORY_NAME = "ingestion"
-# The only reason for a file without content that means it could not be read.
-_UNREADABLE_REASON = "extraction_failed"
 
 
 @dataclass(frozen=True)
@@ -99,6 +106,8 @@ class _Index:
     vault_paths: frozenset[str] | None = None
     record: IndexRecord = field(default_factory=IndexRecord)
     chunking_version: str | None = None
+    # One row for each file the last syncs saw.
+    seen: Mapping[str, SeenFile] = field(default_factory=dict)
 
 
 @dataclass
@@ -106,9 +115,11 @@ class _Walk:
     """What one walk of the sources found, filled as it goes."""
 
     root_exists: bool = False
-    # Logical path of each source file -> the later of its two file times.
-    files: dict[str, float] = field(default_factory=dict)
+    # Logical path of each source file -> its size and modification time (ns).
+    files: dict[str, tuple[int, int]] = field(default_factory=dict)
     unreadable: list[str] = field(default_factory=list)
+    # Hidden system folders that refused the listing.
+    silent: list[str] = field(default_factory=list)
     missing_sections: list[str] = field(default_factory=list)
     complete: bool = False
 
@@ -172,6 +183,33 @@ def _sample_chunking_version(connection: sqlite3.Connection) -> str | None:
     return parts[2] if len(parts) == 4 else None
 
 
+def _vectors_are_gone(chroma_path: Path) -> bool:
+    """True when the vector database holds no passage of the collection.
+
+    A database that cannot be read now (an update is writing, it is damaged) is
+    not taken for an empty one: the word index then keeps its answer.
+    """
+    sqlite_path = chroma_path / _CHROMA_SQLITE_NAME
+    if not sqlite_path.is_file():
+        return True
+    try:
+        with closing(open_read_only(sqlite_path)) as link:
+            if "collections" not in _tables(link):
+                return True
+            collection_id = find_collection_id(link, COLLECTION_NAME)
+            if collection_id is None:
+                return True
+            passage = link.execute(
+                "SELECT 1 FROM embeddings e JOIN segments s ON s.id = e.segment_id "
+                "WHERE s.collection = ? AND s.scope = 'METADATA' LIMIT 1",
+                (collection_id,),
+            ).fetchone()
+            return passage is None
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning("vector_index_unreadable reason=%s", exc)
+        return False
+
+
 def _read_index(chroma_path: Path) -> _Index:
     lexical_path = chroma_path.parent / LEXICAL_FILE_NAME
     if not lexical_path.is_file():
@@ -181,6 +219,9 @@ def _read_index(chroma_path: Path) -> _Index:
         with closing(sqlite3.connect(uri, uri=True, timeout=_SQLITE_TIMEOUT_SECONDS)) as link:
             tables = _tables(link)
             passages = int(link.execute("SELECT COUNT(*) FROM chunks_docsize").fetchone()[0])
+            # The word index of a deleted or emptied vector index answers nothing.
+            if passages and _vectors_are_gone(chroma_path):
+                return _Index()
             documents: int | None = None
             vault: frozenset[str] | None = None
             # An older index has no path table, and listing its paths takes too long.
@@ -193,6 +234,7 @@ def _read_index(chroma_path: Path) -> _Index:
                 vault_paths=vault,
                 record=read_record(link),
                 chunking_version=_sample_chunking_version(link),
+                seen=read_seen_files(link) if SEEN_TABLE in tables else {},
             )
     except (OSError, sqlite3.Error, ValueError) as exc:
         _LOG.warning("index_unreadable reason=%s", exc)
@@ -213,7 +255,7 @@ def _walk_section(
     from chunker_utils import is_excluded_path
 
     location = locate_section(Path(str(config.kb_path)), name, config.section_roots)
-    if not location.directory.is_dir():
+    if not os.path.isdir(location.directory):
         walk.missing_sections.append(name)
         return
 
@@ -231,6 +273,9 @@ def _walk_section(
     walk.unreadable.extend(
         PurePosixPath(location.logical_path(folder)).as_posix() for folder in found.unreadable
     )
+    walk.silent.extend(
+        PurePosixPath(location.logical_path(folder)).as_posix() for folder in found.silent
+    )
     # Computed once a folder: doing it for every file costs as much as the walk.
     folders: dict[Path, str] = {}
     for path in found.files:
@@ -242,12 +287,11 @@ def _walk_section(
         logical = PurePosixPath(folder, path.name).as_posix()
         if excluded(logical):
             continue
-        try:
-            status = path.stat()
-        except OSError:
+        listed = found.stats.get(path)
+        if listed is None:
             walk.unreadable.append(logical)
             continue
-        walk.files[logical] = max(status.st_mtime, status.st_ctime)
+        walk.files[logical] = listed
 
 
 def _walk_sources(config: CortexUserConfig, budget: float) -> _Walk:
@@ -263,7 +307,7 @@ def _walk_sources(config: CortexUserConfig, budget: float) -> _Walk:
         return stopped.is_set()
 
     def run() -> None:
-        walk.root_exists = Path(str(config.kb_path)).is_dir()
+        walk.root_exists = os.path.isdir(str(config.kb_path))
         if not walk.root_exists:
             return
         for name in _section_names(config):
@@ -280,6 +324,7 @@ def _walk_sources(config: CortexUserConfig, budget: float) -> _Walk:
         root_exists=walk.root_exists,
         files=dict(walk.files),
         unreadable=sorted(walk.unreadable),
+        silent=sorted(walk.silent),
         missing_sections=list(walk.missing_sections),
         complete=walk.complete and not thread.is_alive(),
     )
@@ -296,21 +341,42 @@ def _section_of(path: str, config: CortexUserConfig) -> str | None:
     return head if separator and head in config.included_sections else None
 
 
-def _is_under(path: str, folders: list[str]) -> bool:
-    return any(
-        folder == "." or path == folder or path.startswith(f"{folder}/") for folder in folders
+def _is_to_update(
+    listed: tuple[int, int], row: SeenFile, in_index: bool, check_chunking: bool
+) -> bool:
+    """True when a file is not, or no longer, what its row says was processed."""
+    return (
+        listed != (row.size, row.mtime_ns)
+        or (check_chunking and row.chunking != CHUNKING_CONTRACT_VERSION)
+        # Its passages were lost since: the vector index was deleted, for one.
+        or (row.outcome == INDEXED_OUTCOME and not in_index)
     )
 
 
-def _without_content(record: IndexRecord) -> dict[str, str]:
-    stored = record.last_update.get("without_content") if record.last_update else None
-    return stored if isinstance(stored, dict) else {}
-
-
-def _changed_since(mtime: float, path: str, config: CortexUserConfig, record: IndexRecord) -> bool:
-    """True when a file is newer than the last usable run of its section."""
-    started = parse_time(record.sections.get(_section_of(path, config) or ""))
-    return started is not None and mtime > started.timestamp()
+def _compare_files(
+    config: CortexUserConfig, index: _Index, walk: _Walk, indexed: set[str]
+) -> tuple[list[str], list[str], bool]:
+    """Return the added and modified files, and whether one could not be compared."""
+    last = index.record.last_update
+    # A record of another chunking already asks to index everything again.
+    check_chunking = last is not None and last.get("chunking_version") == CHUNKING_CONTRACT_VERSION
+    added: list[str] = []
+    modified: list[str] = []
+    unverified = False
+    for path, listed in walk.files.items():
+        row = index.seen.get(path)
+        in_index = path in indexed
+        if row is not None:
+            if _is_to_update(listed, row, in_index, check_chunking):
+                known = in_index or row.outcome == INDEXED_OUTCOME
+                (modified if known else added).append(path)
+        elif not in_index:
+            added.append(path)
+        elif _section_of(path, config) in index.record.sections:
+            modified.append(path)
+        else:
+            unverified = True
+    return added, modified, unverified
 
 
 def _compare(config: CortexUserConfig, index: _Index, walk: _Walk) -> _Changes | None:
@@ -319,18 +385,7 @@ def _compare(config: CortexUserConfig, index: _Index, walk: _Walk) -> _Changes |
     indexed = {
         path for path in index.vault_paths or () if _section_of(path, config) is not None
     }
-    skipped = _without_content(index.record)
-    added = [
-        path
-        for path, mtime in walk.files.items()
-        if path not in indexed
-        and (path not in skipped or _changed_since(mtime, path, config, index.record))
-    ]
-    modified = [
-        path
-        for path, mtime in walk.files.items()
-        if path in indexed and _changed_since(mtime, path, config, index.record)
-    ]
+    added, modified, unverified = _compare_files(config, index, walk, indexed)
     absent = [path for path in indexed if path not in walk.files]
     # The rule of the sync: a drive that is not mounted often shows as an empty
     # folder, so a whole folder that vanishes at once keeps what was indexed.
@@ -340,16 +395,18 @@ def _compare(config: CortexUserConfig, index: _Index, walk: _Walk) -> _Changes |
         and not walk.files
         and not walk.unreadable
         and indexed
+        and is_recorded_folder(index.record, str(config.kb_path))
     )
     # A path that could not be looked at is not known to be gone.
-    hidden = [
+    unseen = [*walk.unreadable, *walk.silent]
+    hidden = {
         path
         for path in absent
         if emptied
-        or _is_under(path, walk.unreadable)
+        or is_under(path, unseen)
         or _section_of(path, config) in walk.missing_sections
-    ]
-    removed = [path for path in absent if path not in set(hidden)] if walk.complete else []
+    }
+    removed = [path for path in absent if path not in hidden] if walk.complete else []
     uncovered = index.record.last_update is not None and any(
         _section_of(path, config) not in index.record.sections for path in indexed
     )
@@ -357,23 +414,29 @@ def _compare(config: CortexUserConfig, index: _Index, walk: _Walk) -> _Changes |
         added=sorted(added),
         modified=sorted(modified),
         removed=sorted(removed),
-        unverified=bool(hidden) or uncovered,
+        unverified=unverified or bool(hidden) or uncovered,
         folder_emptied=emptied,
     )
 
 
-def _unreadable(config: CortexUserConfig, index: _Index, walk: _Walk) -> list[str]:
-    """Return the locations and files that could not be read."""
-    skipped = _without_content(index.record)
+def _unreadable(index: _Index, walk: _Walk) -> list[str]:
+    """Return the locations and files that could not be read.
+
+    A file that is still indexed is listed too: the search gives its previous text.
+    """
     indexed = index.vault_paths or frozenset()
     files = [
         path
-        for path, mtime in walk.files.items()
-        if path not in indexed
-        and skipped.get(path) == _UNREADABLE_REASON
-        and not _changed_since(mtime, path, config, index.record)
+        for path, listed in walk.files.items()
+        if (row := index.seen.get(path)) is not None
+        and row.outcome == UNREADABLE_OUTCOME
+        and listed == (row.size, row.mtime_ns)
     ]
-    return sorted({*walk.unreadable, *files})
+    # A silent folder is only worth naming when documents came from it.
+    silent = [
+        folder for folder in walk.silent if any(is_under(path, [folder]) for path in indexed)
+    ]
+    return sorted({*walk.unreadable, *silent, *files})
 
 
 def _runtime_embedding() -> dict[str, str] | None:
@@ -628,7 +691,7 @@ def _describe_sources(
             "removed": len(changes.removed),
             "samples": samples[:SAMPLE_LIMIT],
         }
-    unreadable = _unreadable(config, index, walk)
+    unreadable = _unreadable(index, walk)
     report["unreadable"] = {"count": len(unreadable), "samples": unreadable[:SAMPLE_LIMIT]}
     report["sections_missing"] = walk.missing_sections
     reasons = _rebuild_reasons(index)
@@ -730,10 +793,15 @@ def _rebuild_sentence(rebuild: Mapping[str, Any]) -> str:
     return f"The index must be rebuilt: {documents} will be indexed again."
 
 
-def _unknown_sentence(report: Mapping[str, Any]) -> str:
+def walk_was_cut(report: Mapping[str, Any]) -> bool:
+    """True when the folder could not be walked to the end in the time allowed."""
     changes = report["changes"]
-    if changes is not None and not changes["complete"]:
-        reason = "the folder took too long to read"
+    return changes is not None and not changes["complete"]
+
+
+def _unknown_sentence(report: Mapping[str, Any]) -> str:
+    if walk_was_cut(report):
+        reason = "the folder answers too slowly to be checked now"
     elif folder_emptied(report):
         reason = "the folder is empty, and what was indexed from it is kept"
     elif report["sections_missing"] or report["unreadable"]["count"]:
@@ -786,4 +854,5 @@ __all__ = [
     "folder_emptied",
     "headline",
     "notice_sentence",
+    "walk_was_cut",
 ]

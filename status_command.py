@@ -31,11 +31,16 @@ from index_status import (
     folder_emptied,
     headline,
     notice_sentence,
+    walk_was_cut,
 )
 
 _NEXT_SYNC = "Next: cortex sync"
 _NEXT_REBUILD = "Next: cortex sync, which explains how to rebuild the index"
 _NEXT_SETUP = "Next: cortex setup"
+_PREVIOUS_TEXT = (
+    "Text indexed from them before can still be found. "
+    "Once they can be opened, run: cortex sync"
+)
 _ORIGINS = {
     "environment": "from the CORTEX_KB_PATH variable",
     "config": "from the configuration file",
@@ -64,8 +69,11 @@ def _next_step(report: Mapping[str, Any]) -> str | None:
         return _NEXT_SETUP
     if state == "rebuild_required" and "embedding" in report["rebuild"]["reasons"]:
         return _NEXT_REBUILD
-    # A sync cannot settle an emptied folder: it keeps what was indexed.
-    if report["update_in_progress"] or (state == "unknown" and folder_emptied(report)):
+    # A sync cannot settle an emptied folder, which keeps what was indexed, nor a
+    # folder that answers too slowly to be checked.
+    if report["update_in_progress"] or (
+        state == "unknown" and (folder_emptied(report) or walk_was_cut(report))
+    ):
         return None
     return _NEXT_SYNC if state in {"outdated", "never", "rebuild_required", "unknown"} else None
 
@@ -94,6 +102,7 @@ def render_text(report: Mapping[str, Any]) -> str:
         lines.append(
             f"Could not be read ({unreadable['count']}): {', '.join(unreadable['samples'])}"
         )
+        lines.append(_PREVIOUS_TEXT)
     # The first line already says that the folder is empty.
     lines.extend(
         notice_sentence(notice)

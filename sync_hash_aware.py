@@ -18,6 +18,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -44,6 +45,13 @@ from config import (
     VAULT_SOURCE_KIND,
 )
 from index_contract import INGESTION_DOMAIN, classify_index_domain
+from index_record import (
+    INDEXED_OUTCOME,
+    ROOT_LOGICAL_PATH,
+    UNREADABLE_OUTCOME,
+    SeenSources,
+    is_under,
+)
 from ingestion.constants import DOCUMENTS_DIRECTORY_NAME
 from ingestion.storage import IngestionStorage, IngestionStorageError
 from lexical_index import LexicalIndex
@@ -61,7 +69,6 @@ _LOG = logging.getLogger("cortex.sync")
 _UPSERT_BATCH_SIZE = 100
 _DELETE_BATCH_SIZE = 500
 _GET_BATCH_SIZE = 500
-_ROOT_LOGICAL_PATH = "."
 _PAGE_SIZE = 5_000
 # What reading stored vectors can raise, from Chroma or from a malformed page.
 _VECTOR_READ_ERRORS = (ChromaError, OSError, RuntimeError, ValueError, KeyError, TypeError)
@@ -546,11 +553,13 @@ def sync_section_report(
     errors: list[SyncError],
     progress: ProgressCallback | None = None,
     preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
-    without_content: dict[str, str] | None = None,
+    seen: SeenSources | None = None,
+    protect_emptied: bool = True,
 ) -> dict[str, int]:
     """Reconcile one section and append structured error samples.
 
-    ``without_content`` receives the reason of each file that gives no passage.
+    ``seen`` receives what became of each file and what could not be looked at.
+    ``protect_emptied`` keeps the index of a whole folder that shows no file.
     """
     with chroma_write_lock():
         return _sync_section_locked(
@@ -563,7 +572,8 @@ def sync_section_report(
             errors=errors,
             progress=progress,
             preloaded_existing=preloaded_existing,
-            without_content=without_content,
+            seen=seen,
+            protect_emptied=protect_emptied,
         )
 
 
@@ -656,7 +666,7 @@ def _sync_ingestion_documents_locked_report(
         return stats, None
 
     documents_root = storage.generation_path(generation_id) / DOCUMENTS_DIRECTORY_NAME
-    if not documents_root.is_dir():
+    if not os.path.isdir(documents_root):
         stats["errors"] += 1
         _LOG.error(
             "ingestion_documents_unavailable source_kind=%s generation_id=%s path=%s; "
@@ -733,7 +743,8 @@ def _sync_section_locked(
     *,
     section_roots: Mapping[str, str] | None = None,
     preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
-    without_content: dict[str, str] | None = None,
+    seen: SeenSources | None = None,
+    protect_emptied: bool = True,
 ) -> dict[str, int]:
     """Reconcile live, excluded and removed paths for one section.
 
@@ -746,7 +757,8 @@ def _sync_section_locked(
         root, section, SECTION_ROOTS if section_roots is None else section_roots
     )
     section_root = location.directory
-    if not section_root.is_dir():
+    if not os.path.isdir(section_root):
+        _note_uncovered(seen, section)
         stats["errors"] += 1
         _LOG.error(
             "section_unavailable section=%s path=%s; preserving indexed content",
@@ -765,6 +777,8 @@ def _sync_section_locked(
         return is_excluded_path(Path(location.logical_path(folder)) / "_probe")
 
     walk = walk_source_files(section_root, frozenset(CHUNKERS), prune=_is_pruned)
+    if seen is not None and section_root in walk.unreadable:
+        seen.uncovered_sections.add(section)
     return _sync_files_locked(
         collection,
         root=location.base,
@@ -772,6 +786,8 @@ def _sync_section_locked(
         section=section,
         files=sorted(walk.files),
         unreadable_folders=sorted(walk.unreadable),
+        silent_folders=sorted(walk.silent),
+        listed=walk.stats,
         location=location,
         source_kind=None,
         checkpoint=checkpoint,
@@ -782,8 +798,17 @@ def _sync_section_locked(
         errors=errors,
         progress=progress,
         preloaded_existing=preloaded_existing,
-        without_content=without_content,
+        seen=seen,
+        protect_emptied=protect_emptied,
     )
+
+
+def _note_uncovered(seen: SeenSources | None, section: str) -> None:
+    """Note that nothing under one section could be looked at."""
+    if seen is None:
+        return
+    seen.uncovered_sections.add(section)
+    seen.unseen_folders.append(ROOT_LOGICAL_PATH if section == ROOT_SECTION else section)
 
 
 def _rebase_chunks(
@@ -808,16 +833,6 @@ def _rebase_chunks(
         chunk["id"] = (
             f"{rel_path}::{file_content_hash}::{CHUNKING_CONTRACT_VERSION}::{chunk_index}"
         )
-
-
-def _is_under(rel_path: str, folders: list[str]) -> bool:
-    """True when a logical path is one of ``folders`` or lies inside one."""
-    return any(
-        folder == _ROOT_LOGICAL_PATH
-        or rel_path == folder
-        or rel_path.startswith(f"{folder}/")
-        for folder in folders
-    )
 
 
 def _logical_folder(location: SectionLocation, folder: Path) -> str:
@@ -878,6 +893,22 @@ def _report_empty_vault(
     )
 
 
+def _is_emptied_folder(
+    section: str,
+    eligible_paths: set[str],
+    unreadable_paths: list[str],
+    existing: Mapping[str, object],
+) -> bool:
+    """True when a whole knowledge base shows no file while some are indexed.
+
+    A drive that is not mounted often shows as an empty folder: a folder that
+    vanishes at once is not taken as a deletion.
+    """
+    return bool(
+        section == ROOT_SECTION and not eligible_paths and not unreadable_paths and existing
+    )
+
+
 def _reconcile_absent_paths(
     collection: Any,
     existing: dict[str, tuple[list[str], list[dict[str, Any]]]],
@@ -895,7 +926,7 @@ def _reconcile_absent_paths(
     A path under an unreadable folder is not known to be gone: it is kept.
     """
     for rel_path in sorted(set(existing) - eligible_paths):
-        if _is_under(rel_path, unreadable_paths):
+        if is_under(rel_path, unreadable_paths):
             continue
         old_ids, old_metadata = existing[rel_path]
         try:
@@ -1085,13 +1116,14 @@ def _sync_single_file(
     checkpoint: SyncCheckpoint | None,
     stats: dict[str, int],
     errors: list[SyncError] | None,
-    without_content: dict[str, str] | None = None,
-) -> None:
+    section_folder: Path | None = None,
+) -> str | None:
+    """Publish one file and return what became of it, None when it was not looked at."""
     if _can_skip_before_chunking(
         path, rel_path, section, source_kind, old_ids, old_metadata
     ):
         stats["skipped_files"] += 1
-        return
+        return INDEXED_OUTCOME
     result = CHUNKERS[path.suffix.lower()](path)
     if result.status == "ok":
         try:
@@ -1117,10 +1149,7 @@ def _sync_single_file(
             stats=stats,
             errors=errors,
         )
-        return
-    if without_content is not None:
-        empty = result.status in {"empty", "too_large"}
-        without_content[rel_path] = result.status if empty else "extraction_failed"
+        return INDEXED_OUTCOME
     if result.status in {"empty", "too_large"}:
         _remove_non_indexable_file(
             collection,
@@ -1134,7 +1163,7 @@ def _sync_single_file(
             stats=stats,
             errors=errors,
         )
-        return
+        return result.status
     stats["errors"] += 1
     _LOG.error(
         "file_chunk_error path=%s status=%s reason=%s",
@@ -1148,6 +1177,50 @@ def _sync_single_file(
         phase="extract",
         path=rel_path,
     )
+    # A folder that went away during the run gives read errors for every file left:
+    # the folder is only tested after one.
+    lost = (
+        result.status == "read_error"
+        and section_folder is not None
+        and not os.path.isdir(section_folder)
+    )
+    return None if lost else UNREADABLE_OUTCOME
+
+
+def _note_seen(
+    seen: SeenSources,
+    rel_path: str,
+    listed: tuple[int, int] | None,
+    outcome: str | None,
+    section: str,
+) -> None:
+    """Keep what one file was in the listing and what became of it."""
+    if outcome is None:
+        seen.uncovered_sections.add(section)
+    if outcome is None or listed is None:
+        seen.unseen_paths.add(rel_path)
+        return
+    seen.files[rel_path] = (*listed, outcome)
+
+
+def _unseen_folders(
+    seen: SeenSources | None,
+    location: SectionLocation | None,
+    unreadable_paths: list[str],
+    silent_folders: list[Path],
+) -> list[str]:
+    """Return the logical paths of the silent folders, noting all that was not listed.
+
+    A silent refusal is not an error, but what is under it is not known to be gone.
+    """
+    silent_paths = (
+        [_logical_folder(location, folder) for folder in silent_folders]
+        if location is not None
+        else []
+    )
+    if seen is not None:
+        seen.unseen_folders.extend([*unreadable_paths, *silent_paths])
+    return silent_paths
 
 
 def _sync_files_locked(
@@ -1169,7 +1242,10 @@ def _sync_files_locked(
     preloaded_existing: dict[str, tuple[list[str], list[dict[str, Any]]]] | None = None,
     unreadable_folders: list[Path] | None = None,
     location: SectionLocation | None = None,
-    without_content: dict[str, str] | None = None,
+    silent_folders: list[Path] | None = None,
+    listed: Mapping[Path, tuple[int, int]] | None = None,
+    seen: SeenSources | None = None,
+    protect_emptied: bool = True,
 ) -> dict[str, int]:
     """Reconcile an explicit immutable file set for one ownership domain.
 
@@ -1190,6 +1266,7 @@ def _sync_files_locked(
     unreadable_paths = _report_unreadable_folders(
         location, unreadable_folders or [], section=section, stats=stats, errors=errors
     )
+    silent_paths = _unseen_folders(seen, location, unreadable_paths, silent_folders or [])
 
     if verbose:
         _LOG.info(
@@ -1213,7 +1290,7 @@ def _sync_files_locked(
                 continue
             eligible_paths.add(rel_path)
             old_ids, old_metadata = existing.get(rel_path, ([], []))
-            _sync_single_file(
+            outcome = _sync_single_file(
                 collection,
                 path,
                 rel_path,
@@ -1226,29 +1303,28 @@ def _sync_files_locked(
                 checkpoint=checkpoint,
                 stats=stats,
                 errors=errors,
-                without_content=without_content,
+                section_folder=None if location is None else location.directory,
             )
+            if seen is not None:
+                _note_seen(seen, rel_path, (listed or {}).get(path), outcome, section)
 
         if progress is not None:
             progress(total_files, total_files)
 
-        # A drive that is not mounted often shows as an empty folder: a whole
-        # knowledge base that vanishes at once is not taken as a deletion.
         if (
-            location is not None
-            and section == ROOT_SECTION
-            and not eligible_paths
-            and not unreadable_paths
-            and existing
+            protect_emptied
+            and location is not None
+            and _is_emptied_folder(section, eligible_paths, unreadable_paths, existing)
         ):
             _report_empty_vault(location, len(existing), stats=stats, errors=errors)
+            _note_uncovered(seen, section)
             return
 
         _reconcile_absent_paths(
             collection,
             existing,
             eligible_paths,
-            unreadable_paths=unreadable_paths,
+            unreadable_paths=[*unreadable_paths, *silent_paths],
             source_kind=source_kind,
             lexical_index=lexical_index,
             checkpoint=checkpoint,

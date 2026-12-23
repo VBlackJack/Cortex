@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 import stat
 from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 # Windows reparse tag of a junction. The stat module defines it only on Windows.
@@ -39,6 +39,10 @@ class SourceWalk:
 
     files: list[Path]
     unreadable: list[Path]
+    # Size and modification time (ns) of each file, as its folder listed them.
+    stats: dict[Path, tuple[int, int]] = field(default_factory=dict)
+    # Hidden system folders that refused the listing: not an error, but not seen.
+    silent: list[Path] = field(default_factory=list)
 
 
 def _normalized_real_path(path: str | Path) -> str:
@@ -67,10 +71,15 @@ def walk_source_files(
     to a folder of its own chain. A folder for which ``prune`` returns True is not
     entered, so an unreadable one is not reported either. A location that cannot be
     listed or typed is reported and the walk goes on; a hidden system folder that
-    cannot be listed is skipped without a report.
+    cannot be listed is not reported in ``unreadable`` but in ``silent``.
+
+    Size and date come from the listing itself, so that two walks can only differ
+    when a file changed; a symbolic link gives those of its target.
     """
     files: list[Path] = []
     unreadable: list[Path] = []
+    stats: dict[Path, tuple[int, int]] = {}
+    silent_folders: list[Path] = []
     # Each entry: the folder, its ancestors up to the base, and whether a refusal
     # to list it is expected.
     pending: list[tuple[Path, list[Path], bool]] = [(base, [], False)]
@@ -79,8 +88,7 @@ def walk_source_files(
         try:
             iterator = os.scandir(directory)
         except OSError:
-            if not silent:
-                unreadable.append(directory)
+            (silent_folders if silent else unreadable).append(directory)
             continue
         chain = [*ancestors, directory]
         try:
@@ -103,12 +111,15 @@ def walk_source_files(
                             )
                             pending.append((folder, chain, protected))
                         elif entry.is_file() and Path(entry.name).suffix.lower() in suffixes:
-                            files.append(Path(entry.path))
+                            listed = Path(entry.path)
+                            files.append(listed)
+                            status = entry.stat()
+                            stats[listed] = (status.st_size, status.st_mtime_ns)
                     except OSError:
                         unreadable.append(Path(entry.path))
         except OSError:
             unreadable.append(directory)
-    return SourceWalk(files=files, unreadable=unreadable)
+    return SourceWalk(files=files, unreadable=unreadable, stats=stats, silent=silent_folders)
 
 
 __all__ = ["SourceWalk", "walk_source_files"]

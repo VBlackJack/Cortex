@@ -264,9 +264,13 @@ def chunk_markdown_file(file_path: Path) -> ChunkResult:
         else content_hash
     )
     captured_at = datetime.now(UTC)
-    file_modified_at = normalize_rfc3339(
-        datetime.fromtimestamp(source_stat.st_mtime, UTC)
-    )
+    try:
+        file_modified_at = normalize_rfc3339(
+            datetime.fromtimestamp(source_stat.st_mtime, UTC)
+        )
+    except (OSError, OverflowError, ValueError):
+        # A date Python refuses (1601, for one) leaves the file without a date.
+        file_modified_at = None
     contract = build_contract_metadata(
         frontmatter,
         default_source_kind="note",

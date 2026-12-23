@@ -14,8 +14,9 @@
 """The record a sync leaves in the index: when it ran, what it covered, what it skipped.
 
 The record lives in the ``meta`` table of the lexical index, so it is dropped with
-the index it describes. It is written by the sync and read by ``cortex status``.
-Writing it never fails a sync.
+the index it describes. Beside it, ``seen_files`` holds one row for each file the
+sync saw: what the next comparison compares with. Both are written by the sync and
+read by ``cortex status``. Writing them never fails a sync.
 
 Standard library only.
 """
@@ -27,7 +28,7 @@ import json
 import logging
 import os
 import sqlite3
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -42,15 +43,26 @@ RECORD_VERSION = 1
 LAST_UPDATE_KEY = "last_update"
 SECTIONS_KEY = "sections"
 ATTEMPT_KEY = "attempt_started_at"
+SEEN_TABLE = "seen_files"
+# The outcome of a file whose passages are in the index; any other says why not.
+INDEXED_OUTCOME = "indexed"
+# The only outcome of a file without content that means it could not be read.
+UNREADABLE_OUTCOME = "extraction_failed"
+# The logical path of the knowledge base itself.
+ROOT_LOGICAL_PATH = "."
 LEXICAL_FILE_NAME = "lexical.db"
 # The files a sync indexes, and so the files a comparison looks at.
 SOURCE_SUFFIXES = frozenset({".md", ".pdf"})
 EMBEDDING_KEYS = ("embedding_model", "fastembed_version", "pooling")
-WITHOUT_CONTENT_LIMIT = 5_000
 # A run with one of these recommendations left the index behind its sources.
 _UNFINISHED_RECOMMENDATIONS = frozenset({"retry_sync", "repair_lexical"})
 _SQLITE_TIMEOUT_SECONDS = 5.0
 _ERRORS = (sqlite3.Error, OSError, ValueError, TypeError)
+_CREATE_SEEN_TABLE = (
+    f"CREATE TABLE IF NOT EXISTS {SEEN_TABLE} ("
+    "path TEXT PRIMARY KEY NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, "
+    "outcome TEXT NOT NULL, chunking TEXT NOT NULL) WITHOUT ROWID"
+)
 
 
 @dataclass(frozen=True)
@@ -60,6 +72,42 @@ class IndexRecord:
     last_update: dict[str, Any] | None = None
     sections: dict[str, str] = field(default_factory=dict)
     attempt_started_at: str | None = None
+
+
+@dataclass(frozen=True)
+class SeenFile:
+    """A file as the listing showed it before the sync read it, and what came of it."""
+
+    size: int
+    mtime_ns: int
+    outcome: str
+    # The chunking version with which the file was last processed.
+    chunking: str
+
+
+@dataclass
+class SeenSources:
+    """What one sync looked at, filled as it goes. Paths are logical paths."""
+
+    # Path of each file handled -> (size, mtime_ns, outcome).
+    files: dict[str, tuple[int, int, str]] = field(default_factory=dict)
+    # Folders that could not be looked at, and everything under them.
+    unseen_folders: list[str] = field(default_factory=list)
+    # Single files that could not be looked at; a set, since a lost share gives thousands.
+    unseen_paths: set[str] = field(default_factory=set)
+    # Sections that were not covered by this run.
+    uncovered_sections: set[str] = field(default_factory=set)
+
+    def could_not_see(self, path: str) -> bool:
+        return path in self.unseen_paths or is_under(path, self.unseen_folders)
+
+
+def is_under(path: str, folders: Sequence[str]) -> bool:
+    """True when a logical path is one of ``folders`` or lies inside one."""
+    return any(
+        folder == ROOT_LOGICAL_PATH or path == folder or path.startswith(f"{folder}/")
+        for folder in folders
+    )
 
 
 @dataclass(frozen=True)
@@ -74,8 +122,10 @@ class UpdateRun:
     chunking_version: str
     embedding: Mapping[str, str]
     configuration: str
+    # The generation of collected pages this run indexed without an error, else None.
     ingestion_generation: str | None
-    without_content: Mapping[str, str]
+    folder: str
+    seen: SeenSources
 
 
 def utc_now() -> str:
@@ -96,6 +146,12 @@ def parse_time(value: object) -> datetime | None:
 
 def _folder(path: str) -> str:
     return os.path.normcase(os.path.normpath(path))
+
+
+def is_recorded_folder(record: IndexRecord, kb_path: str) -> bool:
+    """True when ``kb_path`` is the folder of the record, or when it records none."""
+    stored = record.last_update.get("folder") if record.last_update else None
+    return not isinstance(stored, str) or _folder(stored) == _folder(kb_path)
 
 
 def configuration_fingerprint(
@@ -170,14 +226,56 @@ def load_record(path: Path) -> IndexRecord:
         return IndexRecord()
 
 
-def _store(path: Path, values: Mapping[str, object]) -> None:
+def read_seen_files(connection: sqlite3.Connection) -> dict[str, SeenFile]:
+    """Read every row of the files seen. The table must exist.
+
+    Kept apart from ``read_record``, which every search calls.
+    """
+    rows = connection.execute(
+        f"SELECT path, size, mtime_ns, outcome, chunking FROM {SEEN_TABLE}"
+    )
+    return {str(row[0]): SeenFile(*row[1:]) for row in rows}
+
+
+@dataclass(frozen=True)
+class _SeenChange:
+    """The rows one usable run replaces, within its scope."""
+
+    seen: SeenSources
+    chunking_version: str
+    # The path prefix of the section of a section run, empty for a complete run.
+    prefix: str
+    # False when the settings changed: what was not seen must then be indexed again.
+    keep_unseen: bool
+
+    def apply(self, link: sqlite3.Connection) -> None:
+        gone = [
+            (path,)
+            for (path,) in link.execute(f"SELECT path FROM {SEEN_TABLE}")
+            if path.startswith(self.prefix)
+            and path not in self.seen.files
+            and not (self.keep_unseen and self.seen.could_not_see(path))
+        ]
+        link.executemany(f"DELETE FROM {SEEN_TABLE} WHERE path = ?", gone)
+        link.executemany(
+            f"INSERT OR REPLACE INTO {SEEN_TABLE} VALUES (?, ?, ?, ?, ?)",
+            [(path, *values, self.chunking_version) for path, values in self.seen.files.items()],
+        )
+
+
+def _store(path: Path, values: Mapping[str, object], change: _SeenChange | None = None) -> None:
     # mode=rw: a record never creates an index, it only describes an existing one.
     uri = read_only_uri(path, mode="rw")
-    with closing(sqlite3.connect(uri, uri=True, timeout=_SQLITE_TIMEOUT_SECONDS)) as link, link:
-        link.executemany(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
-            [(key, json.dumps(value)) for key, value in values.items()],
-        )
+    with closing(sqlite3.connect(uri, uri=True, timeout=_SQLITE_TIMEOUT_SECONDS)) as link:
+        # An index made before the table existed gets it here.
+        link.execute(_CREATE_SEEN_TABLE)
+        with link:
+            link.executemany(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)",
+                [(key, json.dumps(value)) for key, value in values.items()],
+            )
+            if change is not None:
+                change.apply(link)
 
 
 def _documents(record: IndexRecord) -> dict[str, object]:
@@ -197,24 +295,6 @@ def write_attempt(path: Path, previous: IndexRecord, started_at: str) -> None:
         _LOG.warning("index_record_write_failed stage=attempt reason=%s", exc)
 
 
-def _without_content(previous: IndexRecord, run: UpdateRun) -> tuple[dict[str, str], bool]:
-    """Merge the files without content: a section run replaces only its own."""
-    merged: dict[str, str] = {}
-    truncated = False
-    last = previous.last_update
-    if run.section is not None and last is not None:
-        stored = last.get("without_content")
-        prefix = f"{run.section}/"
-        if isinstance(stored, dict):
-            merged = {path: why for path, why in stored.items() if not path.startswith(prefix)}
-        truncated = bool(last.get("without_content_truncated"))
-    merged.update(run.without_content)
-    if len(merged) > WITHOUT_CONTENT_LIMIT:
-        merged = dict(sorted(merged.items())[:WITHOUT_CONTENT_LIMIT])
-        truncated = True
-    return merged, truncated
-
-
 def _updated(previous: IndexRecord, run: UpdateRun) -> IndexRecord:
     """Return the record that follows ``previous`` after ``run``."""
     last = previous.last_update or {}
@@ -223,9 +303,9 @@ def _updated(previous: IndexRecord, run: UpdateRun) -> IndexRecord:
     sections = dict(previous.sections)
     if usable:
         sections.update({name: run.started_at for name in run.covered_sections})
-    without_content, truncated = _without_content(previous, run)
     # Only a complete run brings the whole index under new settings or chunking.
     kept = {} if complete else last
+    generation = run.ingestion_generation if usable else None
     return IndexRecord(
         last_update={
             "record_version": RECORD_VERSION,
@@ -237,35 +317,55 @@ def _updated(previous: IndexRecord, run: UpdateRun) -> IndexRecord:
             "chunking_version": kept.get("chunking_version", run.chunking_version),
             "embedding": dict(run.embedding) or last.get("embedding", {}),
             "configuration": kept.get("configuration", run.configuration),
-            "ingestion_generation": run.ingestion_generation or last.get("ingestion_generation"),
-            "without_content": without_content,
-            "without_content_truncated": truncated,
+            "ingestion_generation": generation or last.get("ingestion_generation"),
+            # The folder follows the settings: a run that is not complete keeps it.
+            "folder": run.folder if complete else last.get("folder"),
         },
         sections=sections,
+    )
+
+
+def _seen_change(previous: IndexRecord, run: UpdateRun) -> _SeenChange | None:
+    if not is_usable(run.result, run.recommendation):
+        return None
+    last = previous.last_update
+    return _SeenChange(
+        seen=run.seen,
+        chunking_version=run.chunking_version,
+        prefix="" if run.section is None else f"{run.section}/",
+        keep_unseen=last is None or last.get("configuration") == run.configuration,
     )
 
 
 def write_update(path: Path, previous: IndexRecord, run: UpdateRun) -> None:
     """Record a finished sync. A failure is logged and changes nothing for the caller."""
     try:
-        _store(path, _documents(_updated(previous, run)))
+        _store(path, _documents(_updated(previous, run)), _seen_change(previous, run))
     except _ERRORS as exc:
         _LOG.warning("index_record_write_failed stage=update reason=%s", exc)
 
 
 __all__ = [
     "EMBEDDING_KEYS",
+    "INDEXED_OUTCOME",
     "IndexRecord",
     "LEXICAL_FILE_NAME",
     "RECORD_VERSION",
+    "ROOT_LOGICAL_PATH",
+    "SEEN_TABLE",
     "SOURCE_SUFFIXES",
+    "SeenFile",
+    "SeenSources",
+    "UNREADABLE_OUTCOME",
     "UpdateRun",
-    "WITHOUT_CONTENT_LIMIT",
     "configuration_fingerprint",
+    "is_recorded_folder",
+    "is_under",
     "is_usable",
     "load_record",
     "parse_time",
     "read_record",
+    "read_seen_files",
     "utc_now",
     "write_attempt",
     "write_update",

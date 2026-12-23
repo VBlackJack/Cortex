@@ -114,8 +114,10 @@ from index_record import (  # noqa: E402
     EMBEDDING_KEYS,
     LEXICAL_FILE_NAME,
     IndexRecord,
+    SeenSources,
     UpdateRun,
     configuration_fingerprint,
+    is_recorded_folder,
     load_record,
     utc_now,
     write_attempt,
@@ -268,14 +270,14 @@ def discover_sections() -> list[str]:
     """
     kb_root = Path(require_kb_path(KB_PATH))
     if INDEX_WHOLE_FOLDER:
-        if kb_root.is_dir():
+        if os.path.isdir(kb_root):
             return [ROOT_SECTION]
         log.warning("Knowledge base folder not found on disk at %s", kb_root)
         return []
     sections = []
     for name in sorted(INCLUDED_SECTIONS):
         root = section_root(kb_root, name, SECTION_ROOTS)
-        if root.is_dir():
+        if os.path.isdir(root):
             sections.append(name)
         else:
             log.warning("Included section '%s' not found on disk at %s", name, root)
@@ -430,7 +432,9 @@ def _sync_locked_report(
 ) -> SyncReport:
     """Run synchronization with the Chroma lock already held."""
     started_at = utc_now()
-    without_content: dict[str, str] = {}
+    seen = SeenSources()
+    # The generation of collected pages, once a run indexed it without an error.
+    clean_generation_id: str | None = None
     kb_root = Path(require_kb_path(KB_PATH))
     stats = empty_sync_stats()
     errors: SyncErrorLog = SyncErrorLog()
@@ -439,7 +443,7 @@ def _sync_locked_report(
     should_sync_documents = _should_sync_ingestion_documents(section)
     section_names: list[str] = []
 
-    if not kb_root.is_dir():
+    if not os.path.isdir(kb_root):
         log.error("KB_PATH is not a directory: %s", kb_root)
         stats["errors"] += 1
         errors.append(SyncError(code="vault_unavailable", phase="validate", path=str(kb_root)))
@@ -500,6 +504,14 @@ def _sync_locked_report(
     # Read before preparing: a rebuild of the lexical index drops the record.
     record_path = Path(CHROMA_PATH).parent / LEXICAL_FILE_NAME
     previous = load_record(record_path)
+    # A vector rebuild keeps the ids, so new settings or an unfinished word index
+    # would leave old section labels in it.
+    last_update = previous.last_update or {}
+    rebuild_lexical = bool(last_update) and (
+        last_update.get("configuration") != _configuration_of_this_run()
+        or last_update.get("recommendation") == "repair_lexical"
+    )
+    protect_emptied = is_recorded_folder(previous, str(KB_PATH))
     try:
         lexical_path = Path(CHROMA_PATH).parent / "lexical.db"
         lexical_index = (
@@ -507,9 +519,10 @@ def _sync_locked_report(
                 collection,
                 lexical_path,
                 source_ids=snapshot.all_ids,
+                rebuild=rebuild_lexical,
             )
             if snapshot is not None
-            else prepare_lexical_index(collection, lexical_path)
+            else prepare_lexical_index(collection, lexical_path, rebuild=rebuild_lexical)
         )
     except Exception as exc:  # noqa: BLE001 -- vector index remains authoritative.
         stats["errors"] += 1
@@ -544,7 +557,8 @@ def _sync_locked_report(
             errors=errors,
             progress=progress,
             preloaded_existing=preloaded,
-            without_content=without_content,
+            seen=seen,
+            protect_emptied=protect_emptied,
         )
         merge_sync_stats(stats, section_stats)
 
@@ -581,6 +595,8 @@ def _sync_locked_report(
                 preloaded_existing=doc_preloaded,
             )
             merge_sync_stats(stats, document_stats)
+            if not document_stats["errors"]:
+                clean_generation_id = indexed_generation_id
 
     if verbose:
         log.info(
@@ -609,9 +625,24 @@ def _sync_locked_report(
         report,
         collection,
         started_at=started_at,
-        without_content=without_content,
+        seen=seen,
+        ingestion_generation=clean_generation_id,
     )
     return report
+
+
+def _configuration_of_this_run() -> str:
+    """Return the fingerprint of the settings this process indexes with."""
+    return configuration_fingerprint(
+        kb_path=str(KB_PATH),
+        index_whole_folder=INDEX_WHOLE_FOLDER,
+        included_sections=INCLUDED_SECTIONS,
+        section_roots=SECTION_ROOTS,
+        excluded_dirs=EXCLUDED_DIRS,
+        exclude_files=EXCLUDE_FILES,
+        max_markdown_file_size_bytes=MAX_MARKDOWN_FILE_SIZE_BYTES,
+        max_pdf_size_bytes=MAX_PDF_SIZE_BYTES,
+    )
 
 
 def _record_update(
@@ -621,20 +652,19 @@ def _record_update(
     collection: Any,
     *,
     started_at: str,
-    without_content: Mapping[str, str],
+    seen: SeenSources,
+    ingestion_generation: str | None,
 ) -> None:
     """Leave in the index what this sync did, for ``cortex status``."""
-    requested = report.scope.requested_section
-    covered = [
-        name
-        for name in report.scope.resolved_sections
-        if section_root(Path(str(KB_PATH)), name, SECTION_ROOTS).is_dir()
-    ]
-    stored = getattr(collection, "metadata", None) or {}
-    write_update(
-        record_path,
-        previous,
-        UpdateRun(
+    try:
+        requested = report.scope.requested_section
+        covered = [
+            name
+            for name in report.scope.resolved_sections
+            if name not in seen.uncovered_sections
+        ]
+        stored = getattr(collection, "metadata", None) or {}
+        run = UpdateRun(
             started_at=started_at,
             result=report.status,
             recommendation=report.recommendation,
@@ -642,20 +672,15 @@ def _record_update(
             covered_sections=covered,
             chunking_version=CHUNKING_CONTRACT_VERSION,
             embedding={key: str(stored[key]) for key in EMBEDDING_KEYS if key in stored},
-            configuration=configuration_fingerprint(
-                kb_path=str(KB_PATH),
-                index_whole_folder=INDEX_WHOLE_FOLDER,
-                included_sections=INCLUDED_SECTIONS,
-                section_roots=SECTION_ROOTS,
-                excluded_dirs=EXCLUDED_DIRS,
-                exclude_files=EXCLUDE_FILES,
-                max_markdown_file_size_bytes=MAX_MARKDOWN_FILE_SIZE_BYTES,
-                max_pdf_size_bytes=MAX_PDF_SIZE_BYTES,
-            ),
-            ingestion_generation=report.ingestion.indexed_generation_id,
-            without_content=without_content,
-        ),
-    )
+            configuration=_configuration_of_this_run(),
+            ingestion_generation=ingestion_generation,
+            folder=str(KB_PATH),
+            seen=seen,
+        )
+    except Exception as exc:  # noqa: BLE001 -- a record never fails a sync.
+        log.warning("index_record_preparation_failed reason=%s", exc)
+        return
+    write_update(record_path, previous, run)
 
 
 def _build_sync_report(
