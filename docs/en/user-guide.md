@@ -4,39 +4,94 @@
 
 [Back to table of contents](index.md)
 
-## Indexing (sync)
+## Commands
 
-### Full sync (all sections)
+The groups of `cortex --help`. `cortex <command> --help` lists the options.
+
+| Group | Command | Use |
+|---|---|---|
+| Start | `cortex setup` | Choose the folder, connect the AI tools, build the index. |
+| Start | `cortex status` | Are the documents up to date? |
+| Start | `cortex sync` | Update the documents. |
+| Start | `cortex search` | Search from the console. |
+| Settings | `cortex sections` | Choose the folders that are searched. |
+| Settings | `cortex config` | Show or change the settings. |
+| Settings | `cortex register` / `cortex unregister` | Connect or disconnect the AI tools. |
+| Settings | `cortex confluence` | Confluence token and download. |
+| Settings | `cortex profile` | Team settings. |
+| Repair | `cortex doctor` | What is wrong, and what to run. |
+| Repair | `cortex check` | Are the AI tools connected? |
+| Repair | `cortex purge` | Delete the Cortex data. |
+| Advanced | `cortex serve`, `cortex daemon`, `cortex ingestion`, `cortex bundle`, `cortex stats`, `cortex init` | Server, shared service, diagnostics. |
+
+```powershell
+cortex setup [--clients all] [--no-index] [--reset] [--yes]
+cortex status [--json]
+cortex sync [section] [--json] [--verbose]
+cortex search QUERY [--section SECTION] [--top-k N] [--verbose]
+cortex sections [add NAME [--folder PATH] | remove NAME]
+cortex config [get|set|roots|set-root|clear-root|server|set-server-mode]
+cortex register [--clients all]
+cortex confluence [--config FILE] [--ingestion-config FILE] {store-credential,sync}
+cortex doctor [--json] [--all]
+cortex check [--clients all]
+cortex purge [--dry-run] [--yes]
+cortex ingestion [--config FILE] {status,due} SOURCE_KIND
+cortex stats [--days N | --all] [--json]
+cortex init
+```
+
+## Update the documents (sync)
+
+In Companion: click `Update my documents` on `Home`.
+
+On the command line:
 
 ```powershell
 cortex sync
 ```
 
-Companion's `Synchronize local documents` action does the same without a
-terminal. `sync.bat` is the equivalent for a source checkout (development).
+`sync.bat` is the equivalent for a source checkout (development).
 
-The sync is incremental: only new or modified files (detected via SHA-256 and
-the chunking contract version) are reprocessed. Deleted, emptied or newly
-excluded files are removed from the index.
+The update is incremental: only new or modified files (detected via SHA-256 and
+the chunking contract version) are read again. Deleted, emptied or newly excluded
+files are removed from the index.
 
-A full sync also reconciles Markdown from the current published ingestion
+A full update also reconciles Markdown from the current published ingestion
 generation. Pending or incomplete generations are never indexed, and an
 unavailable generation preserves the already indexed `doc` rows.
 
-On a new Windows installation, this sync covers the entire knowledge-base
-folder recursively. The section filtering below only applies to advanced mode.
+On a new Windows installation, the update covers the entire knowledge-base folder
+recursively. Sections below only apply to advanced mode.
+
+### Automatic update
+
+1. Open `Schedule` in Companion.
+2. Choose `Every day` or `Every hour`.
+3. Click `Turn on automatic update`.
+
+It runs while your Windows session is open and needs no administrator rights.
+Without Companion, run `cortex sync` in a scheduled task.
+
+### From an AI tool
+
+```
+cortex_sync                       # all sections
+cortex_sync section="operations"  # a single section
+```
+
+A long update does not block the AI tool:
+
+| The AI tool is told | Meaning |
+|---|---|
+| `Index update still running` | After about 40 seconds, the update goes on while the application stays open. Searches keep working. Calling `cortex_sync` again tells how it ended. |
+| `Index update not started` | Another update is running. Try again in a few minutes. |
+| `Cortex is updating its index. Try again in a moment.` | A search could not open the index at that moment. |
 
 ### Sync a single section
 
 ```powershell
 cortex sync operations
-```
-
-### From an MCP client
-
-```
-cortex_sync                       # all sections
-cortex_sync section="operations"  # a single section
 ```
 
 ### A section moved
@@ -57,13 +112,20 @@ their logical paths and chunk ids do not change; see
 
 ### Start from scratch (model changed, index corrupted)
 
-1. Quit all MCP clients connected to Cortex.
-2. If the shared server is enabled, stop it so it releases the index:
+Do this only when Cortex asks for it, or when the index is damaged. Your documents
+and the downloaded Confluence pages stay.
+
+1. Quit all AI tools connected to Cortex, and Companion.
+2. If the shared service is enabled, stop it so it releases the index:
    `cortex daemon stop --wait`.
-3. Delete the `%LOCALAPPDATA%\Cortex\chroma_db\` folder (or the configured
-   `chroma_path`).
-4. Run `cortex sync`.
-5. Restart the MCP clients.
+3. Open `%LOCALAPPDATA%\Cortex` (or the folder of your `chroma_path` setting).
+4. Delete the `chroma_db` folder.
+5. Delete `lexical.db`, and `lexical.db-wal` and `lexical.db-shm` if they are
+   there.
+6. Run `cortex sync`.
+7. Open your AI tools again.
+
+Until step 6 ends, `cortex status` answers that nothing has been indexed.
 
 ## Is the index up to date?
 
@@ -72,16 +134,25 @@ cortex status          # the answer first, then the details
 cortex status --json   # the same report for a program
 ```
 
-The command compares the folder with the index and takes about a second. It
-loads neither the vector database nor the model, writes nothing and never starts
-a sync. It reports the files that are new, changed or deleted since the last
-sync, the folders it could not read, an interrupted or failed update, changed
-settings, collected Confluence pages still to index, and when documents must be
-indexed again or the index rebuilt. It compares file dates, not contents: a file that was only touched
-counts as changed until the next sync. When it cannot be sure, it says so
-instead of answering "up to date"; an index built before this record existed
-stays in that state until its next sync. `cortex doctor` carries the same answer
-in its `index.up_to_date` check.
+The command compares the folder with the index and takes about a second. It loads
+neither the vector database nor the model (it only asks the database file whether
+it still holds a passage), writes nothing and never starts an update. It reports
+the files that are new, changed or deleted since the last update, the folders it
+could not read, an interrupted or failed update, changed settings, collected
+Confluence pages still to index, and when documents must be indexed again or the
+index rebuilt.
+
+- It compares the size and date of each file with those the last update saw, not
+  the contents: a file that was only touched counts as changed until the next
+  update.
+- A document that can no longer be read is listed; the search keeps giving its
+  previous text.
+- When it cannot be sure, it says so instead of answering "up to date". An index
+  made by an earlier version stays in that state until its next update.
+
+`cortex doctor` carries the same answer in its `index.up_to_date` check. Each
+answer and what to do:
+[Are my documents up to date?](faq.md#up-to-date)
 
 ## Search
 
@@ -143,6 +214,35 @@ A folder or a section removed from the settings is no longer shown, even before 
 next update. An AI tool that is already open takes the change into account once it is
 restarted; the shared service follows by itself.
 
+`retrieval_mode=vector` can take up to about half a second longer when settings
+were changed and no update ran since.
+
+## Folders that are searched
+
+```powershell
+cortex sections                          # list them
+cortex sections add NAME                 # search one more folder of the documents folder
+cortex sections add NAME --folder PATH   # search a folder outside it, under NAME
+cortex sections remove NAME              # stop searching it; its files are not touched
+```
+
+This applies to sections mode. With the whole folder, there is nothing to add or
+remove.
+
+## Delete the Cortex data
+
+Look at the plan first. It deletes nothing:
+
+```powershell
+cortex purge --dry-run
+```
+
+`cortex purge` shows the same plan, then asks you to type `purge`. Without a
+terminal it needs `--yes`. Close your AI tools first: an open one starts Cortex
+again and recreates the data folder (reported as
+`Created again by an open AI tool`). What is kept and the full steps:
+[Uninstallation](windows-install.md#uninstallation).
+
 ## The five MCP tools
 
 | Tool | Description |
@@ -201,11 +301,15 @@ run `cortex config set-server-mode per-client --json --expected-hash <hash>`,
 then restart the clients and run `cortex daemon stop`. Sessions already
 attached to the daemon keep it until they close.
 
-A change to `config.toml` makes the daemon drain and exit; the next request
-starts a fresh one with the new settings. A session falls back to the
-per-client mode on its own when the daemon does not answer within 20 seconds at
-start (45 when it reconnects), or when the client resolves other settings than
-the running service. Details:
+A change to `config.toml` that loads makes the daemon drain and exit; the next
+request starts a fresh one with the new settings. A file that cannot be read or is
+not valid changes nothing for the open sessions: the daemon keeps its settings
+until the file is repaired. `cortex doctor` names the error, and an AI tool
+started meanwhile gets no Cortex.
+
+A session falls back to the per-client mode on its own when the daemon does not
+answer within 20 seconds at start (45 when it reconnects), or when the client
+resolves other settings than the running service. Details:
 [Configuration](configuration.md#shared-server) and
 [Architecture](architecture.md#per-client-or-shared-server).
 
@@ -234,26 +338,39 @@ contract.
 
 ## Cortex Doctor
 
-The first tool to run for a support diagnostic is strictly read-only: it does
-not repair, create or write anything, not even an application log. The index is
-inspected via SQLite `mode=ro&immutable=1` rather than through
-`PersistentClient`.
+The first tool to run when something is wrong. It is strictly read-only: it does
+not repair, create or write anything, not even an application log.
 
 ```powershell
-# Human-readable report to copy and paste
-python setup_config.py --doctor
-cortex doctor
-
-# Stable JSON schema (schema_version = 1)
-python setup_config.py --doctor --json
+cortex doctor         # what is wrong, and what to run
+cortex doctor --all   # every check
+cortex doctor --json  # stable JSON (schema_version = 1)
 ```
 
-The report covers Python and dependencies, the configuration and `kb_path`, the
-migration state, the chunk count, the fingerprint, freshness in summary mode,
+It starts with the problems and warnings, each with its fix:
+
+```text
+PROBLEM  No AI tool is connected to Cortex.
+         Fix: cortex register
+WARNING  1 document to update: 1 new.
+         Fix: cortex sync
+
+49 other checks passed or do not apply. Details: cortex doctor --all
+```
+
+- A document or folder that cannot be read has its own line (`Cannot be read:`),
+  with what to do before `cortex sync`.
+- When Claude Code does not answer within the time limit, the doctor says so as a
+  warning (exit code 0). It does not call the connection missing.
+- `UNKNOWN` (with `--all`) means "cannot be checked automatically" and gives the
+  manual action; it is never presented as OK.
+
+The full report covers Python and dependencies, the configuration and `kb_path`,
+the migration state, the chunk count, the fingerprint, freshness in summary mode,
 the write lock, the last sync errors, then each client in layers: binary,
-optional VS Code extension, MCP entry, paths and authentication. `UNKNOWN`
-always means "not automatically probeable" and provides the manual action to
-take; it is never presented as OK.
+optional VS Code extension, MCP entry, paths and authentication. The index is
+inspected via SQLite `mode=ro&immutable=1` rather than through
+`PersistentClient`.
 
 A single global handshake actually launches `server.py`, sends MCP `initialize`,
 checks the response, then terminates the process with a 20-second timeout. For
@@ -264,25 +381,10 @@ already checked separately in read-only mode.
 The exit code is `0` when there is no `[FAIL]`. The `[WARN]`, `[UNKNOWN]`,
 `[INFO]` and `[SKIP]` statuses remain informational.
 
-The installed subcommands are thin dispatchers to the same entry points as the
-historical scripts:
+`cortex setup` chains init, index and client registration in a single call (see
+[Setup](setup.md#one-command-setup)).
 
-```powershell
-cortex setup [--clients all] [--no-index] [--reset] [--yes]
-cortex sync [section] [--json] [--verbose]
-cortex search QUERY [--section SECTION] [--top-k N] [--verbose]
-cortex status [--json]
-cortex sections [add NAME [--folder PATH] | remove NAME]
-cortex config [get|set|roots|set-root|clear-root|server|set-server-mode]
-cortex purge [--dry-run] [--yes]
-cortex stats [--days N | --all] [--json]
-cortex ingestion [--config FILE] {status,due} SOURCE_KIND
-cortex confluence [--config FILE] [--ingestion-config FILE] {store-credential,sync}
-cortex doctor [--json]
-cortex init
-cortex register [--clients all]
-cortex check [--clients all]
-```
+## Update report and exit codes
 
 `cortex sync --json` writes exactly one versioned JSON document to stdout while
 operational logs remain on stderr. Its process exit code is `0` for a successful
@@ -316,13 +418,12 @@ present decides, index over configuration over source:
 | no error | none | `succeeded` | `ok` | `none` |
 
 To empty an index on purpose, for example after removing every document from
-the knowledge folder, run `cortex purge --keep-config --keep-credentials`.
+the knowledge folder, close your AI tools, then run
+`cortex purge --keep-config --keep-credentials`. It also deletes the downloaded
+Confluence pages and the logs.
 
 Without `--json`, a run that ends with a recommendation other than `none`
 writes one `Next:` line saying what to do, after the list of problems.
-
-`cortex setup` chains init, index and client registration in a single call (see
-[Setup](setup.md#one-command-setup)).
 
 ## Bounded local logs
 
@@ -351,23 +452,3 @@ cortex stats --reset --yes    # Delete the local metrics file
 
 Set `CORTEX_METRICS_DISABLED=1` to stop recording new events while still allowing
 `cortex stats` reads or `--reset --yes` cleanup.
-
-## Tests
-
-```powershell
-python -m pytest tests/ -v
-```
-
-The unit tests (`tests/test_chunker.py`) always run. The integration tests
-(`tests/test_search.py`) are automatically skipped if the resolved
-`chroma_path` does not exist yet.
-
-### Local quality gate
-
-```powershell
-python -m pip install -e ".[dev]"
-python -m pre_commit run --all-files
-```
-
-Every commit runs Ruff, mypy in strict mode and the full pytest suite. CI
-replays these same hooks, with no parallel quality configuration.

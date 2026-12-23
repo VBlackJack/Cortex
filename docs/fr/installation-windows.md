@@ -21,18 +21,20 @@ configure les clients MCP pris en charge.
    n'est pas signé, SmartScreen peut encore afficher un avertissement d'éditeur
    inconnu ; choisir alors `Informations complémentaires`, puis
    `Exécuter quand même`.
-4. Choisir le dossier de base de connaissances. Le défaut est
-   `%USERPROFILE%\Documents\Cortex-KB` ; il peut rester vide au départ.
-5. Par défaut, Cortex choisit `Tout indexer dans ce dossier` et le mode service
-   partagé. Cocher `Personnaliser les options avancées` sur la page du dossier
-   uniquement pour passer en `Organiser en sections` (`knowledge`,
-   `projects`, `notes`) ou modifier le mode de démarrage.
-6. Sur la page de fin, laisser `Lancer Cortex Companion` coché et cliquer sur
+4. À la page `Dossier de base de connaissances`, choisir votre dossier. Le
+   défaut est `%USERPROFILE%\Documents\Cortex-KB` ; il peut rester vide au
+   départ.
+5. Garder les choix recommandés : `Tout indexer dans ce dossier (recommandé)` et
+   `Service partagé en arrière-plan (recommandé)`. Cocher
+   `Personnaliser les options avancées (sections, mode de démarrage)` seulement
+   pour choisir `Organiser en sections (avancé)` (`knowledge`, `projects`,
+   `notes`) ou `Instance séparée par outil d'IA`.
+6. Si votre équipe vous a donné un fichier de profil, le choisir à la page
+   `Profil d'équipe (facultatif)`. Sinon, laisser vide.
+7. Sur la dernière page, laisser `Exécuter Cortex Companion` coché et cliquer sur
    `Terminer`. L'installation ne lance jamais l'indexation.
-7. Dans Companion, cliquer sur `Mettre à jour mes documents` depuis l'écran
-   `Accueil` au moment souhaité (ou ouvrir `Synchronisation`). La durée dépend
-   du nombre et de la taille des documents ; suivre le résultat dans cet écran.
-   Redémarrer ensuite les applications IA enregistrées.
+8. Dans Companion, cliquer sur `Mettre à jour mes documents` depuis `Accueil`
+   (ou ouvrir `Synchronisation`). Fermer ensuite vos outils d'IA et les rouvrir.
 
 L'installation ne demande pas de droits administrateur. Cortex est installé
 dans `%LOCALAPPDATA%\Programs\Cortex`. Les nouveaux terminaux ouverts après
@@ -53,52 +55,37 @@ restent locaux.
 
 ### Première configuration Confluence
 
-Après la connexion de Companion à Cortex :
+Une seule voie, dans Companion :
 
-1. Dans `Réglages`, enregistrer le PAT Confluence masqué.
-2. Dans `Mes sources`, choisir `Ajouter une source`, puis coller l'URL complète d'une page.
-3. Choisir l'expiration du PAT et la classification, puis vérifier la clé
-   d'espace détectée.
-4. Cliquer sur `Voir les documents à ajouter`, puis confirmer la page.
+1. Ouvrez `Mes sources`.
+2. Cliquez sur `Ajouter des pages Confluence`.
+3. Collez le lien d'une page ou d'un espace, puis cliquez sur
+   `Voir les documents à ajouter`.
+4. Saisissez votre jeton d'accès Confluence et sa date d'expiration, puis cliquez
+   sur `Enregistrer et continuer`.
+5. Choisissez ce qu'il faut ajouter, puis confirmez.
+6. Cliquez sur `Mettre à jour mes documents`.
 
-Companion crée et valide `%APPDATA%\Cortex\confluence.toml`. Aucune édition
-manuelle n'est nécessaire. Le PAT reste dans le Gestionnaire d'identifiants
-Windows protégé par DPAPI et n'est pas copié dans le TOML.
-Le convertisseur livré est sélectionné et validé automatiquement. Les options
-avancées permettent uniquement aux développeurs de tester un autre binaire.
+Companion écrit lui-même les réglages. Windows protège le jeton ; Cortex ne
+l'écrit dans aucun fichier.
 
 ## Utilisation sans terminal
 
-Cortex Companion est ajouté au menu Démarrer et s'ouvre après l'installation
-guidée. Pour le premier usage :
+Cortex Companion est dans le menu Démarrer.
 
-1. Ouvrir `Réglages`. Companion détecte normalement le `cortex.exe` installé
-   dans le dossier parent de la même installation Cortex. Si le chemin doit
-   être corrigé, choisir
-   `%LOCALAPPDATA%\Programs\Cortex\cortex.exe`, puis `Enregistrer et connecter`.
-   Sur un poste lent, choisir aussi un délai maximal des commandes Cortex de
-   15, 30, 60 ou 120 secondes ; le défaut est 30 secondes. Depuis
-   `2026.0901.02`, cette valeur s'applique à la vérification de compatibilité,
-   à la lecture des réglages Cortex et aux commandes `Mes sources`. Si le
-   délai est dépassé, Companion garde les mutations désactivées et indique de
-   revenir dans `Réglages` pour augmenter la valeur.
-2. Vérifier le `Dossier de la base de connaissances`. Pour le changer, choisir
-   un dossier existant, puis `Enregistrer le dossier`.
-3. Ajouter les documents dans ce dossier.
-4. Cliquer sur `Mettre à jour mes documents` depuis `Accueil` (ou ouvrir
-   `Synchronisation` et choisir `Synchroniser les documents locaux`). L'écran
-   reste utilisable pour suivre le résultat et consulter les détails en cas
-   d'échec.
+1. Choisissez votre dossier : `Réglages` > `Dossier de documents` > `Parcourir`,
+   puis `Enregistrer le dossier`.
+2. Ajoutez-y vos documents.
+3. Cliquez sur `Mettre à jour mes documents` depuis `Accueil`.
+4. Connectez vos outils d'IA : `Réglages` > `Outils d'IA` >
+   `Connecter mes outils d'IA`.
 
-Companion suit la langue et le thème de Windows. Pour les modifier, ouvrir
-`Apparence et langue` dans `Réglages` ; `Suivre Windows` rétablit le défaut. Un
-changement de langue s'applique au prochain démarrage de Companion.
+Si Companion ne trouve pas Cortex, choisissez
+`%LOCALAPPDATA%\Programs\Cortex\cortex.exe` dans `Réglages`, puis cliquez sur
+`Enregistrer et connecter`.
 
-Deux raccourcis techniques restent disponibles dans le menu Démarrer :
-
-- `Cortex Sync` indexe les nouveaux documents et garde la console ouverte pour
-  afficher le résultat.
-- `Cortex Doctor` vérifie l'installation et garde également le résultat visible.
+Le menu Démarrer contient aussi `Cortex Sync` (met à jour les documents) et
+`Cortex Doctor` (vérifie l'installation). Les deux gardent leur résultat visible.
 
 ## Installation silencieuse
 
@@ -167,6 +154,11 @@ Lancer un `Cortex-Setup.exe` plus récent sur une installation existante la met
 remise à zéro plus bas), elle conserve la configuration, l'index et le dossier
 de documents.
 
+La première mise à jour des documents après une montée de version peut tout
+relire. C'est une seule fois, et la recherche continue de fonctionner pendant ce
+temps. Sur un index créé par une version précédente, `cortex status` et Companion
+ne peuvent pas confirmer que vos documents sont à jour avant cette mise à jour.
+
 Les applications IA peuvent rester ouvertes. L'installeur ferme Cortex, le
 signale à la fin et dans son journal, et il faut alors redémarrer ces
 applications pour utiliser de nouveau Cortex. Si un élément du dossier
@@ -195,30 +187,63 @@ Les codes de sortie d'une mise à jour silencieuse :
 
 Si `%APPDATA%\Cortex\config.toml` existe déjà, l'assistant propose deux choix :
 
-- `Garder ma configuration` est le défaut prudent. Le dossier, le mode et
-  l'index existants sont conservés, et rien n'est indexé. Une mise à jour
-  réenregistre les clients qui utilisent déjà Cortex ; une installation après
+- `Garder ma configuration Cortex actuelle (recommandé)` est le défaut. Le
+  dossier, le mode et l'index restent, et rien n'est indexé. Une mise à jour
+  réenregistre les outils d'IA qui utilisent déjà Cortex ; une installation après
   une désinstallation les connecte tous de nouveau.
-- `Reinitialiser` supprime uniquement la configuration Cortex et les données
-  générées sous `%LOCALAPPDATA%\Cortex`, puis applique le dossier et le mode
-  choisis dans l'assistant. Le dossier de documents n'est jamais supprimé.
+- `Réinitialiser la configuration et effacer l'index généré` retire la
+  configuration et les données générées de Cortex, puis applique le dossier et le
+  mode choisis dans l'assistant.
 
-Fermer les applications IA avant une réinitialisation : un serveur actif peut
-tenir l'index ouvert et faire échouer proprement l'opération. En silencieux,
-le défaut reste Keep ; `/RESETCONFIG` demande explicitement le reset :
+Ce qu'une réinitialisation ne touche jamais :
+
+- vos documents ;
+- les fichiers de modèles ;
+- les fichiers de `%LOCALAPPDATA%\Cortex` que Cortex n'a pas créés : ils sont
+  conservés et nommés (`Kept (not created by Cortex)`).
+
+Une réinitialisation est refusée, et rien n'est supprimé, quand :
+
+- votre dossier de documents ou un dossier de section est dans
+  `%LOCALAPPDATA%\Cortex` ;
+- les réglages sont illisibles et ce dossier contient quelque chose que Cortex
+  n'a pas créé.
+
+Une réinitialisation arrête elle-même le service partagé Cortex. Si quelque chose
+le retient encore, rien n'est supprimé : fermez vos outils d'IA, lancez
+`cortex daemon stop --wait`, puis recommencez. En mode un serveur par client,
+fermez d'abord vos outils d'IA.
+
+Si la réinitialisation ou la configuration échoue, la dernière page de
+l'installeur dit pourquoi, et son journal contient la sortie de la configuration.
+
+Une installation silencieuse garde la configuration. `/RESETCONFIG` demande une
+réinitialisation (avec une fenêtre, elle est seulement présélectionnée : votre
+choix sur la page l'emporte) :
 
 ```powershell
 Cortex-Setup.exe /VERYSILENT /RESETCONFIG /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE=whole
 ```
 
+Sans l'installeur :
+
+```powershell
+cortex setup --reset
+```
+
 ## Désinstallation
 
 Après une mise à jour interrompue (coupure de courant, installeur arrêté à la
-main), relancer l'installeur avant de désinstaller.
+main), relancez l'installeur avant de désinstaller.
 
-Désinstaller Cortex depuis `Parametres > Applications`. Pendant l'indexation des
-documents, le désinstalleur demande s'il faut continuer ; une désinstallation
-silencieuse attend quelques secondes puis continue. Le désinstalleur :
+**Pour retirer seulement le programme :**
+
+1. Ouvrez `Paramètres > Applications` dans Windows.
+2. Désinstallez Cortex.
+
+Pendant l'indexation des documents, le désinstalleur demande s'il faut
+continuer ; une désinstallation silencieuse attend quelques secondes puis
+continue. Le désinstalleur :
 
 - supprime la tâche planifiée de Companion, seulement si son jeton
   d'appartenance correspond ; une tâche absente ou étrangère n'est jamais
@@ -230,7 +255,29 @@ silencieuse attend quelques secondes puis continue. Le désinstalleur :
   `%LOCALAPPDATA%\Cortex\daemon` ;
 - retire uniquement sa propre entrée du PATH utilisateur.
 
-La configuration Cortex, les réglages locaux de Companion, l'index et le
-dossier de documents sont conservés afin de ne jamais détruire des données
-utilisateur pendant une désinstallation. Lancer `cortex purge` avant la
-désinstallation pour supprimer aussi la configuration Cortex et l'index.
+Vos documents, vos réglages et l'index sont conservés.
+
+**Pour supprimer aussi les données**, faites ceci **avant** de désinstaller :
+
+1. Fermez vos outils d'IA. Un outil ouvert relance Cortex et recrée son dossier.
+2. Regardez ce qui serait supprimé :
+
+```powershell
+cortex purge --dry-run
+```
+
+3. Supprimez. Cortex affiche le plan et demande de taper `purge` :
+
+```powershell
+cortex purge
+```
+
+`cortex purge` supprime les réglages, l'index, les journaux, les pages Confluence
+téléchargées et le jeton Confluence enregistré. Il conserve vos documents, les
+modèles téléchargés (`--include-models` les supprime) et ce que Cortex n'a pas
+créé (listé sous `Kept:`). Il ne supprime rien quand un fichier de réglages est
+illisible.
+
+Déjà désinstallé ? Supprimez à la main `%APPDATA%\Cortex` et
+`%LOCALAPPDATA%\Cortex`. Vérifiez d'abord qu'aucun de vos documents ne s'y
+trouve.

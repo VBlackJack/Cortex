@@ -68,12 +68,15 @@ cortex setup --clients claude-desktop,codex
 ```
 
 Setup asks for the folder first, then for the clients, then whether to build the
-index. The folder must exist. A whole drive or your whole user profile asks for a
+index. The folder must exist; setup records its full path. A whole drive or your whole user profile asks for a
 confirmation (`--yes` only warns). A new configuration indexes the whole folder,
 whatever its subfolders are called. When a configuration already exists,
 `--kb-path` is not applied: setup says which folder stays in use and how to
 change it. It also warns when `CORTEX_KB_PATH` differs from that folder, since
-the variable wins for every program that sees it.
+the variable wins for every program that sees it. A valid file that names no
+folder receives the one given. If the file cannot be read, `setup --kb-path` stops
+with the repair commands (exit 1); without `--kb-path`, it connects the AI tools
+and ends with `[WARN]`.
 
 Before indexing, setup prints how many Markdown and PDF documents it found. An
 empty folder is a success: add documents, then run `cortex sync`. Files that
@@ -89,7 +92,9 @@ you run `sync.bat` separately afterwards.
 With `all`, `registered` or no list, a client file that cannot be parsed, or a
 different Claude Code entry, is reported as `SKIP` with the command to run after
 the repair, and the other clients are registered. With explicit names, one
-unreadable file aborts the operation before any write.
+unreadable file aborts the operation before any write. `cortex register` without
+named clients skips a client that is too slow or cannot be written, and leaves no
+backup.
 
 ### Optional ingestion sources
 
@@ -119,7 +124,14 @@ in `config.toml`.
 the `cortex` MCP server. Each modified file gets a timestamped backup and is
 replaced atomically; other settings and MCP servers are preserved, as are the
 keys you added to the Cortex entry (`env`, `timeout`, `disabled`...). The Codex
-entry gets `startup_timeout_sec = 60` when it has no value of its own.
+entry gets `startup_timeout_sec = 60` when it has no value of its own. A TOML
+file with a byte order mark is accepted.
+
+A JSON settings file that holds comments (a VS Code `mcp.json`, for example) is
+read, never edited: `cortex register --clients vscode` prints the entry to add by
+hand, and `cortex unregister` asks you to remove it by hand. `cortex unregister`
+removes the Claude Code entry directly and reports any failure other than "not
+found"; in Codex, it also removes the `[mcp_servers.cortex.*]` sub-tables.
 
 | Client | User configuration | Cortex entry |
 |---|---|---|
@@ -204,3 +216,23 @@ For a full support diagnostic, then run the
 [doctor](user-guide.md#cortex-doctor). `cortex doctor` starts with the problems
 and warnings, each with what to type or do. `cortex doctor --all` adds the
 complete list of checks, including the sign-ins that only you can verify.
+
+## Tests
+
+```powershell
+python -m pytest tests/ -v
+```
+
+The unit tests (`tests/test_chunker.py`) always run. The integration tests
+(`tests/test_search.py`) are automatically skipped if the resolved `chroma_path`
+does not exist yet.
+
+### Local quality gate
+
+```powershell
+python -m pip install -e ".[dev]"
+python -m pre_commit run --all-files
+```
+
+Every commit runs Ruff, mypy in strict mode and the full pytest suite. CI replays
+these same hooks, with no parallel quality configuration.

@@ -24,13 +24,145 @@ dependencies, initializes configuration, and registers MCP clients; it is a
 development path, not the supported end-user installation. The standalone macOS
 and Linux binaries do not require Python either.
 
+<!-- faq:connect-ai-tool -->
+<a id="connect-ai-tool"></a>
+## I installed an AI tool after Cortex. How do I connect it?
+
+1. Open Cortex Companion.
+2. Open `Settings`, then find `AI tools`.
+3. Click `Check` (or `Check again`).
+4. Click `Connect my AI tools`.
+5. Close the AI tool, then open it again.
+
+Without Companion:
+
+```powershell
+cortex register
+```
+
+Cortex connects Claude Desktop, Claude Code, Codex, Gemini, Antigravity, LM Studio, Cursor, Windsurf and VS Code.
+
+**A settings file with comments** (VS Code `mcp.json`, for example) is read, never edited:
+
+- `cortex register --clients vscode` prints the entry to add by hand;
+- `cortex unregister` asks you to remove it by hand.
+
+<!-- faq:up-to-date -->
+<a id="up-to-date"></a>
+## Are my documents up to date?
+
+1. Open Cortex Companion.
+2. Read the first message on `Home`.
+3. If it offers `Update my documents`, click it.
+
+Without Companion (it writes nothing):
+
+```powershell
+cortex status
+```
+
+| `cortex status` answers | What it means | What to do |
+|---|---|---|
+| `Up to date.` | The search holds your documents. | Nothing. |
+| `... to update: ...` | Files are new, changed or deleted. | Update. |
+| `The settings changed ...` | The choices changed. | Update. |
+| `The last update was interrupted.` | It stopped before the end. | Update. |
+| `The last update did not finish ...` | Something went wrong. | Update, then [read why](#update-failed). |
+| `Collected Confluence pages are waiting to be indexed.` | The pages are downloaded, not yet searchable. | Update. |
+| `This version of Cortex must index ... again. Searches keep working meanwhile.` | Once, after some upgrades. | Update. |
+| `The index must be rebuilt: ...` | The search cannot use the index. | [Start from scratch](user-guide.md#start-from-scratch-model-changed-index-corrupted). |
+| `Cortex cannot tell whether the index is up to date: ...` | A check could not be done. The reason follows. | See below. |
+| `Nothing has been indexed yet.` | No update ran. | Update. |
+| `No folder is configured.` | Cortex has no documents folder. | [Choose it](#change-kb). |
+| `The configured folder cannot be reached.` | A drive or a share is away. | Connect it, or [choose another folder](#change-kb). |
+| `The configuration is invalid.` | The settings file is damaged. | Run `cortex doctor`. |
+
+"Update" means: `Update my documents` in Companion, or `cortex sync`.
+
+When Cortex cannot tell:
+
+- the folder answers too slowly: check again later;
+- the folder is empty: connect the drive; what was indexed before is kept;
+- some folders cannot be read: restore your access;
+- the collected Confluence pages cannot be checked: correct the file or folder named below the answer;
+- no complete update is on record: update once. This is normal right after an upgrade from an earlier version.
+
+<!-- faq:update-failed -->
+<a id="update-failed"></a>
+## My update failed. What do I do?
+
+1. Open `History` in Companion.
+2. Open `What happened` under the update.
+3. Read which file is named, and why.
+4. Correct the cause.
+5. Click `Try again` or `Update my documents`.
+
+Without Companion, the result of this command lists the same problems:
+
+```powershell
+cortex sync
+```
+
+| Frequent cause | What to do |
+|---|---|
+| A file is open in another program, access is refused, it is damaged or protected by a password | Close or repair it, then update. |
+| A text file is not saved in UTF-8 | Save it in UTF-8, then update. |
+| A folder cannot be found | Connect the drive or the share, or choose another folder. |
+| Another update is running | Wait for it to finish. |
+| The Confluence access token is missing, expired or refused | Save a new one in `My sources`. |
+| Confluence did not answer | Check your network, then update. |
+| The index was built with another search model | [Start from scratch](user-guide.md#start-from-scratch-model-changed-index-corrupted). |
+
+**What stays searchable:**
+
+- the older version of a file that could not be read;
+- the content of a folder that is missing or cannot be read;
+- the Confluence pages downloaded before;
+- after a stopped update, what was already added. The next update does the rest.
+
+Still failing? Run `cortex doctor`. It says what is wrong and what to run.
+
+<!-- faq:nothing-found -->
+<a id="nothing-found"></a>
+## The search finds nothing. Why?
+
+Check these points in order.
+
+**1. Is the document indexed?**
+
+- Open `Home` in Companion, or run `cortex status`.
+- If an update is needed, run it.
+
+**2. Can Cortex read this file?**
+
+- Cortex reads Markdown (`.md`) and PDF files.
+- A scanned PDF holds images, no text: it cannot be searched.
+- A Markdown file with almost no text is left out.
+- By default, a Markdown file over 1 MB or a PDF over 50 MB is left out.
+- Some folders are never read, `_archive` or `_trash` for example, and the file `00_INDEX.md`. `cortex config` lists them.
+
+**3. Is a filter set?**
+
+- In Companion, remove the filters of `Search`.
+- On the command line, remove `--section` and `--source-kind`.
+
+**4. Is it the right folder?**
+
+- Look at `Settings` > `Documents folder`, or run `cortex config`.
+- With sections, only the named folders are searched. `cortex sections` lists them.
+
+**5. Was the AI tool open while you changed the settings?**
+
+- Close it, then open it again.
+
 <!-- faq:data-locations -->
 ## Where do configuration, the index, models, and logs live, and how much space is needed?
 
 Lightweight configuration lives in `%APPDATA%\Cortex\config.toml`. By default,
 generated local data lives under `%LOCALAPPDATA%\Cortex`:
 
-- `chroma_db\` contains the vector index;
+- `chroma_db\` and `lexical.db` hold the search index;
+- `ingestion\` holds the downloaded Confluence pages;
 - `models\` contains the ONNX models;
 - `logs\cortex.log` and its rotations contain logs;
 - `chroma_db.write.lock` coordinates writes.
@@ -41,72 +173,74 @@ The attested model payload contains 12 files totaling 386,522,634 bytes
 selected knowledge-base folder.
 
 <!-- faq:change-kb -->
+<a id="change-kb"></a>
 ## How do I change the knowledge-base path after installation?
 
-Edit `kb_path` in `%APPDATA%\Cortex\config.toml`, close clients that use Cortex,
-then restart them and run `cortex sync`. The new process reloads configuration;
-incremental sync adds files from the new folder and removes paths that are no
-longer present from the index.
+1. Open `Settings` in Companion.
+2. Under `Documents folder`, click `Browse` and choose the folder.
+3. Click `Save the folder`.
+4. Click `Update my documents` on `Home`.
+5. Close your AI tools, then open them again.
 
-To start with fresh configuration and a fresh index instead, use:
+Without Companion:
 
 ```powershell
-$env:CORTEX_KB_PATH = "D:\NewKnowledgeBase"
-cortex setup --reset --yes
+cortex config set --kb-path "D:\NewKnowledgeBase"
+cortex sync
 ```
 
-Reset removes Cortex configuration and generated data, never documents from the
-old or new knowledge base. `CORTEX_KB_PATH` overrides the configuration file for
-the current process.
+Give the full path of the folder. The update adds the files of the new folder and removes from the search those that are no longer there. Your files are never deleted.
+
+The `CORTEX_KB_PATH` variable, when it exists, wins over this choice for every program that sees it. Give it the full path of the folder.
+
+To start again with new settings and a new index, see [Reinstall and reset](windows-install.md#reinstall-and-reset).
 
 <!-- faq:sync-after-edits -->
+<a id="sync-after-edits"></a>
 ## Must I reindex after adding, changing, or deleting documents?
 
-Yes. Cortex does not install a file watcher. Run one of these paths:
+Yes. Cortex does not watch your files. Choose one way:
+
+- **Now:** click `Update my documents` on `Home` in Companion.
+- **Automatically:** open `Schedule`, then click `Turn on automatic update`.
+- **Command:**
 
 ```powershell
 cortex sync
 ```
 
-You can also use Companion's synchronization or request the `cortex_sync` MCP
-tool from a client. Sync is incremental: it reprocesses new or changed files and
-removes files that were deleted, emptied, or newly excluded. To rebuild from
-scratch after a model change or corruption, close clients, run
-`cortex daemon stop --wait` if the shared server is enabled, delete
-`%LOCALAPPDATA%\Cortex\chroma_db`, then run a sync.
+An AI tool can also run the update with `cortex_sync`.
+
+An update reads new and changed files, and removes from the search the files you deleted, emptied or excluded.
+
+To rebuild the index after a model change or a corruption, follow [Start from scratch](user-guide.md#start-from-scratch-model-changed-index-corrupted).
 
 <!-- faq:client-not-seeing-cortex -->
+<a id="client-not-seeing-cortex"></a>
 ## My client cannot see Cortex. What should I check?
 
-First fully restart the client: MCP configurations are generally loaded at
-startup. Then run:
+1. Close the AI tool completely, then open it again.
+2. In Companion, open `Settings` > `AI tools` and click `Check again`.
+3. If the tool is not connected, click `Connect my AI tools`.
+
+Without Companion:
 
 ```powershell
 cortex check --clients all
 cortex doctor
 ```
 
-`cortex check` validates registered entries and paths. `cortex doctor` performs
-strictly read-only diagnostics and says first how many problems there are and
-what to type for each. A tool you did not connect is only named on its own line
-when another one is connected, although the exit code stays 1. `cortex doctor
---all` lists every check with `FAIL`, `WARN`, `UNKNOWN`, or `SKIP`. If the entry
-is missing, run `cortex register --clients all`, then restart the client again.
-Registration is user-scoped and preserves other MCP servers in shared files.
+`cortex check` verifies the connections of the AI tools. `cortex doctor` changes nothing: it says first what is wrong, and what to run for each problem. `cortex doctor --all` lists every check.
+
+When Claude Code does not answer in time, the doctor says so as a warning (exit code 0). It does not call the connection missing.
+
+If the entry is missing, run `cortex register`, then restart the AI tool. Your other MCP servers are kept.
 
 <!-- faq:uninstall -->
+<a id="uninstall"></a>
 ## What does Windows uninstall remove, and how do I clean everything?
 
-The uninstaller first attempts `cortex unregister --yes --clients all`, then
-removes the application, its shortcuts, its user `PATH` entry, and the installed
-model files. Other MCP servers are preserved.
-
-The knowledge base is never deleted. `%APPDATA%\Cortex\config.toml`, the index,
-and logs under `%LOCALAPPDATA%\Cortex` are not explicit uninstaller cleanup
-targets and may remain. For a complete cleanup, close every client, uninstall
-Cortex, then manually delete `%APPDATA%\Cortex` and `%LOCALAPPDATA%\Cortex`.
-Delete the documents folder only if you also intend to erase your own source
-files.
+The uninstaller removes the program and keeps your documents, settings and index: see [Uninstallation](windows-install.md#uninstallation) for what it removes and how to delete the rest.
 
 <!-- faq:logs -->
 ## Where are the logs, and how do I read them?
@@ -152,15 +286,18 @@ other vulnerability fails the job. An ignore is removed as soon as a fix can be
 pinned.
 
 <!-- faq:parallel-clients -->
+<a id="parallel-clients"></a>
 ## Can I use multiple Cortex clients in parallel?
 
-Yes for searches. Reads through `cortex_search` and `cortex_freshness` do not
-take the write lock. However, only one sync operation can write to ChromaDB at a
-time. Every write entry point takes an OS-level file lock; a second writer waits
-for at most 30 seconds, then fails cleanly without writing and asks you to retry
-later.
+Yes. Searches run side by side.
 
-Do not run `sync.bat`, `cortex sync`, and `cortex_sync` simultaneously. Let the
-first sync finish, then retry the second. The operating system automatically
-releases the lock if its process exits or crashes, so stale-lock cleanup is not
-normally required.
+Only one update writes at a time. When a second one starts:
+
+- it waits up to 30 seconds, then stops without changing anything;
+- Companion says `Another update is already running. Wait for it to finish.`;
+- `cortex sync` says it and ends with code 2;
+- an AI tool is told that the update was not started, and to try again.
+
+With the shared service, an AI tool that asks for an update already running gets the result of that update.
+
+If a program stops or crashes, Windows releases its lock: there is nothing to clean up.

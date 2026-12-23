@@ -70,13 +70,16 @@ cortex setup --clients claude-desktop,codex
 ```
 
 Le setup demande d'abord le dossier, puis les clients, puis s'il faut construire
-l'index. Le dossier doit exister. Un lecteur entier ou le profil utilisateur
+l'index. Le dossier doit exister ; le setup enregistre son chemin complet. Un lecteur entier ou le profil utilisateur
 entier demandent une confirmation (`--yes` se contente d'avertir). Une nouvelle
 configuration indexe le dossier entier, quel que soit le nom des sous-dossiers.
 Quand une configuration existe déjà, `--kb-path` n'est pas appliqué : le setup
 indique le dossier réellement utilisé et comment le changer. Il avertit aussi
 quand `CORTEX_KB_PATH` diffère de ce dossier, car la variable l'emporte pour tout
-programme qui la voit.
+programme qui la voit. Un fichier valide qui ne nomme aucun dossier reçoit celui
+qui est donné. Si le fichier est illisible, `setup --kb-path` s'arrête avec les
+commandes de réparation (sortie 1) ; sans `--kb-path`, il connecte les outils d'IA
+et se termine par `[WARN]`.
 
 Avant d'indexer, le setup affiche le nombre de documents Markdown et PDF trouvés.
 Un dossier vide est un succès : ajouter des documents, puis lancer `cortex sync`.
@@ -93,7 +96,9 @@ section) ; `--no-index` permet de lancer `sync.bat` séparément ensuite.
 Avec `all`, `registered` ou sans liste, un fichier client illisible, ou une
 entrée Claude Code différente, est signalé `SKIP` avec la commande à lancer après
 réparation, et les autres clients sont enregistrés. Avec des noms explicites, un
-seul fichier illisible annule l'opération avant toute écriture.
+seul fichier illisible annule l'opération avant toute écriture. `cortex register`
+sans clients nommés saute un client trop lent ou impossible à écrire, et ne laisse
+aucune sauvegarde.
 
 ### Sources d'ingestion optionnelles
 
@@ -125,7 +130,15 @@ enregistre le serveur MCP `cortex`. Chaque fichier modifié reçoit une
 sauvegarde horodatée et est remplacé atomiquement ; les autres réglages et
 serveurs MCP sont conservés, de même que les clés ajoutées à l'entrée Cortex
 (`env`, `timeout`, `disabled`...). L'entrée Codex reçoit
-`startup_timeout_sec = 60` quand elle n'a pas de valeur propre.
+`startup_timeout_sec = 60` quand elle n'a pas de valeur propre. Un fichier TOML
+avec une marque d'ordre des octets est accepté.
+
+Un fichier de réglages JSON qui contient des commentaires (un `mcp.json` de VS
+Code, par exemple) est lu, jamais modifié : `cortex register --clients vscode`
+affiche l'entrée à ajouter à la main, et `cortex unregister` demande de la retirer
+à la main. `cortex unregister` retire directement l'entrée de Claude Code et
+signale tout échec autre que "introuvable" ; chez Codex, il retire aussi les
+sous-tables `[mcp_servers.cortex.*]`.
 
 | Client | Configuration utilisateur | Entrée Cortex |
 |---|---|---|
@@ -212,3 +225,23 @@ Pour un diagnostic support complet, lancer ensuite le
 problèmes et les avertissements, chacun avec ce qu'il faut taper ou faire.
 `cortex doctor --all` ajoute la liste complète des contrôles, dont les
 connexions aux comptes, qui ne se vérifient qu'à la main.
+
+## Tests
+
+```powershell
+python -m pytest tests/ -v
+```
+
+Les tests unitaires (`tests/test_chunker.py`) tournent toujours. Les tests
+d'intégration (`tests/test_search.py`) sont automatiquement ignorés si le
+`chroma_path` résolu n'existe pas encore.
+
+### Barrière qualité locale
+
+```powershell
+python -m pip install -e ".[dev]"
+python -m pre_commit run --all-files
+```
+
+Chaque commit passe Ruff, mypy en mode strict et la suite pytest complète. La CI
+rejoue ces mêmes hooks, sans configuration qualité parallèle.

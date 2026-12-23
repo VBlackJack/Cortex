@@ -19,18 +19,19 @@ supported MCP clients.
 3. Double-click only after that check. Until the binary is signed, SmartScreen
    may still show an unknown-publisher warning; then select `More info` and
    `Run anyway`.
-4. Choose the knowledge-base folder. The default is
+4. On the `Knowledge base folder` page, choose your folder. The default is
    `%USERPROFILE%\Documents\Cortex-KB`; it may start empty.
-5. By default, Cortex uses `Index everything in this folder` and the shared
-   background service. Check `Customize advanced options` on the folder page
-   only if you want to switch to `Organize into sections` (`knowledge`,
-   `projects`, `notes`) or change the startup mode.
-6. On the completion page, keep `Launch Cortex Companion` selected and click
+5. Keep the recommended choices: `Index everything in this folder (recommended)`
+   and `Shared background service (recommended)`. Check
+   `Customize advanced options (sections, startup mode)` only to choose
+   `Organize into sections (advanced)` (`knowledge`, `projects`, `notes`) or
+   `Separate instance per AI app`.
+6. If your team gave you a profile file, choose it on the
+   `Team profile (optional)` page. Otherwise leave it blank.
+7. On the last page, keep `Launch Cortex Companion` selected and click
    `Finish`. Installation never starts indexing.
-7. In Companion, click `Update my documents` on the `Home` screen when ready
-   (or open `Synchronization`). Duration depends on the number and size of
-   your documents; follow the result there. Then restart the registered AI
-   applications.
+8. In Companion, click `Update my documents` on `Home` (or open
+   `Synchronization`). Then close your AI tools and open them again.
 
 Installation does not require administrator privileges. Cortex is installed
 under `%LOCALAPPDATA%\Programs\Cortex`. New terminals opened after installation
@@ -50,48 +51,35 @@ generated index remain local.
 
 ### First Confluence configuration
 
-After Companion connects to Cortex:
+One route, in Companion:
 
-1. Save the masked Confluence PAT under `Settings`.
-2. Open `My sources`, select `Add a source`, and paste a full page URL.
-3. Choose the PAT expiry and classification, then verify the inferred space key.
-4. Select `View the documents to add`, then confirm the page.
+1. Open `My sources`.
+2. Click `Add Confluence pages`.
+3. Paste the link of a page or a space, then click `View the documents to add`.
+4. Enter your Confluence access token and its expiry date, then click
+   `Save and continue`.
+5. Choose what to add, then confirm.
+6. Click `Update my documents`.
 
-Companion creates and validates `%APPDATA%\Cortex\confluence.toml`; manual
-editing is not required. The PAT stays in the DPAPI-protected Windows
-Credential Manager and is never copied into TOML.
-The delivered converter is selected and validated automatically. Advanced
-options exist only for developers who need to test another binary.
+Companion writes the settings itself. Windows keeps the token safe; Cortex writes
+it to no file.
 
 ## Terminal-free use
 
-Cortex Companion is added to the Start menu and opens after a guided install.
-For first use:
+Cortex Companion is in the Start menu.
 
-1. Open `Settings`. Companion normally detects the `cortex.exe` installed in the
-   parent folder of the same Cortex installation. If the path needs correction,
-   select `%LOCALAPPDATA%\Programs\Cortex\cortex.exe`, then `Save and connect`.
-   On a slow computer, also select a 15, 30, 60, or 120 second maximum Cortex
-   command timeout; the default is 30 seconds. Since `2026.0901.02`, this value
-   applies to the compatibility check, Cortex settings reads, and
-   `My sources` commands. If it expires, Companion keeps mutations
-   disabled and directs the user back to `Settings` to increase the value.
-2. Verify the `Knowledge base folder`. To change it, choose an existing folder,
-   then select `Save the folder`.
-3. Add documents to that folder.
-4. Click `Update my documents` on `Home` (or open `Synchronization` and select
-   `Synchronize local documents`). The screen remains available to follow the
-   result and inspect details if the operation fails.
+1. Choose your folder: `Settings` > `Documents folder` > `Browse`, then
+   `Save the folder`.
+2. Add your documents to it.
+3. Click `Update my documents` on `Home`.
+4. Connect your AI tools: `Settings` > `AI tools` > `Connect my AI tools`.
 
-Companion follows the Windows language and theme. To change them, open
-`Appearance and language` in `Settings`; `Follow Windows` restores the default.
-A language change applies the next time Companion starts.
+If Companion does not find Cortex, choose
+`%LOCALAPPDATA%\Programs\Cortex\cortex.exe` in `Settings`, then click
+`Save and connect`.
 
-Two technical shortcuts remain available in the Start menu:
-
-- `Cortex Sync` indexes new documents and keeps the console open to show the
-  result.
-- `Cortex Doctor` validates the installation and also keeps its result visible.
+The Start menu also holds `Cortex Sync` (updates the documents) and
+`Cortex Doctor` (checks the installation). Both keep their result visible.
 
 ## Silent installation
 
@@ -156,6 +144,11 @@ Running a newer `Cortex-Setup.exe` over an existing installation upgrades it in
 place. With the default Keep choice (see Reinstall and reset below), it keeps
 the configuration, the index, and the document folder.
 
+The first update after an upgrade may read every document again. It happens once,
+and the search keeps working meanwhile. On an index made by an earlier version,
+`cortex status` and Companion cannot confirm that your documents are up to date
+until that update.
+
 Your AI applications may stay open. Setup closes Cortex, says so at the end and
 in its log, and you then restart those applications to use Cortex again. If
 something in the installation folder blocks the upgrade, Setup names it, puts the
@@ -182,20 +175,45 @@ The exit codes of a silent upgrade:
 When `%APPDATA%\Cortex\config.toml` already exists, the wizard offers two
 choices:
 
-- `Keep my current configuration` is the conservative default. The existing
-  folder, mode, and index stay intact, and nothing is indexed. An upgrade
-  refreshes the clients that already use Cortex; an installation after an
+- `Keep my current Cortex configuration (recommended)` is the default. The
+  folder, the mode and the index stay, and nothing is indexed. An upgrade
+  refreshes the AI tools that already use Cortex; an installation after an
   uninstall connects them all again.
-- `Reset configuration` removes only Cortex's configuration and generated data
-  under `%LOCALAPPDATA%\Cortex`, then applies the folder and mode selected in
-  the wizard. The document folder is never deleted.
+- `Reset configuration and clear the generated index` removes Cortex's
+  configuration and generated data, then applies the folder and mode chosen in
+  the wizard.
 
-Close AI applications before a reset: an active server may hold the index open
-and make the operation fail safely. Silent installs still default to Keep;
-`/RESETCONFIG` explicitly requests a reset:
+What a reset never touches:
+
+- your documents;
+- the model files;
+- files that Cortex did not create in `%LOCALAPPDATA%\Cortex`: they are kept and
+  named (`Kept (not created by Cortex)`).
+
+A reset is refused, and nothing is deleted, when:
+
+- your documents folder or a section folder is inside `%LOCALAPPDATA%\Cortex`;
+- the settings cannot be read and that folder holds something Cortex did not
+  create.
+
+A reset stops the shared Cortex service itself. If something still holds it,
+nothing is deleted: close your AI tools, run `cortex daemon stop --wait`, then try
+again. In per-client mode, close your AI tools first.
+
+If a reset or the setup fails, the last page of the installer says why, and the
+installer log holds the output of the setup.
+
+A silent installation keeps the configuration. `/RESETCONFIG` asks for a reset
+(with a window, it only preselects it: your choice on the page wins):
 
 ```powershell
 Cortex-Setup.exe /VERYSILENT /RESETCONFIG /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE=whole
+```
+
+Without the installer:
+
+```powershell
+cortex setup --reset
 ```
 
 ## Uninstallation
@@ -203,9 +221,13 @@ Cortex-Setup.exe /VERYSILENT /RESETCONFIG /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE
 If an upgrade was interrupted (power cut, Setup stopped by hand), run Setup again
 before uninstalling.
 
-Uninstall Cortex from `Settings > Apps`. While your documents are being indexed,
-the uninstaller asks whether to go on; a silent uninstall waits a few seconds and
-goes on. The uninstaller:
+**To remove the program only:**
+
+1. Open `Settings > Apps` in Windows.
+2. Uninstall Cortex.
+
+While your documents are being indexed, the uninstaller asks whether to go on; a
+silent uninstall waits a few seconds and goes on. The uninstaller:
 
 - removes Companion's scheduled task, only when the ownership token matches; an
   absent or foreign task is never deleted;
@@ -216,7 +238,27 @@ goes on. The uninstaller:
   `%LOCALAPPDATA%\Cortex\daemon`;
 - removes only its own entry from the user PATH.
 
-The Cortex configuration, local Companion settings, index, and document folder
-are preserved so that an uninstall never destroys user data. Run
-`cortex purge` before uninstalling to also remove the Cortex configuration
-and index.
+Your documents, settings and index are kept.
+
+**To remove the data too**, do this **before** uninstalling:
+
+1. Close your AI tools. An open one starts Cortex again and recreates its folder.
+2. Look at what would be deleted:
+
+```powershell
+cortex purge --dry-run
+```
+
+3. Delete it. Cortex lists the plan and asks you to type `purge`:
+
+```powershell
+cortex purge
+```
+
+`cortex purge` deletes the settings, the index, the logs, the downloaded
+Confluence pages and the stored Confluence token. It keeps your documents, the
+downloaded models (`--include-models` deletes them) and what Cortex did not create
+(listed under `Kept:`). It deletes nothing when a settings file cannot be read.
+
+Already uninstalled? Delete `%APPDATA%\Cortex` and `%LOCALAPPDATA%\Cortex` by
+hand. First check that no document of yours is inside them.

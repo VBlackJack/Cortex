@@ -4,41 +4,96 @@
 
 [Retour au sommaire](index.md)
 
-## Indexation (sync)
+## Commandes
 
-### Sync complète (toutes les sections)
+Les groupes de `cortex --help`. `cortex <commande> --help` liste les options.
+
+| Groupe | Commande | Usage |
+|---|---|---|
+| Start | `cortex setup` | Choisir le dossier, connecter les outils d'IA, construire l'index. |
+| Start | `cortex status` | Les documents sont-ils à jour ? |
+| Start | `cortex sync` | Mettre à jour les documents. |
+| Start | `cortex search` | Rechercher depuis la console. |
+| Settings | `cortex sections` | Choisir les dossiers cherchés. |
+| Settings | `cortex config` | Voir ou modifier les réglages. |
+| Settings | `cortex register` / `cortex unregister` | Connecter ou déconnecter les outils d'IA. |
+| Settings | `cortex confluence` | Jeton et téléchargement Confluence. |
+| Settings | `cortex profile` | Réglages d'équipe. |
+| Repair | `cortex doctor` | Ce qui ne va pas, et quoi lancer. |
+| Repair | `cortex check` | Les outils d'IA sont-ils connectés ? |
+| Repair | `cortex purge` | Supprimer les données Cortex. |
+| Advanced | `cortex serve`, `cortex daemon`, `cortex ingestion`, `cortex bundle`, `cortex stats`, `cortex init` | Serveur, service partagé, diagnostic. |
+
+```powershell
+cortex setup [--clients all] [--no-index] [--reset] [--yes]
+cortex status [--json]
+cortex sync [section] [--json] [--verbose]
+cortex search QUERY [--section SECTION] [--top-k N] [--verbose]
+cortex sections [add NAME [--folder PATH] | remove NAME]
+cortex config [get|set|roots|set-root|clear-root|server|set-server-mode]
+cortex register [--clients all]
+cortex confluence [--config FILE] [--ingestion-config FILE] {store-credential,sync}
+cortex doctor [--json] [--all]
+cortex check [--clients all]
+cortex purge [--dry-run] [--yes]
+cortex ingestion [--config FILE] {status,due} SOURCE_KIND
+cortex stats [--days N | --all] [--json]
+cortex init
+```
+
+## Mettre à jour les documents (sync)
+
+Dans Companion : cliquez sur `Mettre à jour mes documents` depuis `Accueil`.
+
+En ligne de commande :
 
 ```powershell
 cortex sync
 ```
 
-L'action `Synchroniser les documents locaux` de Companion fait la même chose
-sans terminal. `sync.bat` est l'équivalent pour un clone des sources
-(développement).
+`sync.bat` est l'équivalent pour un clone des sources (développement).
 
-Le sync est incrémental : seuls les fichiers nouveaux ou modifiés (détectés par
-SHA-256 et version du contrat de chunking) sont retraités. Les fichiers
-supprimés, vides ou devenus exclus sont retirés de l'index.
+La mise à jour est incrémentale : seuls les fichiers nouveaux ou modifiés
+(détectés par SHA-256 et version du contrat de chunking) sont relus. Les fichiers
+supprimés, vidés ou devenus exclus sont retirés de l'index.
 
-Un sync complet réconcilie aussi le Markdown de la génération d'ingestion
-publiée courante. Les générations pending ou incomplètes ne sont jamais
-indexées ; une génération indisponible préserve les lignes `doc` déjà indexées.
+Une mise à jour complète réconcilie aussi le Markdown de la génération
+d'ingestion publiée courante. Les générations pending ou incomplètes ne sont
+jamais indexées ; une génération indisponible préserve les lignes `doc` déjà
+indexées.
 
-Sur une nouvelle installation Windows, ce sync couvre tout le dossier de base
-de connaissances, récursivement. Le filtrage par section ci-dessous concerne
+Sur une nouvelle installation Windows, la mise à jour couvre tout le dossier de
+base de connaissances, récursivement. Les sections ci-dessous concernent
 uniquement le mode avancé.
+
+### Mise à jour automatique
+
+1. Ouvrez `Planification` dans Companion.
+2. Choisissez `Tous les jours` ou `Toutes les heures`.
+3. Cliquez sur `Activer la mise à jour automatique`.
+
+Elle s'exécute quand votre session Windows est ouverte et ne demande aucun droit
+administrateur. Sans Companion, lancez `cortex sync` dans une tâche planifiée.
+
+### Depuis un outil d'IA
+
+```
+cortex_sync                       # toutes les sections
+cortex_sync section="operations"  # une seule section
+```
+
+Une mise à jour longue ne bloque pas l'outil d'IA :
+
+| L'outil d'IA reçoit | Sens |
+|---|---|
+| `Index update still running` | Après environ 40 secondes, la mise à jour continue tant que l'application reste ouverte. La recherche fonctionne. Un nouvel appel à `cortex_sync` dit comment elle s'est terminée. |
+| `Index update not started` | Une autre mise à jour est en cours. Réessayer dans quelques minutes. |
+| `Cortex is updating its index. Try again in a moment.` | Une recherche n'a pas pu ouvrir l'index à cet instant. |
 
 ### Sync d'une seule section
 
 ```powershell
 cortex sync operations
-```
-
-### Depuis un client MCP
-
-```
-cortex_sync                       # toutes les sections
-cortex_sync section="operations"  # une seule section
 ```
 
 ### Une section a déménagé
@@ -61,13 +116,21 @@ changent pas ; voir
 
 ### Repartir de zéro (modèle changé, index corrompu)
 
-1. Quitter tous les clients MCP connectés à Cortex.
-2. Si le serveur partagé est activé, l'arrêter pour qu'il libère l'index :
+À faire seulement quand Cortex le demande, ou quand l'index est abîmé. Vos
+documents et les pages Confluence téléchargées restent.
+
+1. Quittez tous les outils d'IA connectés à Cortex, et Companion.
+2. Si le service partagé est activé, arrêtez-le pour qu'il libère l'index :
    `cortex daemon stop --wait`.
-3. Supprimer le dossier `%LOCALAPPDATA%\Cortex\chroma_db\` (ou le `chroma_path`
-   configuré).
-4. Lancer `cortex sync`.
-5. Relancer les clients MCP.
+3. Ouvrez `%LOCALAPPDATA%\Cortex` (ou le dossier de votre réglage
+   `chroma_path`).
+4. Supprimez le dossier `chroma_db`.
+5. Supprimez `lexical.db`, ainsi que `lexical.db-wal` et `lexical.db-shm` s'ils
+   sont là.
+6. Lancez `cortex sync`.
+7. Rouvrez vos outils d'IA.
+
+Jusqu'à la fin de l'étape 6, `cortex status` répond que rien n'a été indexé.
 
 ## L'index est-il à jour ?
 
@@ -76,19 +139,27 @@ cortex status          # la réponse d'abord, puis le détail
 cortex status --json   # le même rapport pour un programme
 ```
 
-La commande compare le dossier avec l'index et prend environ une seconde. Elle
-ne charge ni la base vectorielle ni le modèle, n'écrit rien et ne lance jamais
-de synchronisation. Elle signale les fichiers nouveaux, modifiés ou supprimés
-depuis la dernière synchronisation, les dossiers illisibles, une mise à jour
-interrompue ou en échec, des réglages modifiés, des pages Confluence collectées
-qui restent à indexer, et le cas où des documents doivent être réindexés ou
-l'index reconstruit. Elle compare
-les dates des fichiers, pas leur contenu : un fichier seulement touché compte
-comme modifié jusqu'à la synchronisation suivante. Quand elle ne peut pas
-conclure, elle le dit au lieu de répondre "à jour" ; un index construit avant
-l'existence de cette trace reste dans cet état jusqu'à sa prochaine
-synchronisation. `cortex doctor` porte la même réponse dans son contrôle
-`index.up_to_date`.
+La commande compare le dossier avec l'index et prend environ une seconde. Elle ne
+charge ni la base vectorielle ni le modèle (elle demande seulement au fichier de
+la base s'il contient encore un passage), n'écrit rien et ne lance jamais de mise
+à jour. Elle signale les fichiers nouveaux, modifiés ou supprimés depuis la
+dernière mise à jour, les dossiers illisibles, une mise à jour interrompue ou en
+échec, des réglages modifiés, des pages Confluence collectées qui restent à
+indexer, et le cas où des documents doivent être réindexés ou l'index
+reconstruit.
+
+- Elle compare la taille et la date de chaque fichier avec celles que la dernière
+  mise à jour a vues, pas le contenu : un fichier seulement touché compte comme
+  modifié jusqu'à la mise à jour suivante.
+- Un document devenu illisible est listé ; la recherche continue de donner son
+  ancien texte.
+- Quand elle ne peut pas conclure, elle le dit au lieu de répondre "à jour". Un
+  index créé par une version précédente reste dans cet état jusqu'à sa prochaine
+  mise à jour.
+
+`cortex doctor` porte la même réponse dans son contrôle `index.up_to_date`.
+Chaque réponse et quoi faire :
+[Mes documents sont-ils à jour ?](faq.md#up-to-date)
 
 ## Recherche
 
@@ -150,6 +221,35 @@ client lit la suite avec `cortex_read`.
 Un dossier ou une section retiré des réglages n'est plus montré, même avant la
 prochaine mise à jour. Un outil d'IA déjà ouvert prend le changement en compte après
 son redémarrage ; le service partagé suit de lui-même.
+
+`retrieval_mode=vector` peut prendre jusqu'à environ une demi-seconde de plus
+quand les réglages ont changé et qu'aucune mise à jour n'a eu lieu depuis.
+
+## Les dossiers cherchés
+
+```powershell
+cortex sections                          # les lister
+cortex sections add NAME                 # chercher un dossier de plus du dossier de documents
+cortex sections add NAME --folder PATH   # chercher un dossier extérieur, sous NAME
+cortex sections remove NAME              # ne plus le chercher ; ses fichiers ne sont pas touchés
+```
+
+Cela concerne le mode sections. Avec le dossier entier, il n'y a rien à ajouter
+ni à retirer.
+
+## Supprimer les données Cortex
+
+Regardez d'abord le plan. Rien n'est supprimé :
+
+```powershell
+cortex purge --dry-run
+```
+
+`cortex purge` montre le même plan, puis demande de taper `purge`. Sans terminal,
+il lui faut `--yes`. Fermez d'abord vos outils d'IA : un outil ouvert relance
+Cortex et recrée le dossier de données (signalé par
+`Created again by an open AI tool`). Ce qui est conservé et les étapes complètes :
+[Désinstallation](installation-windows.md#désinstallation).
 
 ## Les cinq outils MCP
 
@@ -214,12 +314,16 @@ Pour revenir en arrière, mettez `mode = "per-client"` (ou supprimez la table
 puis redémarrez les clients et lancez `cortex daemon stop`. Les sessions déjà
 rattachées au démon le gardent jusqu'à leur fermeture.
 
-Une modification de `config.toml` fait se drainer et s'arrêter le démon ; la
-requête suivante en relance un neuf avec les nouveaux réglages. Une session
-repasse d'elle-même en mode par client quand le démon ne répond pas en 20
-secondes au démarrage (45 à la reconnexion), ou quand le client résout d'autres
-réglages que le service en cours.
-Détails : [Configuration](configuration.md#serveur-partagé) et
+Une modification de `config.toml` qui se charge fait se drainer et s'arrêter le
+démon ; la requête suivante en relance un neuf avec les nouveaux réglages. Un
+fichier illisible ou invalide ne change rien pour les sessions ouvertes : le démon
+garde ses réglages jusqu'à la réparation du fichier. `cortex doctor` nomme
+l'erreur, et un outil d'IA lancé entre-temps n'a pas Cortex.
+
+Une session repasse d'elle-même en mode par client quand le démon ne répond pas en
+20 secondes au démarrage (45 à la reconnexion), ou quand le client résout d'autres
+réglages que le service en cours. Détails :
+[Configuration](configuration.md#serveur-partagé) et
 [Architecture](architecture.md#mode-par-client-ou-mode-partagé).
 
 ## Opérations d'ingestion
@@ -248,26 +352,40 @@ liste blanche et le contrat du convertisseur.
 
 ## Cortex Doctor
 
-Le premier outil à lancer pour un diagnostic support est strictement
-read-only : il ne répare, ne crée et n'écrit rien, pas même un log applicatif.
-L'index est inspecté via SQLite `mode=ro&immutable=1` plutôt que par
-`PersistentClient`.
+Le premier outil à lancer quand quelque chose ne va pas. Il est strictement en
+lecture seule : il ne répare, ne crée et n'écrit rien, pas même un log
+applicatif.
 
 ```powershell
-# Rapport lisible a copier-coller
-python setup_config.py --doctor
-cortex doctor
-
-# Schema JSON stable (schema_version = 1)
-python setup_config.py --doctor --json
+cortex doctor         # ce qui ne va pas, et quoi lancer
+cortex doctor --all   # tous les contrôles
+cortex doctor --json  # JSON stable (schema_version = 1)
 ```
 
-Le rapport couvre Python et les dépendances, la configuration et `kb_path`,
-l'état de migration, le nombre de chunks, le fingerprint, la fraîcheur en mode
-summary, le write lock, les dernières erreurs de sync, puis chaque client par
-couches : binaire, extension VS Code éventuelle, entrée MCP, chemins et
-authentification. `UNKNOWN` signifie toujours "non sondable automatiquement" et
-fournit l'action manuelle à effectuer ; il n'est jamais présenté comme OK.
+Il commence par les problèmes et les avertissements, chacun avec sa correction :
+
+```text
+PROBLEM  No AI tool is connected to Cortex.
+         Fix: cortex register
+WARNING  1 document to update: 1 new.
+         Fix: cortex sync
+
+49 other checks passed or do not apply. Details: cortex doctor --all
+```
+
+- Un document ou un dossier illisible a sa propre ligne (`Cannot be read:`), avec
+  ce qu'il faut faire avant `cortex sync`.
+- Quand Claude Code ne répond pas dans le délai, le doctor le signale par un
+  avertissement (code de sortie 0). Il ne déclare pas la connexion absente.
+- `UNKNOWN` (avec `--all`) signifie "non vérifiable automatiquement" et donne
+  l'action manuelle ; il n'est jamais présenté comme OK.
+
+Le rapport complet couvre Python et les dépendances, la configuration et
+`kb_path`, l'état de migration, le nombre de chunks, le fingerprint, la fraîcheur
+en mode summary, le write lock, les dernières erreurs de sync, puis chaque client
+par couches : binaire, extension VS Code éventuelle, entrée MCP, chemins et
+authentification. L'index est inspecté via SQLite `mode=ro&immutable=1` plutôt
+que par `PersistentClient`.
 
 Un seul handshake global lance réellement `server.py`, envoie MCP `initialize`,
 vérifie la réponse puis termine le processus avec un timeout de 20 secondes. Le
@@ -278,25 +396,10 @@ déjà été contrôlé séparément en lecture seule.
 Le code de sortie vaut `0` lorsqu'il n'existe aucun `[FAIL]`. Les statuts
 `[WARN]`, `[UNKNOWN]`, `[INFO]` et `[SKIP]` restent informatifs.
 
-Les sous-commandes installées sont des dispatchers minces vers les mêmes points
-d'entrée que les scripts historiques :
+`cortex setup` enchaîne init, index et enregistrement des clients en un appel
+(voir [Installation](setup.md#setup-en-une-commande)).
 
-```powershell
-cortex setup [--clients all] [--no-index] [--reset] [--yes]
-cortex sync [section] [--json] [--verbose]
-cortex search QUERY [--section SECTION] [--top-k N] [--verbose]
-cortex status [--json]
-cortex sections [add NAME [--folder PATH] | remove NAME]
-cortex config [get|set|roots|set-root|clear-root|server|set-server-mode]
-cortex purge [--dry-run] [--yes]
-cortex stats [--days N | --all] [--json]
-cortex ingestion [--config FILE] {status,due} SOURCE_KIND
-cortex confluence [--config FILE] [--ingestion-config FILE] {store-credential,sync}
-cortex doctor [--json]
-cortex init
-cortex register [--clients all]
-cortex check [--clients all]
-```
+## Rapport de mise à jour et codes de sortie
 
 `cortex sync --json` écrit exactement un document JSON versionné sur stdout,
 tandis que les journaux opérationnels restent sur stderr. Son code de sortie
@@ -332,14 +435,12 @@ plus grave présente l'emporte, index avant configuration avant source :
 | aucune erreur | aucun | `succeeded` | `ok` | `none` |
 
 Pour vider volontairement un index, par exemple après avoir retiré tous les
-documents du dossier de la base, lancez
-`cortex purge --keep-config --keep-credentials`.
+documents du dossier de la base, fermez vos outils d'IA, puis lancez
+`cortex purge --keep-config --keep-credentials`. La commande supprime aussi les
+pages Confluence téléchargées et les journaux.
 
 Sans `--json`, un passage qui se termine sur une recommandation autre que `none`
 écrit, après la liste des problèmes, une ligne `Next:` qui dit quoi faire.
-
-`cortex setup` enchaîne init, index et enregistrement des clients en un appel
-(voir [Installation](setup.md#setup-en-une-commande)).
 
 ## Logs locaux bornés
 
@@ -370,23 +471,3 @@ cortex stats --reset --yes    # Suppression du fichier de métriques local
 
 Définissez `CORTEX_METRICS_DISABLED=1` pour désactiver l'enregistrement des
 événements tout en conservant la lecture et `--reset --yes`.
-
-## Tests
-
-```powershell
-python -m pytest tests/ -v
-```
-
-Les tests unitaires (`tests/test_chunker.py`) tournent toujours. Les tests
-d'intégration (`tests/test_search.py`) sont automatiquement skippés si le
-`chroma_path` résolu n'existe pas encore.
-
-### Barrière qualité locale
-
-```powershell
-python -m pip install -e ".[dev]"
-python -m pre_commit run --all-files
-```
-
-Chaque commit passe Ruff, mypy en mode strict et la suite pytest complète. La CI
-rejoue ces mêmes hooks, sans configuration qualité parallèle.

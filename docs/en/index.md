@@ -29,9 +29,10 @@ client may still pass requested chunks to its model under its own policy.
   local PyInstaller builds and release artifacts.
 - [Setup](setup.md): prerequisites, editable development install from a clone,
   connecting MCP clients (Claude, Codex, Gemini).
-- [User guide](user-guide.md): indexing and sync, search, the five MCP tools,
+- [User guide](user-guide.md): commands, updates, search, the five MCP tools,
   the doctor, logs.
-- [FAQ](faq.md): installation, local data, sync, diagnostics, and security.
+- [FAQ](faq.md): connect an AI tool, documents up to date, failed update, search
+  that finds nothing, local data.
 - [Release notes](release-notes.md): user-visible changes by version and the
   published-history notice.
 - [Configuration](configuration.md): `config.toml`, environment variables,

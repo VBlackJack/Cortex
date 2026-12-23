@@ -34,6 +34,10 @@ FR_WINDOWS_INSTALL = ROOT / "docs" / "fr" / "installation-windows.md"
 EN_WINDOWS_INSTALL = ROOT / "docs" / "en" / "windows-install.md"
 FAQ_MARKERS = (
     "install-or-source",
+    "connect-ai-tool",
+    "up-to-date",
+    "update-failed",
+    "nothing-found",
     "data-locations",
     "change-kb",
     "sync-after-edits",
@@ -242,15 +246,17 @@ def test_novice_local_sync_docs_use_the_exact_companion_labels() -> None:
     than no label at all: the reader searches the interface for a control that, for them,
     does not exist under that name.
     """
-    french = ("`Synchronisation`", "`Synchroniser les documents locaux`")
-    english = ("`Synchronization`", "`Synchronize local documents`")
+    french = ("`Synchronisation`", "`Mettre à jour mes documents`")
+    english = ("`Synchronization`", "`Update my documents`")
+    french_retired = ("`Synchroniser les documents locaux`",)
+    english_retired = ("`Synchronize local documents`",)
     french_historical = ("`Base locale`", "`Synchroniser les documents locaux`")
     english_historical = ("`Local database`", "`Synchronize local documents`")
     documents = {
-        ROOT / "README.fr.md": (french, english + ("`Base locale`",)),
-        ROOT / "README.md": (english, french + ("`Local database`",)),
-        FR_WINDOWS_INSTALL: (french, english + ("`Base locale`",)),
-        EN_WINDOWS_INSTALL: (english, french + ("`Local database`",)),
+        ROOT / "README.fr.md": (french, english + french_retired + ("`Base locale`",)),
+        ROOT / "README.md": (english, french + english_retired + ("`Local database`",)),
+        FR_WINDOWS_INSTALL: (french, english + french_retired + ("`Base locale`",)),
+        EN_WINDOWS_INSTALL: (english, french + english_retired + ("`Local database`",)),
         FR_RELEASE_NOTES: (french_historical, english_historical),
         EN_RELEASE_NOTES: (english_historical, french_historical),
     }
