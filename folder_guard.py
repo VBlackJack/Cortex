@@ -318,10 +318,10 @@ def _read_leniently(config_path: Path) -> dict[str, Any]:
 
 
 def _settings_are_valid(config_path: Path, environ: Mapping[str, str]) -> bool:
-    if not config_path.is_file():
-        return False
     values = {key: value for key, value in environ.items() if not key.startswith("CORTEX_")}
     try:
+        if not config_path.is_file():
+            return False
         return load_user_config(path=config_path, environ=values).kb_path is not None
     except (CortexConfigError, OSError):
         return False
@@ -561,7 +561,7 @@ class ResetLeftovers:
         named: Entries Cortex did not create that a setting names or lies in.
         entries: Files of Cortex inside those, or beside them.
         folders: Folders to remove once nothing is left in them, deepest first.
-        links: Links under a name of Cortex: each with its target and its state.
+        links: Links that the reset removes, each with its target and its state.
         elsewhere: The previous index where the reset does not go.
     """
 

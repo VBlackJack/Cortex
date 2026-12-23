@@ -1495,7 +1495,7 @@ def create_section_folders(
 
 
 def init_user_config(
-    path: Path = CORTEX_CONFIG_PATH,
+    path: Path | None = None,
     environ: dict[str, str] | None = None,
     input_fn: Callable[[str], str] = input,
     *,
@@ -1505,9 +1505,11 @@ def init_user_config(
 ) -> bool:
     """Create schema-v1 user config atomically without overwriting.
 
-    With ``require_folder``, a folder that does not exist is refused and nothing
-    is written.
+    ``path`` defaults to the present ``CORTEX_CONFIG_PATH``. With
+    ``require_folder``, a folder that does not exist is refused and nothing is
+    written.
     """
+    path = CORTEX_CONFIG_PATH if path is None else path
     if path.exists():
         print(f"[OK] Cortex user config already exists: {path}")
         return False
@@ -1544,7 +1546,7 @@ def init_user_config(
 
 def offer_legacy_data_migration(
     *,
-    config_path: Path = CORTEX_CONFIG_PATH,
+    config_path: Path | None = None,
     script_dir: Path = SCRIPT_DIR,
     environ: Mapping[str, str] | None = None,
     input_fn: Callable[[str], str] = input,
@@ -1552,7 +1554,7 @@ def offer_legacy_data_migration(
 ) -> bool:
     """Offer an explicit atomic move from the repository to the data home."""
     config = load_user_config(
-        path=config_path,
+        path=CORTEX_CONFIG_PATH if config_path is None else config_path,
         environ=environ,
         script_dir=script_dir,
     )
@@ -1674,6 +1676,9 @@ def check_user_config() -> bool:
     except (CortexConfigError, CortexDataHomeError) as exc:
         print(f"[FAIL] Cortex user config: {exc}")
         return False
+    except OSError as exc:
+        print(f"[FAIL] Cortex user config: a location it names cannot be reached: {exc}")
+        return False
     print(f"[OK] Cortex user config: {CORTEX_CONFIG_PATH}")
     print(f"     kb_path: {kb_path}")
     print(f"     chroma_path: {config.chroma_path}")
@@ -1708,15 +1713,18 @@ def _validate_entry_paths(entry: Mapping[str, Any] | None) -> str | None:
         return "Cortex MCP entry is missing"
     command = entry.get("command")
     args = entry.get("args")
-    if not isinstance(command, str) or not Path(command).is_file():
-        return f"Server command does not exist: {command!r}"
-    if not isinstance(args, list) or not args or not isinstance(args[0], str):
-        return "server argument is missing"
-    # The server ignores anything after "serve".
-    if args[0] == "serve":
-        return None
-    if not Path(args[0]).is_file():
-        return f"server.py does not exist: {args[0]!r}"
+    try:
+        if not isinstance(command, str) or not Path(command).is_file():
+            return f"Server command does not exist: {command!r}"
+        if not isinstance(args, list) or not args or not isinstance(args[0], str):
+            return "server argument is missing"
+        # The server ignores anything after "serve".
+        if args[0] == "serve":
+            return None
+        if not Path(args[0]).is_file():
+            return f"server.py does not exist: {args[0]!r}"
+    except OSError as exc:
+        return f"The server cannot be checked: {exc}"
     return None
 
 
