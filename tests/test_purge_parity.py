@@ -33,7 +33,6 @@ from tests.tree_tools import dead_drive, make_link, snapshot, under
 _SEGMENT = "0f8fad5b-d9cb-469f-a165-70867728950e"
 _OTHER_SEGMENT = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 _STAMP = "20260101T000000Z"
-_WINDOWS_ONLY = "a junction to a missing drive needs Windows"
 
 
 class _Profile:
@@ -363,30 +362,31 @@ def _dead_index_both(p: _Profile) -> Path:
     return link
 
 
-@pytest.mark.parametrize("build", [_dead_index_link, _dead_index_named, _dead_index_both])
-def test_an_index_on_a_missing_drive_keeps_the_settings_at_every_run(
-    profile: _Profile,
-    build: Callable[[_Profile], Path],
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    if os.name != "nt":
-        pytest.skip(_WINDOWS_ONLY)
-    named = build(profile)
+# A drive that is not there exists only where drives have letters.
+if os.name == "nt":
 
-    _code, preview = profile.purge("--dry-run")
-    assert preview.failed_paths == [str(named)]
-    for _run in range(2):
-        code, report = profile.purge("--yes")
-        output = _text(report, capsys)
+    @pytest.mark.parametrize("build", [_dead_index_link, _dead_index_named, _dead_index_both])
+    def test_an_index_on_a_missing_drive_keeps_the_settings_at_every_run(
+        profile: _Profile,
+        build: Callable[[_Profile], Path],
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        named = build(profile)
 
-        assert code == EXIT_ERROR
-        assert report.failed_paths == [str(named)]
-        assert report.skipped_paths == [str(profile.settings)]
-        assert "Cannot be reached:" in output
-        assert dead_drive() in output
-        assert (profile.settings / "config.toml").is_file()
-        if named.parent == profile.data:
-            assert os.path.lexists(named)
+        _code, preview = profile.purge("--dry-run")
+        assert preview.failed_paths == [str(named)]
+        for _run in range(2):
+            code, report = profile.purge("--yes")
+            output = _text(report, capsys)
+
+            assert code == EXIT_ERROR
+            assert report.failed_paths == [str(named)]
+            assert report.skipped_paths == [str(profile.settings)]
+            assert "Cannot be reached:" in output
+            assert dead_drive() in output
+            assert (profile.settings / "config.toml").is_file()
+            if named.parent == profile.data:
+                assert os.path.lexists(named)
 
 
 @pytest.mark.parametrize("setting", ["chroma_path", "data_root"])
@@ -414,7 +414,7 @@ def test_a_share_that_refuses_is_reported_and_the_rest_is_purged(
     monkeypatch.setattr(os, "lstat", refusing(os.lstat))
     monkeypatch.setattr(os, "scandir", refusing(os.scandir))
     if os.name == "nt":
-        real = ntpath._getfinalpathname  # type: ignore[attr-defined]
+        real = vars(ntpath)["_getfinalpathname"]
         monkeypatch.setattr(ntpath, "_getfinalpathname", refusing(real))
     for key, value in profile.environ.items():
         monkeypatch.setenv(key, value)
@@ -501,14 +501,14 @@ def test_a_documents_folder_that_is_gone_from_the_data_home_protects_nothing(
 def test_the_models_are_kept_whatever_the_case_of_their_name(
     profile: _Profile, models: str
 ) -> None:
-    if os.name != "nt":
-        pytest.skip("folder names differ by case on this system")
     weights = profile.file(profile.data / models / "weights.onnx")
 
     code, report = profile.purge("--yes")
 
-    assert code == EXIT_OK
-    assert report.models_preserved
+    # On a system where names differ by case, it is a folder of the user.
+    ignores_case = os.name == "nt"
+    assert code == (EXIT_OK if ignores_case else EXIT_ERROR)
+    assert report.models_preserved is ignores_case
     assert weights.is_file()
 
 

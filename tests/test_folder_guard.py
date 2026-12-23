@@ -375,20 +375,22 @@ def test_a_folder_that_does_not_answer_does_not_stop_a_reset(
     assert not home.index.exists()
 
 
+# A drive that is not there exists only where drives have letters.
+_ELSEWHERE = ["present", "unreachable"] if os.name == "nt" else ["present"]
+
+
 def _warnings(capsys: pytest.CaptureFixture[str]) -> list[str]:
     return [line for line in capsys.readouterr().out.splitlines() if "[WARN]" in line]
 
 
 @pytest.mark.parametrize("data_home", ["present", "absent"])
-@pytest.mark.parametrize("index", ["present", "unreachable"])
+@pytest.mark.parametrize("index", _ELSEWHERE)
 def test_a_reset_names_the_index_it_leaves_elsewhere(
     home: _Home,
     index: str,
     data_home: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    if index == "unreachable" and os.name != "nt":
-        pytest.skip("only Windows has drive letters")
     if data_home == "absent":
         home.index.unlink()
         home.index.parent.rmdir()
@@ -415,12 +417,10 @@ def test_a_reset_names_the_index_it_leaves_elsewhere(
         assert Path(named[1]).is_file()
 
 
-@pytest.mark.parametrize("target", ["live", "gone", "unreachable"])
+@pytest.mark.parametrize("target", ["gone", "live", *_ELSEWHERE[1:]])
 def test_a_reset_removes_a_link_and_says_where_the_content_is(
     home: _Home, target: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    if target == "unreachable" and os.name != "nt":
-        pytest.skip("only Windows has drive letters")
     link = home.data_home / "chroma_db"
     home.index.unlink()
     link.rmdir()
@@ -539,8 +539,7 @@ def test_damaged_settings_still_name_the_index_in_the_data_home(home: _Home) -> 
 
 
 def test_a_reset_keeps_the_models_whatever_the_case_of_their_name(home: _Home) -> None:
-    if os.name != "nt":
-        pytest.skip("folder names differ by case on this system")
+    # On a system where names differ by case, it is a folder of the user.
     weights = home.note(home.data_home / "Models")
     home.write(home.settings(home.outside))
 

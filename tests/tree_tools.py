@@ -51,7 +51,7 @@ def make_link(link: Path, target: Path) -> None:
         + b"\0\0"
     )
     data = struct.pack("<LHH", 0xA0000003, len(body), 0) + body
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateFileW.restype = ctypes.c_void_p
     handle = ctypes.c_void_p(
         kernel.CreateFileW(str(link), 0x40000000, 0, None, 3, 0x02200000, None)
@@ -60,7 +60,7 @@ def make_link(link: Path, target: Path) -> None:
     done = kernel.DeviceIoControl(
         handle, 0x900A4, data, len(data), None, 0, ctypes.byref(written), None
     )
-    error = ctypes.get_last_error()  # type: ignore[attr-defined]
+    error = ctypes.get_last_error()
     kernel.CloseHandle(handle)
     if not done:
         raise OSError(error, f"cannot create the junction {link}")
