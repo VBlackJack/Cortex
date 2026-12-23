@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -24,12 +25,15 @@ from chromadb.errors import NotFoundError
 import embedding_fingerprint
 import indexer
 import server
+from config import CHROMA_PATH
 from embedding_fingerprint import (
+    REBUILD_GUIDE_SECTION,
     EmbeddingFingerprintMismatchError,
     current_embedding_fingerprint,
     get_validated_collection,
 )
 from indexer import FastEmbedFunction
+from lexical_index import DEFAULT_LEXICAL_PATH
 
 
 class Collection:
@@ -236,3 +240,20 @@ async def test_first_call_returns_the_refusal_for_a_mismatched_collection(
 
     assert "pooling" in response["error"]
     assert "cortex sync" in response["error"]
+
+
+def test_mismatch_sends_to_the_guide_and_names_both_indexes() -> None:
+    metadata: dict[str, Any] = current_embedding_fingerprint()
+    metadata["pooling"] = "cls"
+
+    with pytest.raises(EmbeddingFingerprintMismatchError) as raised:
+        get_validated_collection(Client(Collection(metadata)), embedding_function=object())
+
+    message = str(raised.value)
+    assert str(CHROMA_PATH) in message
+    assert str(DEFAULT_LEXICAL_PATH) in message
+    guide = Path(__file__).resolve().parents[1] / "docs" / "en" / "user-guide.md"
+    section = guide.read_text(encoding="utf-8").split(f"### {REBUILD_GUIDE_SECTION}")[1]
+    assert REBUILD_GUIDE_SECTION in message
+    for name in (Path(CHROMA_PATH).name, DEFAULT_LEXICAL_PATH.name):
+        assert name in section.split("\n### ")[0]

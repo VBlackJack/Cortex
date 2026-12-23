@@ -32,6 +32,7 @@ from config import (
     LEGACY_INDEX_FASTEMBED_VERSION,
 )
 from index_contract import build_embedding_fingerprint, is_attested_fastembed_migration
+from lexical_index import DEFAULT_LEXICAL_PATH
 from write_lock import chroma_write_lock
 
 _LOG = logging.getLogger("cortex.embedding_fingerprint")
@@ -39,6 +40,8 @@ _FINGERPRINT_KEYS = ("embedding_model", "fastembed_version", "pooling")
 _IMMUTABLE_COLLECTION_METADATA_KEYS = {"hnsw:space"}
 # A search must not sit behind a writer: it answers that the index is being updated.
 READ_WRITE_LOCK_WAIT_SECONDS = 1.0
+# The section of the user guide that the rebuild advice sends to.
+REBUILD_GUIDE_SECTION = "Start from scratch"
 
 
 class EmbeddingFingerprintMismatchError(RuntimeError):
@@ -63,8 +66,11 @@ class EmbeddingFingerprintMismatchError(RuntimeError):
         super().__init__(
             "Cortex embedding fingerprint mismatch. "
             f"{details}. Refusing search and writes because the vector spaces "
-            "are incompatible. Rebuild procedure: stop Cortex and any connected "
-            f"MCP clients, delete '{CHROMA_PATH}', then run 'cortex sync' "
+            "are incompatible. Rebuild procedure, as in the section "
+            f"'{REBUILD_GUIDE_SECTION}' of the user guide: stop Cortex and any connected "
+            "MCP clients (and the shared service: 'cortex daemon stop --wait'), delete "
+            f"the folder '{CHROMA_PATH}' and the file '{DEFAULT_LEXICAL_PATH}' (with "
+            f"its '-wal' and '-shm' files if they are there), then run 'cortex sync' "
             "(or synchronize in Cortex Companion)."
         )
 
