@@ -244,6 +244,83 @@ def _place_in_kept_models(p: _Profile) -> list[Path]:
     return [p.data / "models" / "vectors" / "chroma.sqlite3"]
 
 
+def _documents_in_the_data_home(p: _Profile) -> list[Path]:
+    notes = p.data / "my-notes"
+    p.configure(notes)
+    p.index(p.data / "chroma_db")
+    return [p.file(notes / "mine.md")]
+
+
+def _documents_are_the_data_home(p: _Profile) -> list[Path]:
+    p.configure(p.data)
+    p.index(p.data / "chroma_db")
+    return [p.file(p.data / "mine.md")]
+
+
+def _index_under_the_documents(p: _Profile) -> list[Path]:
+    index = p.documents / ".index"
+    p.configure(chroma_path=index)
+    p.index(index)
+    return [p.file(index / "secret.txt"), index / "chroma.sqlite3"]
+
+
+def _index_in_the_documents_folder(p: _Profile) -> list[Path]:
+    p.configure(chroma_path=p.documents)
+    p.index(p.documents)
+    return [p.documents / "chroma.sqlite3"]
+
+
+def _index_and_lock_in_the_settings_folder(p: _Profile) -> list[Path]:
+    p.configure(chroma_path=p.settings / "index", write_lock_path=p.settings / "w.lock")
+    p.index(p.settings / "index")
+    p.file(p.settings / "lexical.db")
+    p.file(p.settings / "w.lock", "")
+    return []
+
+
+def _spelled_documents_in_the_data_home(p: _Profile) -> list[Path]:
+    notes = p.data / "logs" / "my-docs"
+    p.configure(Path("  " + str(notes)))
+    return [p.file(notes / "mine.md")]
+
+
+def _settings_named_by_variables(p: _Profile) -> list[Path]:
+    deeper = p.file(p.settings / "profiles" / "work" / "confluence.toml", "")
+    p.environ["CORTEX_CONFLUENCE_CONFIG_PATH"] = str(deeper)
+    mine = p.file(p.root / "hand" / "pages.toml", "")
+    p.environ["CORTEX_INGESTION_CONFIG_PATH"] = str(mine)
+    return [mine]
+
+
+# Every folder of Cortex, with a file Cortex wrote there and one of the user.
+_FOLDERS_OF_CORTEX = (
+    ("chroma_db", "chroma.sqlite3"),
+    ("chroma_db_rebuild", "chroma.sqlite3"),
+    ("chroma_probe/e5", "lot6d-checkpoint.json"),
+    ("logs", "cortex.log.2"),
+    ("metrics", "usage.jsonl"),
+    ("daemon", "token"),
+    ("run", "cortex-v1.sock"),
+    ("ingestion/doc", "current.json"),
+    ("migration-backups/metadata-v2-20260101T000000Z", "backup-manifest.json"),
+    ("migration-backups/metadata-v2-20260101T000000Z/chroma", "chroma.sqlite3"),
+)
+
+
+def _a_document_in_every_folder(p: _Profile) -> list[Path]:
+    documents = []
+    for folder, ours in _FOLDERS_OF_CORTEX:
+        p.file(p.data / folder / ours)
+        documents.append(p.file(p.data / folder / "my-document.pdf"))
+    return documents
+
+
+def _documents_without_settings(p: _Profile) -> list[Path]:
+    documents = _a_document_in_every_folder(p)
+    (p.settings / "config.toml").unlink()
+    return documents
+
+
 # layout, exit code of the two runs, whether the settings are still there
 _LAYOUTS: dict[str, tuple[Callable[[_Profile], list[Path]], int, int, bool]] = {
     "default": (_default, EXIT_OK, EXIT_OK, False),
@@ -261,7 +338,42 @@ _LAYOUTS: dict[str, tuple[Callable[[_Profile], list[Path]], int, int, bool]] = {
     "index_is_the_data_home": (_index_is_the_data_home, EXIT_OK, EXIT_OK, False),
     "pages_in_the_data_home": (_pages_in_the_data_home, EXIT_OK, EXIT_OK, False),
     "place_in_kept_models": (_place_in_kept_models, EXIT_ERROR, EXIT_ERROR, True),
+    "documents_in_data_home": (_documents_in_the_data_home, EXIT_ERROR, EXIT_ERROR, True),
+    "documents_are_data_home": (_documents_are_the_data_home, EXIT_ERROR, EXIT_ERROR, True),
+    "index_under_documents": (_index_under_the_documents, EXIT_ERROR, EXIT_ERROR, True),
+    "index_is_documents": (_index_in_the_documents_folder, EXIT_ERROR, EXIT_ERROR, True),
+    "index_in_settings": (_index_and_lock_in_the_settings_folder, EXIT_OK, EXIT_OK, False),
+    "spelled_documents": (_spelled_documents_in_the_data_home, EXIT_ERROR, EXIT_ERROR, True),
+    "settings_by_variable": (_settings_named_by_variables, EXIT_OK, EXIT_OK, False),
+    "document_in_every_folder": (_a_document_in_every_folder, EXIT_ERROR, EXIT_ERROR, False),
+    "documents_without_settings": (_documents_without_settings, EXIT_ERROR, EXIT_ERROR, False),
 }
+
+
+def _assert_no_advice_loses_documents(p: _Profile, output: str) -> None:
+    """No line asks to delete what holds, is or lies in documents or a system."""
+    assert "delete it yourself" not in output
+    documents = [p.documents, p.data / "my-notes", p.data / "logs" / "my-docs"]
+    if f"kb_path = {json.dumps(str(p.profile))}" in _settings_text(p):
+        documents.append(p.profile)
+    system = [p.profile, p.roaming, p.local, Path(p.profile.anchor)]
+    for line in output.splitlines():
+        if not line.startswith("  ") or "   (" not in line:
+            continue
+        name, note = line[2:].split("   (", 1)
+        path = Path(name)
+        risky = path in system or any(
+            path == folder or folder in path.parents or path in folder.parents
+            for folder in documents
+        )
+        if risky:
+            allowed = note.replace("delete this file", "").replace("delete the link", "")
+            assert "delete" not in allowed, line
+
+
+def _settings_text(p: _Profile) -> str:
+    settings = p.settings / "config.toml"
+    return settings.read_text(encoding="utf-8") if settings.is_file() else ""
 
 
 @pytest.mark.parametrize("layout", _LAYOUTS)
@@ -275,10 +387,12 @@ def test_the_preview_is_what_the_run_does(
     code, preview = profile.purge("--dry-run")
     assert code == EXIT_OK
     assert snapshot(profile.root) == before
+    _assert_no_advice_loses_documents(profile, _text(preview, capsys))
     code, done = profile.purge("--yes")
     after = snapshot(profile.root)
 
     assert code == first, _text(done, capsys)
+    _assert_no_advice_loses_documents(profile, _text(done, capsys))
     assert preview.removed_paths == done.removed_paths
     assert preview.skipped_paths == done.skipped_paths
     assert preview.failed_paths == done.failed_paths
@@ -291,16 +405,17 @@ def test_the_preview_is_what_the_run_does(
     for entry in after:
         if profile.data in entry.parents or profile.settings in entry.parents:
             assert any(
-                entry == item or item in entry.parents or entry in item.parents
-                for item in named
+                entry == item or item in entry.parents or entry in item.parents for item in named
             ), entry
-    assert all(path in after for path in mine)
-    assert (profile.settings / "config.toml").is_file() is settings_stay
+    assert all(path in after for path in mine), _text(done, capsys)
+    present = layout != "documents_without_settings"
+    assert (profile.settings / "config.toml").is_file() is (settings_stay and present)
 
     again, repeated = profile.purge("--yes")
     output = _text(repeated, capsys)
 
     assert again == second, output
+    _assert_no_advice_loses_documents(profile, output)
     assert repeated.removed_paths == []
     assert snapshot(profile.root) == after
     assert output.splitlines()[0] == (
@@ -539,9 +654,7 @@ def test_a_data_home_that_is_a_link_is_judged_by_its_target(
 def test_a_custom_settings_file_in_the_settings_folder_goes_with_it(
     profile: _Profile,
 ) -> None:
-    custom = profile.file(
-        profile.settings / "work.toml", 'credential_target = "cortex-work"\n'
-    )
+    custom = profile.file(profile.settings / "work.toml", 'credential_target = "cortex-work"\n')
     profile.environ["CORTEX_CONFLUENCE_CONFIG_PATH"] = str(custom)
 
     code, _report = profile.purge("--yes")

@@ -574,7 +574,9 @@ def test_interactive_refusal_shows_the_plan_first_and_touches_nothing(
 
     def ask(prompt: str) -> str:
         shown.append(capsys.readouterr().out)
-        assert prompt == "Type 'purge' to delete everything listed above: "
+        assert prompt == (
+            "Type 'purge' to delete what is listed under 'Cortex purge will delete': "
+        )
         if answer is None:
             raise EOFError
         return answer
@@ -694,6 +696,8 @@ def test_purge_holds_the_service_lock_while_it_deletes(
 ) -> None:
     environ, paths = _seed_environment(tmp_path)
     service = DaemonPaths.from_environ(environ)
+    service.directory.mkdir()
+    service.token.write_text("token", encoding="ascii")
     held: dict[str, bool] = {}
     delete = purge_command._safe_delete_path
 
@@ -711,15 +715,15 @@ def test_purge_holds_the_service_lock_while_it_deletes(
 
     assert code == EXIT_OK
     assert report is not None
-    # Only the folder of the lock goes after the release.
+    # Only what lies in the folder of the lock goes after the release.
     assert held == {
-        "chroma_db": True,
-        "logs": True,
+        "chroma.sqlite3": True,
+        "cortex.log": True,
         "models": True,
         # The settings, file by file.
         "confluence.toml": True,
         "config.toml": True,
-        "daemon": False,
+        "token": False,
     }
     assert not paths["data_home"].exists()
     assert str(paths["data_home"]) in report.removed_paths
@@ -802,9 +806,7 @@ def test_stop_waits_for_the_service_process_to_end(
         service.wait(30)
 
 
-def _purge(
-    environ: dict[str, str], *arguments: str
-) -> tuple[int, purge_command.PurgeReport]:
+def _purge(environ: dict[str, str], *arguments: str) -> tuple[int, purge_command.PurgeReport]:
     code, report = purge_command.run_purge(
         list(arguments),
         environ=environ,

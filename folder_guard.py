@@ -28,8 +28,9 @@ import os
 import re
 import stat
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -47,18 +48,22 @@ from user_config import (
 __all__ = [
     "CORTEX_DATA_ENTRIES",
     "Place",
+    "DataHomeTree",
     "PlaceState",
     "ResetLeftovers",
     "cortex_entries",
+    "data_home_tree",
     "documents_inside",
     "emptied",
     "is_link",
+    "leftovers",
     "link_target",
     "load_write_lock",
     "made_by_cortex",
     "named_folders",
     "own_places",
     "place_key",
+    "plain_path",
     "place_state",
     "reset_leftovers",
     "reset_refusal",
@@ -90,6 +95,35 @@ CORTEX_DATA_ENTRIES: Final = frozenset(
         SOCKET_FALLBACK_DIRECTORY_NAME,
     }
 )
+# The entries of the data home that are Cortex's as a whole, besides the restore
+# copies and the retired models: nobody puts documents in them. In every other
+# folder, only the files that Cortex recognizes are deleted.
+_WHOLE_FILES: Final = frozenset(
+    {
+        "chroma_db.write.lock",
+        "lexical.db",
+        "lexical.db-journal",
+        "lexical.db-shm",
+        "lexical.db-wal",
+    }
+)
+_MODELS_NAME: Final = "models"
+# The names that `cortex_logging`, `usage_metrics`, `daemon_contract`, the
+# migration script and the maintenance scripts write; a test compares them.
+_LOG_ENTRY: Final = re.compile(
+    r"cortex\.log(\.\d+)?|cortex\.lock|cortex(\.log)?\.rotating", re.IGNORECASE
+)
+_METRICS_ENTRY: Final = re.compile(r"usage\.jsonl(\.lock)?|\.usage-.*\.tmp", re.IGNORECASE)
+_SERVICE_ENTRY: Final = re.compile(
+    r"daemon\.lock|token|\.token\..*|cortex-v\d+.*\.sock", re.IGNORECASE
+)
+_PROBE_ENTRY: Final = re.compile(r"lot6d-checkpoint\.(json|tmp)", re.IGNORECASE)
+_BACKUP_FOLDER: Final = re.compile(r"metadata-v2-\d{8}T\d{6}Z", re.IGNORECASE)
+_BACKUP_ENTRY: Final = re.compile(
+    r"backup-manifest\.json|migration-report\.json|lexical\.db(-journal|-shm|-wal)?",
+    re.IGNORECASE,
+)
+_BACKUP_INDEX_NAME: Final = "chroma"
 # The installer retires the models of an earlier version beside the new ones.
 _RETIRED_MODELS_PREFIX: Final = "models.retired"
 _REFUSAL: Final = (
@@ -106,6 +140,9 @@ _WRITE_LOCK_VARIABLE: Final = "CORTEX_WRITE_LOCK_PATH"
 _INGESTION_ROOT_VARIABLE: Final = "CORTEX_INGESTION_DATA_ROOT"
 _INGESTION_CONFIG_VARIABLE: Final = "CORTEX_INGESTION_CONFIG_PATH"
 _INGESTION_CONFIG_NAME: Final = "ingestion.toml"
+# The default folder of the downloaded pages. A person can put files to add
+# there, so only the entries Cortex writes in it are Cortex's.
+_INGESTION_DIRECTORY_NAME: Final = "ingestion"
 # The word index lives beside the vector index, wherever the settings put that.
 _LEXICAL_NAMES: Final = tuple(
     sorted(name for name in CORTEX_DATA_ENTRIES if name.startswith("lexical.db"))
@@ -146,9 +183,9 @@ _LINK_TAGS: Final = frozenset({0xA000000C, 0xA0000003})
 _MAXIMUM_LINK_HOPS: Final = 40
 _EXTENDED_UNC_PREFIX: Final = "\\\\?\\UNC\\"
 _EXTENDED_PREFIX: Final = "\\\\?\\"
-_SALVAGED_KEYS: Final = frozenset(
-    {"kb_path", "chroma_path", "write_lock_path", "data_root"}
-)
+# The long form of a drive path; other long forms name a device or a volume.
+_EXTENDED_DRIVE: Final = re.compile(r"\\\\\?\\[A-Za-z]:")
+_SALVAGED_KEYS: Final = frozenset({"kb_path", "chroma_path", "write_lock_path", "data_root"})
 _UTF16_MARKS: Final = (b"\xff\xfe", b"\xfe\xff")
 _TABLE_LINE: Final = re.compile(r"^\s*\[\s*([^\]]*?)\s*\]")
 _QUOTED_ASSIGNMENT: Final = re.compile(
@@ -164,7 +201,21 @@ def same_folder(left: str, right: str) -> bool:
     return _real(left) == _real(right)
 
 
+def _without_long_prefix(path: str) -> str:
+    if path.startswith(_EXTENDED_UNC_PREFIX):
+        return "\\\\" + path[len(_EXTENDED_UNC_PREFIX) :]
+    if _EXTENDED_DRIVE.match(path):
+        return path[len(_EXTENDED_PREFIX) :]
+    return path
+
+
+def plain_path(path: str) -> str:
+    """Write a path without the blanks around it or the long-path prefix."""
+    return _without_long_prefix(path.strip())
+
+
 def _real(path: str) -> str:
+    path = plain_path(path)
     try:
         real = os.path.realpath(path)
     except OSError:
@@ -176,7 +227,7 @@ def _real(path: str) -> str:
 
 def place_key(path: str | os.PathLike[str]) -> str:
     """Name one entry for comparisons, without following it when it is a link."""
-    absolute = os.path.abspath(path)
+    absolute = os.path.abspath(plain_path(os.fspath(path)))
     parent, name = os.path.split(absolute)
     if not name:
         return os.path.normcase(absolute)
@@ -196,10 +247,10 @@ def is_link(path: str | os.PathLike[str]) -> bool:
 
 
 def _read_link(path: str) -> str:
-    target = os.readlink(path)
-    if target.startswith(_EXTENDED_UNC_PREFIX):
-        target = "\\\\" + target[len(_EXTENDED_UNC_PREFIX) :]
-    target = target.removeprefix(_EXTENDED_PREFIX)
+    target = _without_long_prefix(os.readlink(path))
+    # A volume or a device keeps its whole name, with its last backslash.
+    if target.startswith(_EXTENDED_PREFIX):
+        return target
     return os.path.normpath(os.path.join(os.path.dirname(path), target))
 
 
@@ -255,7 +306,14 @@ def place_state(path: str | os.PathLike[str]) -> PlaceState:
                 continue
             if not _is_link_status(status):
                 return "present"
+            # The system follows links that their text cannot describe, such as
+            # a volume mounted in a folder. Its answer comes first.
+            with suppress(OSError):
+                os.stat(current)
+                return "present"
             current = _read_link(current)
+            if current.startswith(_EXTENDED_PREFIX):
+                return "unreachable"
         except (OSError, ValueError):
             return "unreachable"
     return "unreachable"
@@ -266,11 +324,47 @@ def documents_inside(folder: str, data_home: Path) -> str | None:
 
     A folder that holds the data home is accepted: a reset deletes nothing of it.
     """
-    home = _real(str(data_home))
-    target = _real(folder)
-    if target == home or target.startswith(home.rstrip(os.sep) + os.sep):
+    if _inside_by_name(folder, data_home) or _below_by_identity(folder, data_home):
         return _REFUSAL.format(path=folder)
     return None
+
+
+def _inside_by_name(folder: str, data_home: Path) -> bool:
+    home = _real(str(data_home))
+    target = _real(folder)
+    return target == home or target.startswith(home.rstrip(os.sep) + os.sep)
+
+
+def _below_by_identity(folder: str, data_home: Path) -> str | None:
+    """Return the path below the data home that the system says `folder` is.
+
+    The spelling does not count here: the folder and its parents are compared
+    with the data home itself. None when it is elsewhere or cannot be asked.
+    """
+    path = plain_path(folder)
+    if not Path(path).is_absolute() or not os.path.isdir(path):
+        return None
+    current = os.path.abspath(path)
+    with suppress(OSError):
+        current = os.path.realpath(current)
+    names: list[str] = []
+    while True:
+        with suppress(OSError):
+            if os.path.samefile(current, data_home):
+                return str(data_home.joinpath(*reversed(names)))
+        parent, name = os.path.split(current)
+        if not name:
+            return None
+        names.append(name)
+        current = parent
+
+
+def _as_guarded(folder: str, data_home: Path) -> str:
+    """Spell a documents folder so that every guard recognizes where it lies."""
+    plain = plain_path(folder)
+    if _inside_by_name(plain, data_home):
+        return plain
+    return _below_by_identity(plain, data_home) or plain
 
 
 def _salvage(text: str) -> dict[str, Any]:
@@ -359,21 +453,25 @@ def named_folders(
     folders: list[str] = []
     for folder in documents:
         if isinstance(folder, str) and folder.strip():
-            folders.extend([folder, *_section_folders(folder, settings)])
+            plain = plain_path(folder)
+            folders.extend([plain, *_section_folders(plain, settings)])
     roots = settings.get("section_roots")
     if isinstance(roots, dict):
-        folders.extend(root for root in roots.values() if isinstance(root, str) and root)
+        folders.extend(root for root in roots.values() if isinstance(root, str) and root.strip())
     data_home = local_data_home(environ)
     folders = [
-        folder for folder in folders if not _is_gone_from_the_data_home(folder, data_home)
+        _as_guarded(folder, data_home)
+        for folder in folders
+        if not _is_gone_from_the_data_home(folder, data_home)
     ]
     if new_config is not None and new_config.kb_path:
         chosen = {
             "index_whole_folder": new_config.index_whole_folder,
             "included_sections": new_config.included_sections,
         }
-        folders.extend([new_config.kb_path, *_section_folders(new_config.kb_path, chosen)])
-        folders.extend(new_config.section_roots.values())
+        added = [new_config.kb_path, *_section_folders(new_config.kb_path, chosen)]
+        added.extend(new_config.section_roots.values())
+        folders.extend(_as_guarded(folder, data_home) for folder in added)
     return folders
 
 
@@ -382,23 +480,21 @@ def made_by_cortex(name: str) -> bool:
     folded = os.path.normcase(name)
     if folded.startswith(_RETIRED_MODELS_PREFIX):
         return True
-    if folded in map(os.path.normcase, CORTEX_DATA_ENTRIES):
+    if folded == _MODELS_NAME or folded in _WHOLE_FILES:
         return True
     return _is_restore_copy(name, _DEFAULT_INDEX_NAME)
 
 
 def _is_restore_copy(name: str, index_name: str) -> bool:
     copied = "|".join(
-        re.escape(os.path.normcase(item))
-        for item in (index_name, *_RESTORE_COPIED_NAMES)
-        if item
+        re.escape(os.path.normcase(item)) for item in (index_name, *_RESTORE_COPIED_NAMES) if item
     )
     pattern = f"(?:{copied}){os.path.normcase(_RESTORE_COPY_SUFFIX)}"
     return re.fullmatch(pattern, os.path.normcase(name), re.IGNORECASE) is not None
 
 
 def _text(value: object) -> str:
-    return value.strip() if isinstance(value, str) else ""
+    return plain_path(value) if isinstance(value, str) else ""
 
 
 @dataclass(frozen=True)
@@ -444,15 +540,34 @@ def own_places(
     elif _text(settings.get("write_lock_path")):
         named = f"the setting write_lock_path from {config_path}"
         places.append(Place(_text(settings.get("write_lock_path")), "lock", named))
-    root = environ.get(_INGESTION_ROOT_VARIABLE, "").strip()
-    if root:
-        places.append(Place(root, "ingestion", f"the variable {_INGESTION_ROOT_VARIABLE}"))
-    elif _text(ingestion.get("data_root")):
-        override = environ.get(_INGESTION_CONFIG_VARIABLE, "").strip()
-        source = Path(override) if override else config_path.with_name(_INGESTION_CONFIG_NAME)
-        named = f"the setting data_root from {source}"
-        places.append(Place(_text(ingestion.get("data_root")), "ingestion", named))
+    places.extend(_page_places(environ, ingestion))
     return places
+
+
+def _page_places(environ: Mapping[str, str], ingestion: Mapping[str, Any]) -> list[Place]:
+    """List every folder that can hold downloaded pages, once each.
+
+    The variable and the settings file can name two, and the default folder can
+    still hold what was downloaded before either was set.
+    """
+    config_path = user_config_path(environ)
+    override = environ.get(_INGESTION_CONFIG_VARIABLE, "").strip()
+    source = Path(override) if override else config_path.with_name(_INGESTION_CONFIG_NAME)
+    candidates = (
+        (
+            _text(environ.get(_INGESTION_ROOT_VARIABLE, "")),
+            f"the variable {_INGESTION_ROOT_VARIABLE}",
+        ),
+        (_text(ingestion.get("data_root")), f"the setting data_root from {source}"),
+        (str(local_data_home(environ) / _INGESTION_DIRECTORY_NAME), ""),
+    )
+    places: dict[str, Place] = {}
+    # A setting that names the default folder adds nothing to remove.
+    for folder, named in (candidates[-1], *candidates[:-1]):
+        if folder:
+            key = place_key(folder) if Path(folder).is_absolute() else folder
+            places.setdefault(key, Place(folder, "ingestion", named))
+    return list(places.values())
 
 
 def _listing(folder: str) -> list[os.DirEntry[str]]:
@@ -544,6 +659,134 @@ def emptied(folder: str | os.PathLike[str], gone: AbstractSet[str]) -> bool:
         return False
 
 
+# What a folder holds of Cortex: its files, and the folders to read below it.
+_Found = tuple[list[str], list[tuple[str, "_Rule"]]]
+_Rule = Callable[[str], _Found]
+
+
+def _files_like(folder: str, pattern: re.Pattern[str]) -> list[str]:
+    return [
+        entry.path
+        for entry in _listing(folder)
+        if pattern.fullmatch(entry.name) and not _is_folder(entry)
+    ]
+
+
+def _index_rule(folder: str) -> _Found:
+    return _index_entries(folder), []
+
+
+def _log_rule(folder: str) -> _Found:
+    return _files_like(folder, _LOG_ENTRY), []
+
+
+def _metrics_rule(folder: str) -> _Found:
+    return _files_like(folder, _METRICS_ENTRY), []
+
+
+def _service_rule(folder: str) -> _Found:
+    return _files_like(folder, _SERVICE_ENTRY), []
+
+
+def _probe_rule(folder: str) -> _Found:
+    return [*_index_entries(folder), *_files_like(folder, _PROBE_ENTRY)], []
+
+
+def _probes_rule(folder: str) -> _Found:
+    return [], [(entry.path, _probe_rule) for entry in _listing(folder) if _is_folder(entry)]
+
+
+def _backup_rule(folder: str) -> _Found:
+    below: list[tuple[str, _Rule]] = [
+        (entry.path, _index_rule)
+        for entry in _listing(folder)
+        if os.path.normcase(entry.name) == _BACKUP_INDEX_NAME and _is_folder(entry)
+    ]
+    return _files_like(folder, _BACKUP_ENTRY), below
+
+
+def _backups_rule(folder: str) -> _Found:
+    return [], [
+        (entry.path, _backup_rule)
+        for entry in _listing(folder)
+        if _BACKUP_FOLDER.fullmatch(entry.name) and _is_folder(entry)
+    ]
+
+
+# The downloaded pages are a place of their own, which a setting can also name.
+_FOLDER_RULES: Final[tuple[tuple[str, _Rule], ...]] = (
+    ("chroma_db", _index_rule),
+    ("chroma_db_rebuild", _index_rule),
+    ("chroma_probe", _probes_rule),
+    ("logs", _log_rule),
+    ("metrics", _metrics_rule),
+    ("migration-backups", _backups_rule),
+    (DAEMON_DIRECTORY_NAME, _service_rule),
+    (SOCKET_FALLBACK_DIRECTORY_NAME, _service_rule),
+)
+
+
+@dataclass(frozen=True)
+class DataHomeTree:
+    """What is Cortex's inside its folders of the data home.
+
+    Attributes:
+        entries: The files of Cortex, and the segment folders of an index.
+        folders: The folders of Cortex that are there: they go once empty.
+        silent: Folders that cannot be listed.
+    """
+
+    entries: tuple[Path, ...] = ()
+    folders: tuple[Path, ...] = ()
+    silent: tuple[Path, ...] = ()
+
+
+def data_home_tree(data_home: Path) -> DataHomeTree:
+    """List what is Cortex's in its folders of the data home, without entering links."""
+    entries: list[Path] = []
+    folders: list[Path] = []
+    silent: list[Path] = []
+    waiting = [(str(data_home / name), rule) for name, rule in _FOLDER_RULES]
+    while waiting:
+        folder, rule = waiting.pop(0)
+        try:
+            status = os.lstat(folder)
+            if _is_link_status(status) or not stat.S_ISDIR(status.st_mode):
+                continue
+            found, below = rule(folder)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            silent.append(Path(folder))
+            continue
+        folders.append(Path(folder))
+        entries.extend(map(Path, found))
+        waiting.extend(below)
+    return DataHomeTree(tuple(entries), tuple(folders), tuple(silent))
+
+
+def leftovers(folder: Path, walked: AbstractSet[str], accounted: AbstractSet[str]) -> list[Path]:
+    """Name, one by one, what stays in a folder that nothing else speaks for.
+
+    ``walked`` keys the folders that are read entry by entry, and ``accounted``
+    the entries that are deleted or already named.
+    """
+    try:
+        children = sorted(folder.iterdir())
+    except OSError:
+        return []
+    found: list[Path] = []
+    for child in children:
+        key = place_key(child)
+        if key in accounted:
+            continue
+        if key in walked and child.is_dir() and not is_link(child):
+            found.extend(leftovers(child, walked, accounted))
+        else:
+            found.append(child)
+    return found
+
+
 def load_write_lock(environ: Mapping[str, str], config_path: Path) -> str:
     """Return the write lock that the variable or the settings name, if any."""
     places = own_places(environ, _read_leniently(config_path), {})
@@ -557,9 +800,10 @@ class ResetLeftovers:
     """What a reset meets in the data home, and what it leaves elsewhere.
 
     Attributes:
-        foreign: Entries Cortex did not create and no setting names.
-        named: Entries Cortex did not create that a setting names or lies in.
-        entries: Files of Cortex inside those, or beside them.
+        foreign: What Cortex did not create and no setting names, one by one.
+        named: What Cortex did not create in an entry that a setting names.
+        entries: The files and folders of Cortex to delete, besides the entries
+            that are Cortex's as a whole.
         folders: Folders to remove once nothing is left in them, deepest first.
         links: Links that the reset removes, each with its target and its state.
         elsewhere: The previous index where the reset does not go.
@@ -615,7 +859,11 @@ def _named_places(data_home: Path, places: Sequence[Place]) -> list[tuple[Place,
 
 
 def reset_leftovers(environ: Mapping[str, str], config_path: Path) -> ResetLeftovers:
-    """Sort the data home for a reset from the present settings, however damaged."""
+    """Sort the data home for a reset from the present settings, however damaged.
+
+    The service folder is left out of the entries and folders: its lock is held
+    while the others are deleted.
+    """
     override = environ.get(_INGESTION_CONFIG_VARIABLE, "").strip()
     ingestion = Path(override) if override else config_path.with_name(_INGESTION_CONFIG_NAME)
     places = own_places(environ, _read_leniently(config_path), _read_leniently(ingestion))
@@ -623,42 +871,41 @@ def reset_leftovers(environ: Mapping[str, str], config_path: Path) -> ResetLefto
     elsewhere = tuple(_index_elsewhere(data_home, places))
     if not data_home.is_dir():
         return ResetLeftovers(elsewhere=elsewhere)
-    entries: dict[str, Path] = {}
-    folders: dict[str, Path] = {}
+    tree = data_home_tree(data_home)
+    service = place_key(data_home / DAEMON_DIRECTORY_NAME)
+    entries = {
+        place_key(entry): entry for entry in tree.entries if place_key(entry.parent) != service
+    }
+    folders = {place_key(folder): folder for folder in tree.folders}
     links: dict[str, Path] = {}
     named: set[str] = set()
     for place, below in _named_places(data_home, places):
-        named.update(below[:1])
-        folder = Path(place.path)
-        # Nothing is deleted through a link; the link itself can go.
-        if any(is_link(parent) for parent in list(folder.parents)[: max(len(below) - 1, 0)]):
-            continue
-        if below and is_link(folder):
-            links[place_key(folder)] = entries[place_key(folder)] = folder
-            continue
-        try:
-            found = [Path(entry) for entry in cortex_entries(place)]
-        except OSError:
-            found = []
-        for entry in found:
-            steps = _steps_below(entry, data_home)
-            if not (steps and made_by_cortex(steps[0])):
-                entries[place_key(entry)] = entry
-        current = folder.parent if place.kind == "lock" else folder
-        while _steps_below(current, data_home):
-            folders[place_key(current)] = current
-            current = current.parent
-        if place.kind == "ingestion":
-            source = folder / _INGESTION_SOURCE_NAME
-            folders[place_key(source)] = source
+        if place.setting:
+            named.update(below[:1])
+        _add_named(data_home, place, below, entries, folders, links)
+    # The service folder's files are Cortex's, though not listed for deletion.
+    accounted = set(entries) | {place_key(entry) for entry in tree.entries}
+    for child in data_home.iterdir():
+        key = place_key(child)
+        folded = os.path.normcase(child.name)
+        if is_link(child):
+            if folded == _MODELS_NAME:
+                accounted.add(key)
+            elif made_by_cortex(folded) or folded in CORTEX_DATA_ENTRIES:
+                links[key] = child
+                accounted.add(key)
+                # The caller of a reset handles the service folder and its link.
+                if not made_by_cortex(folded) and folded != DAEMON_DIRECTORY_NAME:
+                    entries[key] = child
+        elif made_by_cortex(folded) and not _holds_under_a_file_name(child):
+            accounted.add(key)
+    walked = set(folders)
     foreign: list[Path] = []
     held: list[Path] = []
-    for child in sorted(data_home.iterdir()):
-        if made_by_cortex(child.name):
-            if is_link(child) and os.path.normcase(child.name) != "models":
-                links[place_key(child)] = child
-        elif place_key(child) not in entries:
-            (held if os.path.normcase(child.name) in named else foreign).append(child)
+    for path in leftovers(data_home, walked, accounted):
+        top = os.path.normcase(path.relative_to(data_home).parts[0])
+        (held if top in named else foreign).append(path)
+    folders.pop(service, None)
     return ResetLeftovers(
         foreign=tuple(foreign),
         named=tuple(held),
@@ -667,6 +914,49 @@ def reset_leftovers(environ: Mapping[str, str], config_path: Path) -> ResetLefto
         links=tuple(_described_link(link) for link in links.values()),
         elsewhere=elsewhere,
     )
+
+
+def _holds_under_a_file_name(child: Path) -> bool:
+    """A folder under the name of a file of Cortex, with something in it."""
+    if os.path.normcase(child.name) not in _WHOLE_FILES or not child.is_dir():
+        return False
+    try:
+        return any(child.iterdir())
+    except OSError:
+        return True
+
+
+def _add_named(
+    data_home: Path,
+    place: Place,
+    below: Sequence[str],
+    entries: dict[str, Path],
+    folders: dict[str, Path],
+    links: dict[str, Path],
+) -> None:
+    """Add to a reset what one place below the data home holds of Cortex."""
+    folder = Path(place.path)
+    # Nothing is deleted through a link; the link itself can go.
+    if any(is_link(parent) for parent in list(folder.parents)[: max(len(below) - 1, 0)]):
+        return
+    if below and is_link(folder):
+        links[place_key(folder)] = entries[place_key(folder)] = folder
+        return
+    try:
+        found = [Path(entry) for entry in cortex_entries(place)]
+    except OSError:
+        found = []
+    for entry in found:
+        steps = _steps_below(entry, data_home)
+        if not (steps and made_by_cortex(steps[0])):
+            entries[place_key(entry)] = entry
+    current = folder.parent if place.kind == "lock" else folder
+    while _steps_below(current, data_home):
+        folders[place_key(current)] = current
+        current = current.parent
+    if place.kind == "ingestion" and not is_link(folder / _INGESTION_SOURCE_NAME):
+        source = folder / _INGESTION_SOURCE_NAME
+        folders[place_key(source)] = source
 
 
 def reset_refusal(

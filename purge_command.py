@@ -57,16 +57,23 @@ from daemon_contract import (
 )
 from daemon_transport import EndpointForeignError, EndpointUnavailableError
 from folder_guard import (
+    CORTEX_DATA_ENTRIES,
+    DataHomeTree,
     Place,
     cortex_entries,
+    data_home_tree,
+    documents_inside,
     emptied,
     is_link,
+    leftovers,
     link_target,
     made_by_cortex,
     named_folders,
     own_places,
     place_key,
     place_state,
+    plain_path,
+    same_folder,
 )
 from ingestion.credentials import (
     CORTEX_CREDENTIAL_USER_NAME,
@@ -108,9 +115,38 @@ _REASON_PROTECTED = "it is a drive or a system folder"
 _REASON_THROUGH_LINK = "reached through a link"
 _REASON_NOT_CORTEX = "it is not a folder named Cortex"
 _REASON_MODELS = "inside the kept models folder"
-_REASON_SETTINGS_NEEDED = (
-    "still needed; to finish: resolve the other lines, then run purge again"
+_REASON_SETTINGS_NEEDED = "still needed; to finish: resolve the other lines, then run purge again"
+_REASON_UNLISTABLE = "it cannot be listed"
+_REASON_MINE = "Cortex did not create it; to finish: move it elsewhere, then run purge again"
+_REASON_FOREIGN_INSIDE = f"{_REASON_FOREIGN}; to finish: move them elsewhere, then run purge again"
+_INGESTION_CONFIG_VARIABLE = "CORTEX_INGESTION_CONFIG_PATH"
+_REASON_BY_HAND = (
+    "you wrote this file; to make Cortex forget it, remove the variable "
+    f"{_INGESTION_CONFIG_VARIABLE}"
 )
+_CONFLUENCE_CONFIG_VARIABLE = "CORTEX_CONFLUENCE_CONFIG_PATH"
+# What a line advises. It never asks to delete a folder that can hold documents.
+_WAY_RECONNECT = "reconnect it"
+_WAY_FILE = "delete this file"
+_WAY_LINK = "delete the link, not what it points to"
+_WAY_MODELS = "run purge with --include-models"
+_CHECK_THEN_DELETE = "to finish: check that no document of yours is inside, then delete it"
+# Windows errors for a file or a part of it that another program holds.
+_WINDOWS_IN_USE = frozenset({32, 33})
+_REASON_IN_USE = (
+    "a program is using it: close your AI tools and any program that has it open, "
+    "then run purge again"
+)
+_NAMES_SHOWN = 5
+_VOLUME_PREFIX = "\\\\?\\Volume{"
+_REASON_VOLUME = (
+    "a volume is mounted there; to finish: remove this path in Disk Management, "
+    "then run purge again"
+)
+_KB_PATH_VARIABLE = "CORTEX_KB_PATH"
+_SECTION_LOCK_NAME = "sync.lock"
+# Entries of the data home that are files; a folder of that name is the user's.
+_WRITE_LOCK_NAME = "chroma_db.write.lock"
 _REPARSE_POINT_FLAG = 0x400
 _CRED_STATUS_FOREIGN_OWNER = "skipped_foreign_owner"
 _CRED_STATUS_OWNER_UNVERIFIED = "skipped_owner_unverified"
@@ -136,7 +172,11 @@ _CRED_STATUS_TEXTS = {
     "deleted": "deleted",
     "absent": "none stored",
     "would_delete": "would be deleted",
-    "failed": "could not be deleted",
+    "failed": (
+        "could not be deleted; sign in to this computer directly and run purge again, "
+        "or run it with --keep-credentials and remove the token in Windows Credential "
+        "Manager"
+    ),
     "skipped_keep": "kept",
     "skipped_non_windows": "not handled on this system",
     _CRED_STATUS_FOREIGN_OWNER: "kept, it belongs to another program",
@@ -192,11 +232,16 @@ class _PurgePlan:
     # Where the settings put files of Cortex.
     places: tuple[Place, ...]
     config_dir: Path | None
-    # Settings files that a variable names, with what is written beside them.
-    extra_config_paths: tuple[Path, ...]
+    # The folder of the settings, whether or not this run deletes them.
+    settings_home: Path
+    # Settings files that a variable names, with what is written beside them, each
+    # with the variable.
+    extra_config_paths: tuple[tuple[Path, str], ...]
     lock_files: tuple[Path, ...]
     credential_targets: tuple[str, ...]
     system_guards: tuple[Path, ...]
+    # Each documents folder a setting or a variable writes, with how to change it.
+    document_sources: tuple[tuple[str, str], ...]
     # The documents folders as written, to name the one that protects a path.
     documents: tuple[str, ...]
 
@@ -275,6 +320,7 @@ def _is_windows() -> bool:
 
 
 def _normalize_path(path: Path) -> Path:
+    path = Path(plain_path(str(path)))
     resolved = Path(os.path.abspath(path))
     try:
         resolved = resolved.resolve(strict=False)
@@ -406,19 +452,45 @@ def _deduplicate_paths(paths: Sequence[Path]) -> tuple[Path, ...]:
     return tuple(unique)
 
 
-def _extra_config_paths(environ: Mapping[str, str]) -> list[Path]:
+def _extra_config_paths(environ: Mapping[str, str]) -> list[tuple[Path, str]]:
     """List the settings files that a variable names, wherever they are."""
-    paths: list[Path] = []
-    if environ.get("CORTEX_CONFLUENCE_CONFIG_PATH", "").strip():
+    paths: list[tuple[Path, str]] = []
+    if environ.get(_CONFLUENCE_CONFIG_VARIABLE, "").strip():
         custom = _confluence_config_file(environ)
-        paths.append(custom)
+        beside = [custom]
         if custom.is_absolute():
-            paths.append(custom.with_name(custom.name + ".bak"))
-            paths.append(custom.with_name(custom.name + ".mutation.lock"))
-    # No program writes a copy or a lock beside the settings of the pages.
-    if environ.get("CORTEX_INGESTION_CONFIG_PATH", "").strip():
-        paths.append(_ingestion_config_file(environ))
+            beside.append(custom.with_name(custom.name + ".bak"))
+            beside.append(custom.with_name(custom.name + ".mutation.lock"))
+        paths.extend((path, _CONFLUENCE_CONFIG_VARIABLE) for path in beside)
+    # No program writes this file, nor a copy or a lock beside it.
+    if environ.get(_INGESTION_CONFIG_VARIABLE, "").strip():
+        paths.append((_ingestion_config_file(environ), _INGESTION_CONFIG_VARIABLE))
     return paths
+
+
+def _document_sources(
+    environ: Mapping[str, str], settings: Mapping[str, Any], cfg_file: Path
+) -> tuple[tuple[str, str], ...]:
+    """List the documents folders as written, each with how to change it."""
+    sources = [
+        (
+            settings.get("kb_path"),
+            "run: cortex config set --kb-path <their new folder>",
+        ),
+        (
+            environ.get(_KB_PATH_VARIABLE, "").strip().strip('"'),
+            f"change the variable {_KB_PATH_VARIABLE}",
+        ),
+    ]
+    roots = settings.get("section_roots")
+    if isinstance(roots, dict):
+        change = f"change this section folder in {cfg_file}"
+        sources.extend((root, change) for root in roots.values())
+    return tuple(
+        (plain_path(folder), change)
+        for folder, change in sources
+        if isinstance(folder, str) and folder.strip()
+    )
 
 
 def _build_purge_plan(
@@ -441,10 +513,11 @@ def _build_purge_plan(
         (Path(place.path) for place in places if place.kind == "lock"),
         data_home / "chroma_db.write.lock",
     )
-    ingestion_root = next(
-        (Path(place.path) for place in places if place.kind == "ingestion"),
-        data_home / _INGESTION_DIRNAME,
-    )
+    page_locks = [
+        Path(place.path) / _INGESTION_SOURCE_DIRNAME / "sync.lock"
+        for place in places
+        if place.kind == "ingestion"
+    ]
     if not _is_windows():
         xdg_runtime = environ.get("XDG_RUNTIME_DIR")
         if xdg_runtime and xdg_runtime.strip():
@@ -456,7 +529,7 @@ def _build_purge_plan(
         config_dir = cfg_file.parent
     locks = (
         write_lock,
-        ingestion_root / _INGESTION_SOURCE_DIRNAME / "sync.lock",
+        *page_locks,
         data_home / "metrics" / "usage.jsonl.lock",
         DaemonPaths.from_environ(environ).lock,
         cfg_file.with_name(cfg_file.name + ".mutation.lock"),
@@ -468,10 +541,12 @@ def _build_purge_plan(
         models_preserved=(not include_models) and models_present,
         places=tuple(places),
         config_dir=config_dir,
+        settings_home=cfg_file.parent,
         extra_config_paths=() if keep_config else tuple(_extra_config_paths(environ)),
         lock_files=_deduplicate_paths([path for path in locks if path.is_absolute()]),
         credential_targets=_collect_credential_targets(environ, raw_confluence),
         system_guards=_system_guards(environ),
+        document_sources=_document_sources(environ, raw_user, cfg_file),
         documents=tuple(folder for folder in named_folders(cfg_file, environ) if folder),
     )
 
@@ -494,6 +569,13 @@ def _delete_tree_no_follow(directory: Path) -> None:
     directory.rmdir()
 
 
+def _failure(exc: OSError) -> str:
+    """Say why a deletion failed, and what to do."""
+    if getattr(exc, "winerror", None) in _WINDOWS_IN_USE:
+        return _REASON_IN_USE
+    return f"{str(exc.strerror or exc).rstrip('.')}; then run purge again"
+
+
 def _safe_delete_path(
     target: Path,
     system_guards: Sequence[Path],
@@ -508,7 +590,7 @@ def _safe_delete_path(
     except (FileNotFoundError, NotADirectoryError):
         return "absent", None
     except OSError as exc:
-        return "failed", str(exc)
+        return "failed", _failure(exc)
     if not _is_safe_removable_path(target, system_guards, kb_guards):
         return "skipped", "refused by protected-path or reparse-point safety check"
     try:
@@ -519,7 +601,7 @@ def _safe_delete_path(
         else:
             target.unlink()
     except OSError as exc:
-        return "failed", str(exc)
+        return "failed", _failure(exc)
     return "removed", None
 
 
@@ -527,32 +609,32 @@ def _remove_empty_folder(
     folder: Path,
     system_guards: Sequence[Path],
     kb_guards: Sequence[Path],
-) -> str:
+) -> tuple[str, str | None]:
     """Remove a folder that the plan expects to be empty, and only if it is."""
     if not _is_safe_removable_path(folder, system_guards, kb_guards):
-        return "skipped"
+        return "skipped", None
     try:
         os.rmdir(folder)
     except FileNotFoundError:
-        return "absent"
+        return "absent", None
     except OSError as exc:
         # Something came or stayed there: the last look of the run names it.
         not_empty = exc.errno == errno.ENOTEMPTY
         if not_empty or getattr(exc, "winerror", None) == _WINDOWS_FOLDER_NOT_EMPTY:
-            return "absent"
-        return "failed"
-    return "removed"
+            return "absent", None
+        return "failed", _failure(exc)
+    return "removed", None
 
 
-def _remove_link(link: Path) -> str:
+def _remove_link(link: Path) -> tuple[str, str | None]:
     """Remove a link without entering what it points to."""
     if _has_reparse_ancestor(link.parent) or not is_link(link):
-        return "skipped"
+        return "skipped", None
     try:
         _unlink_reparse_target(link)
-    except OSError:
-        return "failed"
-    return "removed"
+    except OSError as exc:
+        return "failed", _failure(exc)
+    return "removed", None
 
 
 def _within(path: Path, folder: Path) -> bool:
@@ -572,10 +654,23 @@ def _is_kept_models(plan: _PurgePlan, name: str | None) -> bool:
     return plan.models_preserved and name == os.path.normcase(_MODEL_CACHE_DIRNAME)
 
 
+def _is_entry_of_cortex(plan: _PurgePlan, name: str) -> bool:
+    """True when the step of this entry of the data home answers for all of it."""
+    child = plan.data_home / name
+    folded = os.path.normcase(name)
+    # A link under a name of Cortex is judged as one, by its target.
+    if is_link(child):
+        return made_by_cortex(name) or folded in CORTEX_DATA_ENTRIES
+    files = folded == _WRITE_LOCK_NAME or folded.startswith("lexical.db")
+    if files and child.is_dir() and ".pre-restore-" not in folded:
+        return False
+    return made_by_cortex(name)
+
+
 def _follows_an_entry(plan: _PurgePlan, path: Path) -> bool:
     """True when the step of an entry of the data home already answers for `path`."""
     top = _top_entry(plan, path)
-    return top is not None and made_by_cortex(top)
+    return top is not None and _is_entry_of_cortex(plan, top)
 
 
 def _applicable_documents(plan: _PurgePlan, path: Path) -> list[str]:
@@ -612,70 +707,106 @@ def _is_protected_folder(plan: _PurgePlan, folder: Path) -> bool:
     """True for a drive root, or a system folder or what holds one."""
     candidate = _normalize_path(folder)
     return candidate == candidate.parent or any(
-        candidate == guard or _is_relative_to(guard, candidate)
-        for guard in plan.system_guards
+        candidate == guard or _is_relative_to(guard, candidate) for guard in plan.system_guards
     )
 
 
-def _finish(setting: str, first: str = "") -> str:
-    ways = [first] if first else []
-    ways.append("delete it yourself")
-    if setting:
-        ways.append(f"remove {setting}")
+def _removing(setting: str) -> list[str]:
+    return [f"remove {setting}"] if setting else []
+
+
+def _then(*ways: str) -> str:
     return f"to finish: {', or '.join(ways)}, then run purge again"
 
 
-def _kept(path: Path, why: str, setting: str = "", *, first: str = "") -> _Step:
+def _stays(
+    path: Path,
+    why: str,
+    *ways: str,
+    action: Literal["keep", "unreachable"] = "keep",
+) -> _Step:
     """A path of Cortex that stays: it counts and it keeps the settings."""
-    reason = "; ".join(part for part in (why, _finish(setting, first)) if part)
-    return _Step(path, "keep", reason=reason, blocks=True)
+    reason = "; ".join(part for part in (why, _then(*ways) if ways else "") if part)
+    return _Step(path, action, reason=reason, blocks=True)
 
 
-def _lost(path: Path, why: str = "", setting: str = "", *, relative: bool = False) -> _Step:
-    """A path nobody can look at."""
-    advice = _finish(setting, "" if relative else "reconnect it")
-    reason = "; ".join(part for part in (why, advice) if part)
-    return _Step(path, "unreachable", reason=reason, blocks=True)
+def _refused_whole(path: Path, why: str, action: Literal["keep", "unreachable"] = "keep") -> _Step:
+    """A folder of Cortex that purge does not enter at all."""
+    reason = f"{why}; {_CHECK_THEN_DELETE}"
+    return _Step(path, action, reason=reason, blocks=True)
+
+
+def _documents_below(plan: _PurgePlan, folder: Path) -> list[str]:
+    """List the documents folders that are `folder` or lie in it."""
+    return [item for item in plan.documents if documents_inside(item, folder) is not None]
+
+
+def _holds_documents(plan: _PurgePlan, folder: Path, documents: Sequence[str]) -> _Step:
+    """A folder of Cortex that stays because the documents are in it, or are it."""
+    if not any(same_folder(item, str(folder)) for item in documents):
+        reason = _then(f"move your documents folder out of {folder}")
+        return _Step(folder, "keep", reason=reason, blocks=True)
+    changes = [
+        change
+        for written, change in plan.document_sources
+        if documents_inside(written, folder) is not None and same_folder(written, str(folder))
+    ] or ["run: cortex config set --kb-path <their new folder>"]
+    reason = (
+        f"to finish: move your documents out of {folder}, "
+        f"{', '.join(dict.fromkeys(changes))}, then run purge again"
+    )
+    return _Step(folder, "keep", reason=reason, blocks=True)
+
+
+def _mounted_volume(path: Path) -> bool:
+    return (link_target(path) or "").startswith(_VOLUME_PREFIX)
 
 
 def _link_step(link: Path, setting: str = "") -> _Step:
     """Decide for a link under a name of Cortex: its target tells."""
     target = link_target(link) or "an unknown place"
     state = place_state(link)
+    if state == "absent":
+        return _Step(link, "delete", how="link")
+    action: Literal["keep", "unreachable"] = "keep" if state == "present" else "unreachable"
+    if _mounted_volume(link):
+        return _Step(link, action, reason=_REASON_VOLUME, blocks=True)
+    why = f"a link to {target}"
     if state == "present":
-        return _kept(link, f"a link, its content is still in {target}", setting)
-    if state == "unreachable":
-        return _lost(link, f"a link to {target}", setting)
-    return _Step(link, "delete", how="link")
+        why = f"a link, its content is still in {target}"
+    return _stays(link, why, _WAY_LINK, *_removing(setting), action=action)
 
 
 def _home_verdict(plan: _PurgePlan) -> tuple[_Step | None, bool]:
     """Return the step for the data home as a whole, and whether to walk into it."""
     home = plan.data_home
-    if is_link(home):
-        return replace(_link_step(home), group="service"), False
+    linked = is_link(home)
     state = place_state(home)
-    if state == "absent":
+    if state == "absent" and not linked:
         return None, False
-    if home.name.casefold() != "cortex":
-        return _kept(home, _REASON_NOT_CORTEX), False
+    # Documents come first: no other reason may advise deleting what holds them.
+    documents = _documents_below(plan, home) if state == "present" else []
+    if documents:
+        step = _holds_documents(plan, home, documents)
+        return replace(step, group="service") if linked else step, False
+    if linked:
+        return replace(_link_step(home), group="service"), False
     if state == "unreachable":
-        return _lost(home), False
+        return _stays(home, "", _WAY_RECONNECT, action="unreachable"), False
+    if home.name.casefold() != "cortex":
+        return _refused_whole(home, _REASON_NOT_CORTEX), False
     if not _is_removable(plan, home):
-        if _documents_reason(home, _applicable_documents(plan, home)) is not None:
-            return _kept(home, "", first="move your documents folder out of it"), False
-        return _kept(home, _REASON_THROUGH_LINK), False
+        return _refused_whole(home, _REASON_THROUGH_LINK), False
     try:
         os.listdir(home)
     except OSError:
-        return _lost(home), False
+        return _refused_whole(home, _REASON_UNLISTABLE, "unreachable"), False
     return None, True
 
 
-def _home_steps(plan: _PurgePlan) -> tuple[list[_Step], list[Path]]:
-    """Return the steps for the entries of Cortex, and the entries that are not."""
+def _home_steps(plan: _PurgePlan) -> list[_Step]:
+    """Return the steps for the entries of the data home that are Cortex's whole."""
     steps: list[_Step] = []
-    foreign: list[Path] = []
     service = os.path.normcase(DAEMON_DIRECTORY_NAME)
     models = os.path.normcase(_MODEL_CACHE_DIRNAME)
     for name in sorted(os.listdir(plan.data_home)):
@@ -683,9 +814,7 @@ def _home_steps(plan: _PurgePlan) -> tuple[list[_Step], list[Path]]:
         folded = os.path.normcase(name)
         if _is_kept_models(plan, folded):
             steps.append(_Step(child, "keep", counts=False))
-        elif not made_by_cortex(name):
-            foreign.append(child)
-        else:
+        elif _is_entry_of_cortex(plan, name):
             if not is_link(child):
                 step = _Step(child, "delete")
             elif folded == models:
@@ -693,7 +822,26 @@ def _home_steps(plan: _PurgePlan) -> tuple[list[_Step], list[Path]]:
             else:
                 step = _link_step(child)
             steps.append(replace(step, group="service") if folded == service else step)
-    return steps, foreign
+    return steps
+
+
+def _in_service(plan: _PurgePlan, step: _Step) -> _Step:
+    """Put what lies in the service folder after the release of its lock."""
+    if _within(step.path, plan.data_home / DAEMON_DIRECTORY_NAME):
+        return replace(step, group="service")
+    return step
+
+
+def _tree_steps(plan: _PurgePlan, tree: DataHomeTree) -> list[_Step]:
+    """Return the steps for the files of Cortex in its folders of the data home."""
+    steps = [
+        _Step(entry, "delete") if _is_removable(plan, entry) else _stays(entry, "", _WAY_FILE)
+        for entry in tree.entries
+    ]
+    steps.extend(
+        _stays(folder, "", _WAY_RECONNECT, action="unreachable") for folder in tree.silent
+    )
+    return [_in_service(plan, step) for step in steps]
 
 
 def _refusal(plan: _PurgePlan, place: Place, folder: Path) -> str:
@@ -704,6 +852,8 @@ def _refusal(plan: _PurgePlan, place: Place, folder: Path) -> str:
     if _is_protected_folder(plan, named):
         return _REASON_PROTECTED
     if place.kind != "beside" and _has_reparse_ancestor(folder):
+        if _mounted_volume(folder):
+            return _REASON_VOLUME
         target = link_target(folder)
         return _REASON_THROUGH_LINK if target is None else f"a link to {target}"
     return ""
@@ -713,27 +863,51 @@ def _held_steps(place: Place, folder: Path, held: Sequence[Path], why: str) -> l
     """Name what stays: the folder a setting names, or each file elsewhere."""
     if not held:
         return []
-    paths = [folder] if place.kind in ("index", "ingestion") else held
-    return [_kept(path, why, place.setting) for path in paths]
+    remove = _removing(place.setting)
+    if why == _REASON_VOLUME:
+        return [_Step(folder, "keep", reason=why, blocks=True)]
+    if place.kind == "beside":
+        return [_stays(path, why, *remove) for path in held]
+    if place.kind not in ("index", "ingestion"):
+        return [_stays(path, why, _WAY_FILE, *remove) for path in held]
+    # The folder can hold documents: say which of its entries are not theirs.
+    names = [os.path.relpath(path, folder) for path in held]
+    shown = ", ".join(names[:_NAMES_SHOWN])
+    if len(names) > _NAMES_SHOWN:
+        shown += f", and {len(names) - _NAMES_SHOWN} more"
+    why = "; ".join(part for part in (why, f"only these are Cortex's: {shown}") if part)
+    return [_stays(folder, why, *remove)]
 
 
-def _entry_steps(
-    plan: _PurgePlan, place: Place, walked: bool, places: list[Place]
-) -> list[_Step]:
+def _models_step(plan: _PurgePlan, place: Place, folder: Path) -> list[_Step]:
+    """Decide for a place inside the kept models: a line only when something is there."""
+    state = place_state(folder)
+    if state == "absent":
+        return []
+    if state == "present":
+        with contextlib.suppress(OSError):
+            if not cortex_entries(place):
+                return []
+    ways = (_WAY_MODELS, *_removing(place.setting))
+    return [_stays(folder, _REASON_MODELS, *ways)]
+
+
+def _entry_steps(plan: _PurgePlan, place: Place, walked: bool, places: list[Place]) -> list[_Step]:
     """Decide for the entries of Cortex in one place.
 
     A copy of an index found beside it is added to `places`, to be treated as an
     index folder.
     """
     folder = Path(place.path)
+    remove = _removing(place.setting)
+    lost = (_WAY_RECONNECT, *remove)
     if place.relative:
-        return [_lost(folder, _REASON_RELATIVE, place.setting, relative=True)]
+        return [_stays(folder, _REASON_RELATIVE, *remove, action="unreachable")]
     if _within(folder, plan.data_home):
         if not walked:
             return []
         if _is_kept_models(plan, _top_entry(plan, folder)):
-            first = "run purge with --include-models"
-            return [_kept(folder, _REASON_MODELS, place.setting, first=first)]
+            return _models_step(plan, place, folder)
         if _follows_an_entry(plan, folder):
             return []
     state = place_state(folder)
@@ -742,7 +916,9 @@ def _entry_steps(
         said = place.kind == "beside" and place_state(folder / place.index_name) == state
         if state == "absent" or said:
             return []
-        return [_lost(folder, setting=place.setting)]
+        if _mounted_volume(folder):
+            return [_Step(folder, "unreachable", reason=_REASON_VOLUME, blocks=True)]
+        return [_stays(folder, "", *lost, action="unreachable")]
     try:
         entries = [
             entry
@@ -750,7 +926,7 @@ def _entry_steps(
             if not _follows_an_entry(plan, entry)
         ]
     except OSError:
-        return [_lost(folder, setting=place.setting)]
+        return [_stays(folder, "", *lost, action="unreachable")]
     refusal = _refusal(plan, place, folder)
     if refusal:
         return _held_steps(place, folder, entries, refusal)
@@ -769,9 +945,7 @@ def _entry_steps(
             steps.append(_Step(entry, "delete"))
         else:
             held.append(entry)
-    guarded = any(
-        _documents_reason(entry, _applicable_documents(plan, entry)) for entry in held
-    )
+    guarded = any(_documents_reason(entry, _applicable_documents(plan, entry)) for entry in held)
     why = "" if guarded else _REASON_THROUGH_LINK
     return [*steps, *_held_steps(place, folder, held, why)]
 
@@ -831,9 +1005,7 @@ def _absolute_keys(steps: Sequence[_Step], action: str | None = None) -> set[str
     }
 
 
-def _left_steps(
-    plan: _PurgePlan, places: Sequence[Place], walked: bool, steps: Sequence[_Step]
-) -> list[_Step]:
+def _left_steps(plan: _PurgePlan, places: Sequence[Place], steps: Sequence[_Step]) -> list[_Step]:
     """Say which named folders stay because of files that Cortex did not create."""
     accounted = _absolute_keys(steps)
     named = [
@@ -846,19 +1018,17 @@ def _left_steps(
         key = place_key(folder)
         if key == place_key(plan.data_home) or key in accounted:
             continue
-        inside = _within(folder, plan.data_home)
-        if inside and (
-            not walked
-            or _follows_an_entry(plan, folder)
-            or _is_kept_models(plan, _top_entry(plan, folder))
-        ):
+        # The settings folder names the files of the user one by one.
+        if plan.config_dir is not None and key == place_key(plan.config_dir):
+            continue
+        # What stays in the data home is named entry by entry.
+        if _within(folder, plan.data_home):
             continue
         if _is_protected_folder(plan, folder) or not _holds_unaccounted(folder, accounted):
             continue
-        ours = inside or (
-            plan.config_dir is not None and _within(folder, plan.config_dir)
-        )
-        found.append(_Step(folder, "keep", reason=_REASON_FOREIGN, counts=ours))
+        ours = plan.config_dir is not None and _within(folder, plan.config_dir)
+        why = _REASON_FOREIGN_INSIDE if ours else _REASON_FOREIGN
+        found.append(_Step(folder, "keep", reason=why, counts=ours))
         accounted.add(key)
     return found
 
@@ -867,25 +1037,30 @@ def _data_steps(plan: _PurgePlan) -> list[_Step]:
     """Return the steps for the data home and for the places the settings name."""
     verdict, walked = _home_verdict(plan)
     steps = [] if verdict is None else [verdict]
-    foreign: list[Path] = []
+    tree = data_home_tree(plan.data_home) if walked else DataHomeTree()
     if walked:
-        home_steps, foreign = _home_steps(plan)
-        steps.extend(home_steps)
+        steps.extend(_home_steps(plan))
+        steps.extend(_tree_steps(plan, tree))
     places = list(plan.places)
     # The list grows while it is read, with the copies found beside an index.
     for place in places:
         steps.extend(_entry_steps(plan, place, walked, places))
     gone = _absolute_keys(steps, "delete")
+    folders = {place_key(folder): folder for folder in tree.folders}
     for folder in _folders_to_empty(plan, places, walked):
-        if emptied(folder, gone) and _is_removable(plan, folder):
-            steps.append(_Step(folder, "delete", how="empty"))
-            gone.add(place_key(folder))
-    steps.extend(_left_steps(plan, places, walked, steps))
+        folders.setdefault(place_key(folder), folder)
+    for key in sorted(folders, key=lambda item: -item.count(os.sep)):
+        if emptied(folders[key], gone) and _is_removable(plan, folders[key]):
+            step = _Step(folders[key], "delete", how="empty")
+            steps.append(_in_service(plan, step))
+            gone.add(key)
+    steps.extend(_left_steps(plan, places, steps))
     if not walked:
         return steps
     accounted = _absolute_keys(steps)
     steps.extend(
-        _Step(child, "keep") for child in foreign if not _is_accounted(child, accounted)
+        _Step(path, "keep", reason=_REASON_MINE)
+        for path in leftovers(plan.data_home, set(folders), accounted)
     )
     if emptied(plan.data_home, gone):
         steps.append(_Step(plan.data_home, "delete", group="service", how="empty"))
@@ -909,68 +1084,125 @@ def _needed(path: Path) -> _Step:
     return _Step(path, "keep", "settings", reason=_REASON_SETTINGS_NEEDED, blocks=True)
 
 
-def _custom_config_steps(plan: _PurgePlan, path: Path, blocked: bool) -> list[_Step]:
-    """Decide for a settings file that a variable names outside the settings folder."""
+def _custom_config_steps(
+    plan: _PurgePlan, path: Path, variable: str, blocked: bool
+) -> list[_Step]:
+    """Decide for a settings file that a variable names."""
+    named = f"the variable {variable}"
     if not path.is_absolute():
-        return [_in_settings(_lost(path, _REASON_RELATIVE, relative=True))]
+        step = _stays(path, _REASON_RELATIVE, *_removing(named), action="unreachable")
+        return [_in_settings(step)]
     state = place_state(path)
     if state == "unreachable":
-        return [_in_settings(_lost(path))]
+        ways = (_WAY_RECONNECT, *_removing(named))
+        return [_in_settings(_stays(path, "", *ways, action="unreachable"))]
     if state == "absent" or not path.is_file():
         return []
     if blocked:
         return [_needed(path)]
     if not _is_removable(plan, path):
-        return [_in_settings(_kept(path, ""))]
+        return [_in_settings(_stays(path, "", _WAY_FILE, *_removing(named)))]
     return [_Step(path, "delete", "settings")]
 
 
+def _hand_written_steps(path: Path) -> list[_Step]:
+    """Keep a settings file that no program writes, and say how to be rid of it."""
+    if path.is_absolute() and place_state(path) == "absent":
+        return []
+    return [_Step(path, "keep", "settings", reason=_REASON_BY_HAND, counts=False)]
+
+
+def _emptied_parents(plan: _PurgePlan, folder: Path, steps: Sequence[_Step]) -> list[_Step]:
+    """Remove the folders below the settings folder that the deletions leave empty."""
+    gone = _absolute_keys(steps, "delete")
+    parents: dict[str, Path] = {}
+    for step in steps:
+        if step.action != "delete":
+            continue
+        current = step.path.parent
+        while _within(current, folder) and place_key(current) != place_key(folder):
+            parents[place_key(current)] = current
+            current = current.parent
+    found: list[_Step] = []
+    for key in sorted(parents, key=lambda item: -item.count(os.sep)):
+        if emptied(parents[key], gone) and _is_removable(plan, parents[key]):
+            found.append(_Step(parents[key], "delete", "settings", how="empty"))
+            gone.add(key)
+    return found
+
+
 def _settings_folder_steps(
-    plan: _PurgePlan, folder: Path, blocked: bool, custom: set[str]
+    plan: _PurgePlan,
+    folder: Path,
+    blocked: bool,
+    custom: set[str],
+    before: Sequence[_Step],
 ) -> list[_Step]:
+    """Decide for the settings folder, after the steps already taken `before`."""
     state = place_state(folder)
     if state == "unreachable":
-        return [_in_settings(_lost(folder))]
+        step = _stays(folder, "", _WAY_RECONNECT, action="unreachable")
+        return [_in_settings(step)]
     if state == "absent" and not is_link(folder):
         return []
     if blocked:
         return [_needed(folder)]
-    if _has_reparse_ancestor(folder):
-        return [_in_settings(_kept(folder, _REASON_THROUGH_LINK))]
+    documents = _documents_below(plan, folder)
+    linked = _has_reparse_ancestor(folder)
     try:
-        names = os.listdir(folder)
+        names = [] if linked else os.listdir(folder)
     except OSError:
-        return [_in_settings(_lost(folder))]
+        names, unlistable = [], True
+    else:
+        unlistable = False
+    if linked or unlistable:
+        if documents:
+            return [_in_settings(_holds_documents(plan, folder, documents))]
+        if is_link(folder):
+            return [_in_settings(_link_step(folder))]
+        why = _REASON_THROUGH_LINK if linked else _REASON_UNLISTABLE
+        action: Literal["keep", "unreachable"] = "keep" if linked else "unreachable"
+        return [_in_settings(_refused_whole(folder, why, action))]
     ranked = sorted(
         (rank, name)
         for name in names
-        if (rank := _settings_rank(name, custom)) is not None
-        and not (folder / name).is_dir()
+        if (rank := _settings_rank(name, custom)) is not None and not (folder / name).is_dir()
     )
     steps = [
         _Step(folder / name, "delete", "settings")
         if _is_removable(plan, folder / name)
-        else _in_settings(_kept(folder / name, ""))
+        else _in_settings(_stays(folder / name, "", _WAY_FILE))
         for _rank, name in ranked
     ]
-    if emptied(folder, _absolute_keys(steps, "delete")):
+    taken = [*before, *steps]
+    if emptied(folder, _absolute_keys(taken, "delete")):
         steps.append(_Step(folder, "delete", "settings", how="empty"))
-    elif _holds_unaccounted(folder, _absolute_keys(steps)):
-        steps.append(_Step(folder, "keep", "settings", reason=_REASON_FOREIGN))
+        return steps
+    accounted = _absolute_keys(taken)
+    steps.extend(
+        _Step(folder / name, "keep", "settings", reason=_REASON_MINE)
+        for name in sorted(names)
+        if not _is_accounted(folder / name, accounted)
+    )
     return steps
 
 
-def _settings_steps(plan: _PurgePlan, blocked: bool) -> list[_Step]:
+def _settings_steps(plan: _PurgePlan, blocked: bool, data: Sequence[_Step]) -> list[_Step]:
     folder = plan.config_dir
     custom: set[str] = set()
     steps: list[_Step] = []
-    for path in plan.extra_config_paths:
-        if folder is not None and path.is_absolute() and _within(path, folder):
+    for path, variable in plan.extra_config_paths:
+        inside = path.is_absolute() and _within(path, plan.settings_home)
+        if inside and folder is not None and place_key(path.parent) == place_key(folder):
             custom.add(os.path.normcase(path.name))
+        elif variable == _INGESTION_CONFIG_VARIABLE and not inside:
+            steps.extend(_hand_written_steps(path))
         else:
-            steps.extend(_custom_config_steps(plan, path, blocked))
+            steps.extend(_custom_config_steps(plan, path, variable, blocked))
     if folder is not None:
-        steps.extend(_settings_folder_steps(plan, folder, blocked, custom))
+        steps.extend(_emptied_parents(plan, folder, steps))
+        before = [*data, *steps]
+        steps.extend(_settings_folder_steps(plan, folder, blocked, custom, before))
     return steps
 
 
@@ -1006,35 +1238,41 @@ def _steps(plan: _PurgePlan, *, failed: bool = False) -> list[_Step]:
     blocked = failed or any(step.blocks for step in data)
     # A stable sort: the order in which a run carries the groups out.
     return sorted(
-        _merged([*data, *_settings_steps(plan, blocked)]),
+        _merged([*data, *_settings_steps(plan, blocked, data)]),
         key=lambda step: _GROUP_ORDER.index(step.group),
     )
 
 
 def _shown(steps: Sequence[_Step]) -> list[_Step]:
-    """Fold what lies in a deleted folder into that folder."""
-    doomed = [_step_key(step.path) + os.sep for step in steps if step.action == "delete"]
+    """Fold what lies in a deleted folder into that folder.
+
+    An index in the settings folder stays visible: the line of that folder says
+    settings.
+    """
+    doomed = [
+        (_step_key(step.path) + os.sep, step.group) for step in steps if step.action == "delete"
+    ]
     return [
         step
         for step in steps
         if step.action != "delete"
-        or not any(_step_key(step.path).startswith(folder) for folder in doomed)
+        or not any(
+            _step_key(step.path).startswith(folder) and (step.group, group) != ("data", "settings")
+            for folder, group in doomed
+        )
     ]
 
 
-def _perform(plan: _PurgePlan, step: _Step) -> str:
+def _perform(plan: _PurgePlan, step: _Step) -> tuple[str, str | None]:
     if step.how == "link":
         return _remove_link(step.path)
     guards = _guards_for(plan, step.path)
     if step.how == "empty":
         return _remove_empty_folder(step.path, plan.system_guards, guards)
-    status, _reason = _safe_delete_path(step.path, plan.system_guards, guards)
-    return status
+    return _safe_delete_path(step.path, plan.system_guards, guards)
 
 
-def _run_steps(
-    plan: _PurgePlan, steps: Sequence[_Step], group: str, outcome: _Outcome
-) -> None:
+def _run_steps(plan: _PurgePlan, steps: Sequence[_Step], group: str, outcome: _Outcome) -> None:
     """Carry out the steps of one group and record what happened."""
     failures = len(outcome.failed)
     for step in steps:
@@ -1052,13 +1290,13 @@ def _run_steps(
             # A file that names places could not go: the main one stays with it.
             outcome.kept.append(_needed(step.path))
         else:
-            status = _perform(plan, step)
+            status, reason = _perform(plan, step)
             if status == "removed":
                 outcome.removed.append(step)
             elif status == "skipped":
                 outcome.kept.append(step)
             elif status == "failed":
-                outcome.failed.append(step)
+                outcome.failed.append(replace(step, reason=reason or ""))
 
 
 def _can_hold_service_lock(plan: _PurgePlan) -> bool:
@@ -1221,9 +1459,7 @@ def _kept_line(report: PurgeReport, path: str) -> str:
 def _kept_reasons(plan: _PurgePlan, kept: Sequence[_Step]) -> dict[str, str]:
     """Name the documents folder beside each path it makes purge keep."""
     # The settings stay because the data home stays, so they share its reason.
-    home_folder = _documents_reason(
-        plan.data_home, _applicable_documents(plan, plan.data_home)
-    )
+    home_folder = _documents_reason(plan.data_home, _applicable_documents(plan, plan.data_home))
     reasons: dict[str, str] = {}
     for step in kept:
         folder = None
@@ -1245,9 +1481,18 @@ def _notes(steps: Sequence[_Step]) -> dict[str, str]:
 
 
 def _render_plan(preview: PurgeReport, plan: _PurgePlan, *, unregister: bool) -> None:
-    """List, before the question, everything the answer would delete."""
-    lines = ["Cortex purge will delete:"]
-    settings_files = {str(path) for path in plan.extra_config_paths}
+    """List what stays and, just before the question, everything that goes."""
+    lines: list[str] = []
+    for label, entries in (
+        ("It will keep:", preview.skipped_paths),
+        ("Cannot be reached:", preview.unreachable),
+    ):
+        if entries:
+            lines.append(label)
+            lines.extend(_kept_line(preview, path) for path in entries)
+    lines.append("Cortex purge will delete:")
+    title = len(lines)
+    settings_files = {str(path) for path, _variable in plan.extra_config_paths}
     for path in preview.removed_paths:
         is_settings = path in settings_files or (
             plan.config_dir is not None and _within(Path(path), plan.config_dir)
@@ -1258,15 +1503,8 @@ def _render_plan(preview: PurgeReport, plan: _PurgePlan, *, unregister: bool) ->
             lines.append(f"  Stored Confluence token, if any: {entry['target']}")
     if unregister:
         lines.append("  The Cortex entry of your AI tools")
-    if len(lines) == 1:
+    if len(lines) == title:
         lines.append("  nothing: no Cortex data was found")
-    for label, entries in (
-        ("It will keep:", preview.skipped_paths),
-        ("Cannot be reached:", preview.unreachable),
-    ):
-        if entries:
-            lines.append(label)
-            lines.extend(_kept_line(preview, path) for path in entries)
     sys.stdout.write("\n".join(lines) + "\n")
     sys.stdout.flush()
 
@@ -1274,7 +1512,7 @@ def _render_plan(preview: PurgeReport, plan: _PurgePlan, *, unregister: bool) ->
 def _confirm_execution() -> bool:
     try:
         answer = input(
-            f"Type '{_CONFIRM_TOKEN}' to delete everything listed above: "
+            f"Type '{_CONFIRM_TOKEN}' to delete what is listed under 'Cortex purge will delete': "
         ).strip()
     except EOFError:
         return False
@@ -1342,7 +1580,11 @@ def _render_text_report(report: PurgeReport) -> None:
         kept.extend(
             path
             for path in report.remaining
-            if path not in kept and path not in failed and path not in came_back
+            if path not in kept
+            and path not in failed
+            and path not in came_back
+            # A failure already says why the folder that holds it is still there.
+            and not any(_is_relative_to(Path(gone), Path(path)) for gone in failed)
         )
     for label, entries in (
         (deleted_label, report.removed_paths),
@@ -1499,9 +1741,7 @@ def run_purge(
     namespace = build_parser().parse_args(argv)
     values = dict(os.environ if environ is None else environ)
     deleter: CredentialDeleter = credential_deleter or WindowsCredentialDeleter()
-    owner_reader: CredentialOwnerReader = (
-        credential_owner_reader or WindowsCredentialOwnerReader()
-    )
+    owner_reader: CredentialOwnerReader = credential_owner_reader or WindowsCredentialOwnerReader()
     if not _can_ask(namespace):
         return EXIT_INVALID_INPUT, None
 
@@ -1522,6 +1762,7 @@ def run_purge(
     service = DaemonPaths.from_environ(values)
     holds_lock = _can_hold_service_lock(plan)
     folder_existed = holds_lock and service.directory.is_dir()
+    lock_existed = holds_lock and service.lock.exists()
     service_lock = filelock.FileLock(str(service.lock), timeout=0)
     if holds_lock and not _take_service_lock(service, service_lock):
         return EXIT_LOCKED, None
@@ -1536,8 +1777,11 @@ def run_purge(
             [path for path in plan.lock_files if not (holds_lock and path == service.lock)]
         )
         if held_locks:
+            downloading = any(Path(path).name == _SECTION_LOCK_NAME for path in held_locks)
+            wait = ", or wait until the download of Confluence pages ends" if downloading else ""
             sys.stderr.write(
                 f"Cortex purge blocked by active lock(s): {', '.join(held_locks)}\n"
+                f"Close your AI tools{wait}, then try again.\n"
             )
             return EXIT_LOCKED, None
         credentials, unregistered, other_failure = _delete_everything(
@@ -1549,11 +1793,17 @@ def run_purge(
 
     # The folder of the service lock and the data home go once the lock is free.
     _run_steps(plan, _steps(plan), "service", outcome)
-    if holds_lock and not folder_existed:
-        # A folder made only to hold the lock is not something the user had.
-        outcome.removed = [
-            step for step in outcome.removed if step.path != service.directory
-        ]
+    if holds_lock:
+        # What was made only to hold the lock is not something the user had.
+        made = {
+            path
+            for path, existed in (
+                (service.directory, folder_existed),
+                (service.lock, lock_existed),
+            )
+            if not existed
+        }
+        outcome.removed = [step for step in outcome.removed if step.path not in made]
     return _run_report(
         plan,
         outcome,
