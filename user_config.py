@@ -303,8 +303,8 @@ def _read_toml(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        with path.open("rb") as handle:
-            data = tomllib.load(handle)
+        # An editor may save the file with a byte order mark, which is accepted.
+        data = tomllib.loads(path.read_bytes().decode("utf-8-sig"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise _error(f"Could not read valid TOML: {exc}", path) from exc
     unknown = sorted(set(data) - _ALLOWED_KEYS)

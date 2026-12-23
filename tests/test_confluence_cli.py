@@ -650,3 +650,50 @@ def test_an_incomplete_allowlist_is_refused_and_removes_nothing(
 
     assert "spaces allowlist" in capsys.readouterr().err
     assert storage.current_generation_id() == previous_id
+
+
+@pytest.mark.parametrize("typed", [False, True])
+def test_store_credential_explains_a_date_too_far_away(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    typed: bool,
+) -> None:
+    path, writer = _expiry_setup(tmp_path, monkeypatch, terminal=typed)
+
+    class FarAway(datetime):
+        """Refuse the local time of a far day, as Windows does, on every system."""
+
+        def astimezone(self, *_args: object) -> datetime:  # type: ignore[override]
+            raise OSError(22, "Invalid argument")
+
+    monkeypatch.setattr(confluence_cli, "datetime", FarAway)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "9999-12-31")
+    if not typed:
+        monkeypatch.setattr(
+            confluence_cli.getpass, "getpass", lambda _prompt: pytest.fail("token asked")
+        )
+    extra = [] if typed else ["--expires", "9999-12-31"]
+
+    code = confluence_cli.main(["--config", str(path), "store-credential", *extra])
+
+    assert code == 6
+    assert writer.target is None
+    assert "9999-12-31 is too far in the future." in capsys.readouterr().err
+
+
+def test_store_credential_without_a_settings_file_names_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _, writer = _expiry_setup(tmp_path, monkeypatch, terminal=False)
+    missing = tmp_path / "absent" / "confluence.toml"
+
+    code = confluence_cli.main(["--config", str(missing), "store-credential"])
+
+    assert code == 0
+    assert writer.target is not None
+    output = capsys.readouterr().out
+    assert str(missing) in output
+    assert "sync --force" not in output

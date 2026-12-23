@@ -215,8 +215,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not given[0].startswith("-") and given[0] not in {name for _, name, _ in _COMMANDS}:
         sys.stderr.write(_unknown_command_message(given[0]))
         return EXIT_INVALID_INPUT
-    namespace, arguments = parser.parse_known_args(given)
     try:
+        namespace, arguments = parser.parse_known_args(given)
         return _dispatch(namespace, arguments)
     except KeyboardInterrupt:
         # Ctrl+C is a request, not a fault: no traceback, a stable exit code.

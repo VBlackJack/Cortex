@@ -374,3 +374,15 @@ def test_locked_status_is_still_two(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "indexer", module)
 
     assert cli.main(["sync"]) == 2
+
+
+@pytest.mark.parametrize("option", ["--bogus", "--json"])
+def test_an_unknown_option_before_the_command_is_invalid_input(option: str) -> None:
+    assert cli.main([option]) == EXIT_INVALID_INPUT
+
+
+@pytest.mark.parametrize("option", ["--help", "--version"])
+def test_root_help_and_version_still_exit_zero(option: str) -> None:
+    with pytest.raises(SystemExit) as raised:
+        cli.main([option])
+    assert raised.value.code == 0

@@ -55,6 +55,7 @@ cortex-local-rag = "cli:main"
 packages = ["confluence_writer", "confluence_writer.resources", "ingestion"]
 py-modules = [
   "_version",
+  "bounded_process",
   "bundle_command",
   "bundle_contract",
   "bundle_format",

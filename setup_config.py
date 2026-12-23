@@ -17,24 +17,28 @@
 from __future__ import annotations
 
 import argparse
+import codecs
 import importlib
 import json
 import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import tomllib
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any, Final
 
+from bounded_process import run_bounded
 from data_home import (
     CortexDataHomeError,
     DataHomeConflictError,
@@ -166,7 +170,18 @@ _TABLE_HEADER_RE = re.compile(r"^\s*\[\s*([^\]]+)\s*\]\s*(?:#.*)?$")
 # standard table "[x]" or an array-of-tables element "[[x]]".
 _TABLE_BOUNDARY_RE = re.compile(r"^\s*\[")
 _CORTEX_TABLE_NAME: Final = "mcp_servers.cortex"
+# A sub-table of the Cortex one: [mcp_servers.cortex.env], [[mcp_servers.cortex.x]].
+_CORTEX_SUBTABLE_RE = re.compile(r"^\s*\[\[?\s*mcp_servers\s*\.\s*cortex\s*\.")
 _TOML_ASSIGNMENT_RE = re.compile(r"^(\s*)(command|args)(\s*=).*$")
+_TOML_BOM: Final = codecs.BOM_UTF8.decode("utf-8")
+_JSON_STRING_RE = re.compile(r'"(?:\\.|[^"\\\n])*"')
+_JSON_COMMENT_RE = re.compile(r"//|/\*")
+# What `claude mcp remove` answers when there is nothing to remove. Any other
+# failure is a failure. The second wording is the one of earlier versions.
+_CLAUDE_NOT_FOUND_RE = re.compile(
+    r'No (?:MCP server named "cortex"|user-scoped MCP server found with name: "?cortex\b)',
+    re.IGNORECASE,
+)
 
 
 class ClientConfigError(RuntimeError):
@@ -442,8 +457,9 @@ def _read_toml_config(path: Path) -> tuple[str, dict[str, Any]]:
     if not path.exists():
         return "", {}
     try:
+        # The text keeps a byte order mark, so that a rewrite can put it back.
         text = path.read_bytes().decode("utf-8")
-        data = tomllib.loads(text)
+        data = tomllib.loads(text.removeprefix(_TOML_BOM))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ClientConfigError(
             f"Invalid or unreadable TOML at '{path}': {exc}. Fix or restore the "
@@ -476,6 +492,7 @@ def _replace_atomically(path: Path, content: bytes) -> Path | None:
     path.parent.mkdir(parents=True, exist_ok=True)
     backup: Path | None = None
     temporary: Path | None = None
+    replaced = False
     try:
         if path.exists():
             backup = _backup_path(path)
@@ -492,10 +509,24 @@ def _replace_atomically(path: Path, content: bytes) -> Path | None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, path)
+        replaced = True
         return backup
     finally:
         if temporary is not None and temporary.exists():
             temporary.unlink()
+        if not replaced and backup is not None:
+            _discard_backup(backup)
+
+
+def _discard_backup(backup: Path) -> None:
+    """Remove the copy made for a write that did not happen.
+
+    It may hold access tokens, and one more would be left by each attempt. The
+    copy carries the read-only attribute of its source, cleared first.
+    """
+    with suppress(OSError):
+        backup.chmod(stat.S_IREAD | stat.S_IWRITE)
+        backup.unlink()
 
 
 def _json_with_entry(
@@ -529,6 +560,22 @@ def _json_without_entry(
 
 def _toml_value(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
+
+
+def _trailing_comment(line: str) -> str:
+    """Return the comment ending an assignment whose value fits on the line.
+
+    A "#" opens a comment only when what precedes it is already a whole
+    assignment: inside a string or an array, it is not.
+    """
+    for match in re.finditer("#", line):
+        head = line[: match.start()]
+        try:
+            tomllib.loads(head)
+        except tomllib.TOMLDecodeError:
+            continue
+        return line[len(head.rstrip()) :]
+    return ""
 
 
 def _toml_with_entry(
@@ -599,7 +646,8 @@ def _toml_with_entry(
         if not lines[index].endswith(("\n", "\r")):
             ending = ""
         lines[index] = (
-            f"{match.group(1)}{key}{match.group(3)} {_toml_value(entry[key])}{ending}"
+            f"{match.group(1)}{key}{match.group(3)} {_toml_value(entry[key])}"
+            f"{_trailing_comment(raw)}{ending}"
         )
         found.add(key)
 
@@ -637,22 +685,56 @@ def _toml_without_entry(
         return None
 
     lines = text.splitlines(keepends=True)
-    header_index, end_index = _cortex_table_bounds(lines)
+    regions = _cortex_regions(lines)
 
-    if header_index is None:
-        raise ClientConfigError(
-            f"The Cortex entry in '{path}' uses an unsupported inline or dotted "
-            "TOML form. Convert it to [mcp_servers.cortex], then retry; Cortex "
-            "did not write anything."
-        )
+    if not regions:
+        raise _unremovable_entry(path)
 
-    # Blank lines before the next table are separators, not Cortex settings.
-    # Preserve them byte-for-byte with the surrounding user configuration.
-    content_end = end_index
-    while content_end > header_index + 1 and not lines[content_end - 1].strip():
-        content_end -= 1
-    del lines[header_index:content_end]
+    for start, end in reversed(regions):
+        # Blank lines and comments before the next table belong to what follows.
+        # Preserve them byte-for-byte with the surrounding user configuration.
+        content_end = end
+        while content_end > start + 1 and (
+            not lines[content_end - 1].strip()
+            or lines[content_end - 1].lstrip().startswith("#")
+        ):
+            content_end -= 1
+        del lines[start:content_end]
     return _verified_toml_rewrite(parsed, "".join(lines), None, path=path)
+
+
+def _is_cortex_header(line: str) -> bool:
+    match = _TABLE_HEADER_RE.match(line.rstrip("\r\n"))
+    if match and match.group(1).strip() == _CORTEX_TABLE_NAME:
+        return True
+    return _CORTEX_SUBTABLE_RE.match(line) is not None
+
+
+def _cortex_regions(lines: Sequence[str]) -> list[tuple[int, int]]:
+    """Return the line ranges of the Cortex table and of its sub-tables.
+
+    Neighbouring Cortex tables form one range, which ends where another opens.
+    """
+    regions: list[tuple[int, int]] = []
+    start: int | None = None
+    for index, line in enumerate(lines):
+        if not _TABLE_BOUNDARY_RE.match(line):
+            continue
+        if _is_cortex_header(line):
+            start = index if start is None else start
+        elif start is not None:
+            regions.append((start, index))
+            start = None
+    if start is not None:
+        regions.append((start, len(lines)))
+    return regions
+
+
+def _unremovable_entry(path: Path) -> ClientConfigError:
+    return ClientConfigError(
+        f"The Cortex entry in '{path}' has a form that Cortex cannot remove. "
+        "Remove it by hand, then retry; Cortex did not write anything."
+    )
 
 
 def _cortex_table_bounds(lines: Sequence[str]) -> tuple[int | None, int]:
@@ -699,6 +781,8 @@ def _verified_toml_rewrite(
     try:
         updated = tomllib.loads(rendered)
     except tomllib.TOMLDecodeError as exc:
+        if expected_cortex is None:
+            raise _unremovable_entry(path) from exc
         raise ClientConfigError(
             f"Cortex could not produce a valid update of '{path}': {exc}. The file "
             "was left unchanged; edit the Cortex entry by hand, then retry."
@@ -710,6 +794,8 @@ def _verified_toml_rewrite(
         _without_cortex_table(updated) != _without_cortex_table(original)
         or actual_cortex != expected
     ):
+        if expected_cortex is None:
+            raise _unremovable_entry(path)
         raise ClientConfigError(
             f"Updating '{path}' would change TOML content outside "
             f"[{_CORTEX_TABLE_NAME}]. The file was left unchanged; edit the Cortex "
@@ -723,17 +809,30 @@ def _prepare_file_target(target: ClientTarget) -> bytes | None:
     config_path = _file_config_path(target)
     if target.config_format in ("json", "json-servers"):
         key = _json_servers_key(target.config_format)
-        return _json_with_entry(
-            _read_json_config(config_path, key), target.entry, key
-        )
+        try:
+            config = _read_json_config(config_path, key)
+        except ClientConfigError as exc:
+            if not _holds_comments(config_path):
+                raise
+            entry = json.dumps({"cortex": dict(target.entry)}, ensure_ascii=False)
+            raise ClientConfigError(
+                f"Cortex does not edit a file with comments: '{config_path}'. Add "
+                f"this entry by hand under \"{key}\": {entry}. "
+                "Cortex did not write anything."
+            ) from exc
+        return _json_with_entry(config, target.entry, key)
     if target.config_format.startswith("toml-table:"):
         text, parsed = _read_toml_config(config_path)
-        return _toml_with_entry(
+        body = text.removeprefix(_TOML_BOM)
+        return _with_mark_of(
             text,
-            parsed,
-            target.entry,
-            path=config_path,
-            defaults=target.toml_defaults,
+            _toml_with_entry(
+                body,
+                parsed,
+                target.entry,
+                path=config_path,
+                defaults=target.toml_defaults,
+            ),
         )
     raise ClientConfigError(f"Unsupported client format: {target.config_format}")
 
@@ -741,13 +840,51 @@ def _prepare_file_target(target: ClientTarget) -> bytes | None:
 def _prepare_file_unregistration(target: ClientTarget) -> bytes | None:
     """Parse and render removal of only the Cortex entry."""
     config_path = _file_config_path(target)
-    if target.config_format in ("json", "json-servers"):
-        key = _json_servers_key(target.config_format)
-        return _json_without_entry(_read_json_config(config_path, key), key)
-    if target.config_format.startswith("toml-table:"):
-        text, parsed = _read_toml_config(config_path)
-        return _toml_without_entry(text, parsed, path=config_path)
+    try:
+        if target.config_format in ("json", "json-servers"):
+            key = _json_servers_key(target.config_format)
+            return _json_without_entry(_read_json_config(config_path, key), key)
+        if target.config_format.startswith("toml-table:"):
+            text, parsed = _read_toml_config(config_path)
+            body = text.removeprefix(_TOML_BOM)
+            return _with_mark_of(
+                text, _toml_without_entry(body, parsed, path=config_path)
+            )
+    except ClientConfigError:
+        if _cannot_hold_cortex(config_path):
+            return None
+        raise
     raise ClientConfigError(f"Unsupported client format: {target.config_format}")
+
+
+def _with_mark_of(original: str, content: bytes | None) -> bytes | None:
+    """Put the byte order mark of the original text back in front of a rewrite."""
+    if content is None or not original.startswith(_TOML_BOM):
+        return content
+    return codecs.BOM_UTF8 + content
+
+
+def _readable_text(path: Path) -> str | None:
+    """Return the text of a settings file, or None when it cannot be read as text."""
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return None
+    # A file in UTF-16 without a mark decodes, with a NUL between the letters.
+    return None if "\0" in text else text
+
+
+def _cannot_hold_cortex(path: Path) -> bool:
+    text = _readable_text(path)
+    return text is not None and "cortex" not in text.casefold()
+
+
+def _holds_comments(path: Path) -> bool:
+    """Tell whether a file that is not JSON has comments outside its strings."""
+    text = _readable_text(path)
+    return text is not None and bool(
+        _JSON_COMMENT_RE.search(_JSON_STRING_RE.sub('""', text))
+    )
 
 
 def _register_file_target(target: ClientTarget, content: bytes | None) -> ClientResult:
@@ -837,15 +974,16 @@ def _register_claude_code(
 
 
 def _unregister_claude_code(target: ClientTarget, runner: Runner) -> ClientResult:
-    current = _run_claude(target, ["mcp", "get", "cortex"], runner=runner)
-    if current.returncode != 0:
-        return ClientResult(target.name, "OK", "already unregistered at user scope")
+    # No `mcp get` first: it starts the server, and it fails for other reasons
+    # than a missing entry.
     removed = _run_claude(
         target,
         ["mcp", "remove", "--scope", "user", "cortex"],
         runner=runner,
     )
     if removed.returncode != 0:
+        if _CLAUDE_NOT_FOUND_RE.search(removed.stdout + removed.stderr):
+            return ClientResult(target.name, "OK", "already unregistered at user scope")
         detail = (removed.stderr or removed.stdout).strip() or "unknown Claude CLI error"
         return ClientResult(target.name, "FAIL", f"claude mcp remove failed: {detail}")
     logger.info("Unregistered Cortex from Claude Code at user scope")
@@ -916,6 +1054,7 @@ def _skipped_client(target: ClientTarget, error: Exception) -> ClientResult:
     reason = str(error)
     for note in _NOTHING_WRITTEN_NOTES:
         reason = reason.replace(note, ".")
+    reason = f"{reason.rstrip('.')}."
     location = target.config_path or "the Claude CLI user scope"
     return ClientResult(
         target.name,
@@ -943,7 +1082,11 @@ def _register_target(
                 raise
             return _skipped_client(target, exc)
         return _register_file_target(target, content)
-    except (ClientConfigError, OSError, subprocess.SubprocessError) as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        if explicit:
+            return ClientResult(target.name, "FAIL", str(exc))
+        return _skipped_client(target, exc)
+    except (ClientConfigError, subprocess.SubprocessError) as exc:
         return ClientResult(target.name, "FAIL", str(exc))
 
 
@@ -954,7 +1097,7 @@ def register_clients(
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
     which: Callable[[str], str | None] = shutil.which,
-    runner: Runner = subprocess.run,
+    runner: Runner = run_bounded,
     quiet: bool = False,
 ) -> list[ClientResult]:
     """Register Cortex after a preflight of all selected files.
@@ -1055,7 +1198,7 @@ def unregister_clients(
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
     which: Callable[[str], str | None] = shutil.which,
-    runner: Runner = subprocess.run,
+    runner: Runner = run_bounded,
 ) -> list[ClientResult]:
     """Remove only Cortex MCP entries while preserving every other setting."""
     registry = client_registry(python_exe, environ=environ, home=home, which=which)
@@ -1428,7 +1571,8 @@ def _validate_entry_paths(entry: Mapping[str, Any] | None) -> str | None:
         return f"Server command does not exist: {command!r}"
     if not isinstance(args, list) or not args or not isinstance(args[0], str):
         return "server argument is missing"
-    if args == ["serve"]:
+    # The server ignores anything after "serve".
+    if args[0] == "serve":
         return None
     if not Path(args[0]).is_file():
         return f"server.py does not exist: {args[0]!r}"
@@ -1442,7 +1586,7 @@ def check_clients(
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
     which: Callable[[str], str | None] = shutil.which,
-    runner: Runner = subprocess.run,
+    runner: Runner = run_bounded,
 ) -> list[ClientResult]:
     """Validate registration and stored executable paths for selected clients."""
     registry = client_registry(python_exe, environ=environ, home=home, which=which)

@@ -118,7 +118,10 @@ def _parse_expiry(text: str) -> datetime:
         raise ValueError(f"'{value}' is not a date written as {_EXPIRY_FORMAT}.")
     if day < date.today():
         raise ValueError(f"{value} is in the past.")
-    return datetime.combine(day, _END_OF_DAY).astimezone()
+    try:
+        return datetime.combine(day, _END_OF_DAY).astimezone()
+    except (OverflowError, OSError) as exc:
+        raise ValueError(f"{value} is too far in the future.") from exc
 
 
 def _save_expiry(path: Path, expires_at: datetime) -> None:
@@ -146,6 +149,10 @@ def _store_credential(target_name: str, config_path: Path, expires: str | None) 
         sys.stderr.write(f"Cortex Confluence error: {exc}\n")
         return EXIT_ERROR
     sys.stdout.write(f"Credential stored in Windows Credential Manager as '{target_name}'.\n")
+    if expires_at is None and not config_path.exists():
+        # A forced sync would only fail: say what is missing instead.
+        sys.stdout.write(f"The Confluence settings file is missing: {config_path}\n")
+        return EXIT_OK
     if expires_at is None:
         sys.stdout.write("The expiry date did not change.\n")
     else:
