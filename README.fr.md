@@ -34,16 +34,18 @@ runtime .NET n'est à installer séparément.
 
 1. Télécharger `Cortex-Setup.exe` et `SHA256SUMS` depuis la
    [dernière release](https://github.com/VBlackJack/Cortex/releases/latest).
-2. Avant de lancer l'installeur non signé, calculer son empreinte avec
-   `Get-FileHash .\Cortex-Setup.exe -Algorithm SHA256` dans PowerShell et
-   vérifier qu'elle correspond exactement à la ligne `Cortex-Setup.exe` de
-   `SHA256SUMS`.
+2. Vérifier l'installeur non signé avant de le lancer. Dans PowerShell, exécuter
+   `Get-FileHash "$HOME\Downloads\Cortex-Setup.exe" -Algorithm SHA256` (changer
+   le dossier si le fichier est ailleurs). Ouvrir `SHA256SUMS` avec le Bloc-notes
+   et trouver la ligne qui se termine par `Cortex-Setup.exe`. Les deux codes
+   doivent être identiques ; majuscules ou minuscules, cela ne compte pas.
 3. Double-cliquer seulement après cette vérification. Si SmartScreen affiche
    encore un avertissement, choisir `Informations complémentaires`, puis
    `Exécuter quand même`.
-4. Choisir le dossier de vos documents, laisser `Tout indexer dans ce dossier
-   (recommandé)` et terminer. Cortex Companion s'ouvre. Rien n'est encore
-   indexé.
+4. Choisir le dossier de vos documents, laisser
+   `Personnaliser les options avancées (sections, mode de démarrage)` décoché,
+   garder les autres pages telles quelles et terminer. Tout le dossier sera
+   cherché. Cortex Companion s'ouvre. Rien n'est encore indexé.
 
 Détails, mode silencieux et réinstallation : [Installation Windows](docs/fr/installation-windows.md).
 
@@ -83,15 +85,16 @@ plutôt `Cortex-Setup.exe` ou une archive autonome. Détails :
 Dans Cortex Companion :
 
 1. **Choisissez le dossier.** L'installeur l'a déjà demandé. Pour le changer :
-   ouvrez `Réglages`, sous `Dossier de documents` cliquez sur `Parcourir`, puis
-   sur `Enregistrer le dossier`.
+   ouvrez `Réglages`, sous `Dossier de documents` cliquez sur `Parcourir`, choisissez
+   un autre dossier, puis cliquez sur `Enregistrer le dossier`.
 2. **Mettez à jour les documents.** Cliquez sur `Mettre à jour mes documents`
    depuis `Accueil` (ou ouvrez `Synchronisation` et cliquez sur
    `Mettre à jour mes documents`).
-3. **Connectez les outils d'IA.** Ouvrez `Réglages`, trouvez `Outils d'IA`,
-   cliquez sur `Vérifier` (ou `Vérifier de nouveau`), puis sur
-   `Connecter mes outils d'IA`. Fermez vos
-   outils d'IA et rouvrez-les.
+3. **Connectez les outils d'IA.** L'installeur a déjà connecté ceux qu'il a
+   trouvés. Pour vérifier : ouvrez `Réglages`, trouvez `Outils d'IA`, cliquez sur
+   `Vérifier` (ou `Vérifier de nouveau`). Si `Connecter mes outils d'IA` est
+   affiché, cliquez dessus. S'il n'est pas affiché, il n'y a rien à connecter, ou
+   le message dit quoi faire. Fermez ensuite vos outils d'IA et rouvrez-les.
 
 Sans Companion, `cortex setup` fait les trois étapes d'un coup.
 

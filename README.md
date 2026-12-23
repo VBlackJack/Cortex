@@ -33,14 +33,17 @@ runtime is required.
 
 1. Download `Cortex-Setup.exe` and `SHA256SUMS` from the
    [latest release](https://github.com/VBlackJack/Cortex/releases/latest).
-2. Before running the unsigned installer, calculate its digest with
-   `Get-FileHash .\Cortex-Setup.exe -Algorithm SHA256` in PowerShell and verify
-   that it exactly matches the `Cortex-Setup.exe` line in `SHA256SUMS`.
+2. Check the unsigned installer before you run it. In PowerShell, run
+   `Get-FileHash "$HOME\Downloads\Cortex-Setup.exe" -Algorithm SHA256` (change
+   the folder if you saved it elsewhere). Open `SHA256SUMS` with Notepad and find
+   the line that ends with `Cortex-Setup.exe`. The two codes must be the same;
+   capital or small letters do not matter.
 3. Double-click only after that check. If SmartScreen still warns, select
    `More info`, then `Run anyway`.
-4. Choose the folder that holds your documents, keep `Index everything in this
-   folder (recommended)`, and finish. Cortex Companion opens. Nothing is indexed
-   yet.
+4. Choose the folder that holds your documents, leave
+   `Customize advanced options (sections, startup mode)` unchecked, keep the other
+   pages as they are, and finish. The whole folder will be searched. Cortex
+   Companion opens. Nothing is indexed yet.
 
 Details, silent mode and reinstall: [Windows install](https://github.com/VBlackJack/Cortex/blob/main/docs/en/windows-install.md).
 
@@ -78,12 +81,15 @@ archive instead. Details: [Setup](https://github.com/VBlackJack/Cortex/blob/main
 In Cortex Companion:
 
 1. **Choose the folder.** The installer already asked. To change it: open
-   `Settings`, under `Documents folder` click `Browse`, then `Save the folder`.
+   `Settings`, under `Documents folder` click `Browse`, choose another folder,
+   then `Save the folder`.
 2. **Update the documents.** Click `Update my documents` on `Home` (or open
    `Synchronization` and click `Update my documents`).
-3. **Connect the AI tools.** Open `Settings`, find `AI tools`, click `Check` (or
-   `Check again`), then `Connect my AI tools`. Close your AI tools and open them
-   again.
+3. **Connect the AI tools.** The installer already connected the ones it found.
+   To verify: open `Settings`, find `AI tools`, click `Check` (or `Check again`).
+   If `Connect my AI tools` is shown, click it. If it is not shown, there is
+   nothing to connect, or the message says what to do. Then close your AI tools
+   and open them again.
 
 Without Companion, `cortex setup` does the three steps at once.
 

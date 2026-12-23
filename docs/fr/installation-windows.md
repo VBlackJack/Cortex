@@ -13,10 +13,11 @@ configure les clients MCP pris en charge.
 
 1. Télécharger `Cortex-Setup.exe` et `SHA256SUMS` depuis la
    [GitHub Release](https://github.com/VBlackJack/Cortex/releases) souhaitée.
-2. Dans PowerShell, exécuter
-   `Get-FileHash .\Cortex-Setup.exe -Algorithm SHA256`, puis vérifier que
-   l'empreinte correspond exactement à la ligne `Cortex-Setup.exe` de
-   `SHA256SUMS`.
+2. Vérifier le fichier avant de le lancer. Dans PowerShell, exécuter
+   `Get-FileHash "$HOME\Downloads\Cortex-Setup.exe" -Algorithm SHA256` (changer
+   le dossier si le fichier est ailleurs). Ouvrir `SHA256SUMS` avec le Bloc-notes
+   et trouver la ligne qui se termine par `Cortex-Setup.exe`. Les deux codes
+   doivent être identiques ; majuscules ou minuscules, cela ne compte pas.
 3. Double-cliquer seulement après cette vérification. Tant que le binaire
    n'est pas signé, SmartScreen peut encore afficher un avertissement d'éditeur
    inconnu ; choisir alors `Informations complémentaires`, puis
@@ -24,16 +25,20 @@ configure les clients MCP pris en charge.
 4. À la page `Dossier de base de connaissances`, choisir votre dossier. Le
    défaut est `%USERPROFILE%\Documents\Cortex-KB` ; il peut rester vide au
    départ.
-5. Garder les choix recommandés : `Tout indexer dans ce dossier (recommandé)` et
-   `Service partagé en arrière-plan (recommandé)`. Cocher
-   `Personnaliser les options avancées (sections, mode de démarrage)` seulement
-   pour choisir `Organiser en sections (avancé)` (`knowledge`, `projects`,
-   `notes`) ou `Instance séparée par outil d'IA`.
+5. Sur la même page, laisser
+   `Personnaliser les options avancées (sections, mode de démarrage)` décoché :
+   Cortex cherchera dans tout le dossier et utilisera un seul service partagé en
+   arrière-plan. Le cocher seulement pour choisir, aux pages suivantes,
+   `Organiser en sections (avancé)` (`knowledge`, `projects`, `notes`) ou
+   `Instance séparée par outil d'IA`.
 6. Si votre équipe vous a donné un fichier de profil, le choisir à la page
    `Profil d'équipe (facultatif)`. Sinon, laisser vide.
-7. Sur la dernière page, laisser `Exécuter Cortex Companion` coché et cliquer sur
+7. À la page `Dossier de destination`, ne rien changer : c'est le dossier du
+   programme, pas celui de vos documents. Cliquer sur `Suivant`, puis sur
+   `Installer`.
+8. Sur la dernière page, laisser `Exécuter Cortex Companion` coché et cliquer sur
    `Terminer`. L'installation ne lance jamais l'indexation.
-8. Dans Companion, cliquer sur `Mettre à jour mes documents` depuis `Accueil`
+9. Dans Companion, cliquer sur `Mettre à jour mes documents` depuis `Accueil`
    (ou ouvrir `Synchronisation`). Fermer ensuite vos outils d'IA et les rouvrir.
 
 L'installation ne demande pas de droits administrateur. Cortex est installé
@@ -59,12 +64,16 @@ Une seule voie, dans Companion :
 
 1. Ouvrez `Mes sources`.
 2. Cliquez sur `Ajouter des pages Confluence`.
-3. Collez le lien d'une page ou d'un espace, puis cliquez sur
-   `Voir les documents à ajouter`.
+3. Collez le lien d'une page ou d'un espace, vérifiez `Type de documents`
+   (`Professionnel - confidentiel` ou `Personnel - non sensible`), puis cliquez
+   sur `Voir les documents à ajouter`.
 4. Saisissez votre jeton d'accès Confluence et sa date d'expiration, puis cliquez
    sur `Enregistrer et continuer`.
-5. Choisissez ce qu'il faut ajouter, puis confirmez.
-6. Cliquez sur `Mettre à jour mes documents`.
+5. Choisissez ce qu'il faut ajouter, puis cliquez sur
+   `Enregistrer et mettre à jour`. Companion télécharge les pages et met la
+   recherche à jour.
+6. Seulement si vous avez cliqué sur `Enregistrer pour plus tard` : cliquez sur
+   `Mettre à jour mes documents` dans `Mes sources` quand vous êtes prêt.
 
 Companion écrit lui-même les réglages. Windows protège le jeton ; Cortex ne
 l'écrit dans aucun fichier.
@@ -73,12 +82,14 @@ l'écrit dans aucun fichier.
 
 Cortex Companion est dans le menu Démarrer.
 
-1. Choisissez votre dossier : `Réglages` > `Dossier de documents` > `Parcourir`,
-   puis `Enregistrer le dossier`.
+1. L'installeur a déjà demandé votre dossier. Pour le changer : `Réglages` >
+   `Dossier de documents` > `Parcourir`, choisissez un autre dossier, puis
+   `Enregistrer le dossier` (ce bouton n'apparaît qu'après un changement).
 2. Ajoutez-y vos documents.
-3. Cliquez sur `Mettre à jour mes documents` depuis `Accueil`.
-4. Connectez vos outils d'IA : `Réglages` > `Outils d'IA` >
-   `Connecter mes outils d'IA`.
+3. Ouvrez `Synchronisation` et cliquez sur `Mettre à jour mes documents`.
+4. Vérifiez vos outils d'IA : `Réglages` > `Outils d'IA` > `Vérifier` (ou
+   `Vérifier de nouveau`). Si `Connecter mes outils d'IA` est affiché, cliquez
+   dessus.
 
 Si Companion ne trouve pas Cortex, choisissez
 `%LOCALAPPDATA%\Programs\Cortex\cortex.exe` dans `Réglages`, puis cliquez sur
@@ -97,8 +108,11 @@ Cortex-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB"
 
 Le mode silencieux crée le dossier si nécessaire, installe Cortex et Companion,
 et enregistre les clients, mais ne lance pas Companion et n'indexe aucun
-document. L'ancienne option `/INDEX` est refusée avant l'installation. Lancer
-la synchronisation séparément après la fin réussie de l'installeur :
+document. Quand une configuration existe déjà, `/KBPATH`, `/INDEXMODE`,
+`/SECTIONS` et `/SERVERMODE` n'ont aucun effet : voir [Réinstallation et remise
+à zéro](#réinstallation-et-remise-à-zéro). L'ancienne option `/INDEX` est
+refusée avant l'installation. Lancer la synchronisation séparément après la fin
+réussie de l'installeur :
 
 ```powershell
 $installation = Start-Process .\Cortex-Setup.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB"' -Wait -PassThru -WindowStyle Hidden
@@ -214,8 +228,10 @@ le retient encore, rien n'est supprimé : fermez vos outils d'IA, lancez
 `cortex daemon stop --wait`, puis recommencez. En mode un serveur par client,
 fermez d'abord vos outils d'IA.
 
-Si la réinitialisation ou la configuration échoue, la dernière page de
-l'installeur dit pourquoi, et son journal contient la sortie de la configuration.
+Si la réinitialisation ou la configuration échoue, une fenêtre de message dit
+pourquoi avant la dernière page : lisez-la avant de la fermer. Le journal de
+l'installeur contient la sortie de la configuration. Avec `/SUPPRESSMSGBOXES`,
+seul le journal le dit.
 
 Une installation silencieuse garde la configuration. `/RESETCONFIG` demande une
 réinitialisation (avec une fenêtre, elle est seulement présélectionnée : votre

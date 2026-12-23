@@ -11,8 +11,8 @@ interne sans consommer inutilement leur fenêtre de contexte.
 
 Cortex est le bibliothécaire de votre base de connaissance : il a tout lu et
 retrouve les bons passages même quand la question est formulée autrement que
-dans le texte d'origine. La recherche est sémantique (par sens, pas par
-mot-clé), en français comme en anglais, grâce au modèle ONNX multilingue
+dans le texte d'origine. La recherche combine le sens et les mots
+exacts, en français comme en anglais. Le sens vient du modèle ONNX multilingue
 `paraphrase-multilingual-MiniLM-L12-v2`.
 
 L'index vectoriel (ChromaDB), l'index lexical (SQLite FTS5) et le traitement

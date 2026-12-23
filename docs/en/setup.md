@@ -9,7 +9,7 @@
 | Tool | Minimum version |
 |---|---|
 | Runtime | Standalone Cortex executable, or Python 3.11 to 3.13 |
-| Client | Claude Desktop/Code, Codex or Gemini with MCP support |
+| Client | Claude Desktop/Code, Codex, Gemini, Antigravity, LM Studio, Cursor, Windsurf or VS Code |
 | Disk space | ~500 MB (model + index) |
 
 End users install Cortex with `Cortex-Setup.exe` on Windows (see
@@ -127,9 +127,12 @@ keys you added to the Cortex entry (`env`, `timeout`, `disabled`...). The Codex
 entry gets `startup_timeout_sec = 60` when it has no value of its own. A TOML
 file with a byte order mark is accepted.
 
-A JSON settings file that holds comments (a VS Code `mcp.json`, for example) is
-read, never edited: `cortex register --clients vscode` prints the entry to add by
-hand, and `cortex unregister` asks you to remove it by hand. `cortex unregister`
+A JSON settings file that holds comments is never edited. VS Code and Gemini are
+read with their comments: `cortex register` prints the entry to add by hand, or,
+when there is already a `cortex` entry, the `command` and `args` to replace. For
+another tool, `cortex register` and `cortex check` report that the file is not
+valid JSON, because that tool cannot read it either. `cortex unregister` asks you
+to remove the entry by hand. `cortex unregister`
 removes the Claude Code entry directly and reports any failure other than "not
 found"; in Codex, it also removes the `[mcp_servers.cortex.*]` sub-tables.
 
@@ -189,7 +192,9 @@ is refused with exit code 6. `python setup_config.py` keeps every flag.
 written. On Windows, client files under the user profile are looked for in
 `USERPROFILE` first, then `HOME`.
 
-In Cortex Companion, open `Settings` > `AI tools and health` to inspect client registration status and connect supported AI applications in one click.
+In Cortex Companion, open `Settings` > `AI tools` and click `Check` (or
+`Check again`) to see which applications are connected. If `Connect my AI tools`
+is shown, click it.
 
 The `--yes` mode asks no questions: it never prompts for a path (`--init --yes`
 then requires `CORTEX_KB_PATH`) and never moves an existing index (migration

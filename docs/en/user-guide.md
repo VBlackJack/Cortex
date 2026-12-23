@@ -43,7 +43,8 @@ cortex init
 
 ## Update the documents (sync)
 
-In Companion: click `Update my documents` on `Home`.
+In Companion: open `Synchronization` and click `Update my documents`. `Home`
+shows the same button when an update is needed.
 
 On the command line:
 
@@ -67,7 +68,7 @@ recursively. Sections below only apply to advanced mode.
 ### Automatic update
 
 1. Open `Schedule` in Companion.
-2. Choose `Every day` or `Every hour`.
+2. Choose `Every day` or `Every hour`, and the start time (12:30 unless you change it).
 3. Click `Turn on automatic update`.
 
 It runs while your Windows session is open and needs no administrator rights.
@@ -118,14 +119,17 @@ and the downloaded Confluence pages stay.
 1. Quit all AI tools connected to Cortex, and Companion.
 2. If the shared service is enabled, stop it so it releases the index:
    `cortex daemon stop --wait`.
-3. Open `%LOCALAPPDATA%\Cortex` (or the folder of your `chroma_path` setting).
+3. Open `%LOCALAPPDATA%\Cortex`. If you set `chroma_path`, open the folder that
+   contains it, and in step 4 delete the folder that `chroma_path` names.
 4. Delete the `chroma_db` folder.
 5. Delete `lexical.db`, and `lexical.db-wal` and `lexical.db-shm` if they are
    there.
 6. Run `cortex sync`.
 7. Open your AI tools again.
 
-Until step 6 ends, `cortex status` answers that nothing has been indexed.
+Until step 6, `cortex status` answers that nothing has been indexed. Soon after
+step 6 starts, it answers that documents are to update and that an update is in
+progress.
 
 ## Is the index up to date?
 
@@ -294,7 +298,7 @@ cortex daemon stop --wait     # drain and stop now, for example before an update
 cortex daemon stop --json     # stop and print the machine-readable result
 ```
 
-The shared daemon also preserves active sessions and resets its idle clock across host sleep/wake cycles, and can be enabled or stopped from Companion under `Settings` > `Background AI service`.
+The shared daemon also preserves active sessions and resets its idle clock across host sleep/wake cycles. In Companion, open `Settings` and unfold `Shared service`. To enable it, choose `One shared Cortex (recommended)`, click `Apply`, then restart your AI tools. To stop it, click `Stop the shared service`; it starts again when an AI tool or a search needs it.
 
 To come back, set `mode = "per-client"` (or remove the `[server]` table), or
 run `cortex config set-server-mode per-client --json --expected-hash <hash>`,
@@ -318,11 +322,16 @@ resolves other settings than the running service. Details:
 The generic ingestion CLI reports the latest atomic source health and whether a
 missed-window catch-up is due. The Confluence adapter stores its PAT
 interactively and runs through the same locking, retry, expiry, and generation
-engine. The PAT can be saved without a terminal from
-`Settings > Confluence connection` in Companion, even before the file exists
-by using the default `cortex-spike` target. Then open `My sources`: the
-guided card creates the configuration from a page URL, the PAT expiry, the
-space, and the classification. The command-line path remains available:
+engine.
+
+In Companion, no terminal is needed: open `My sources`, click
+`Add Confluence pages`, paste the link and click `View the documents to add`.
+Companion then asks for the access token and its expiry date, and writes the
+configuration: see
+[First Confluence configuration](windows-install.md#first-confluence-configuration).
+To change the token later, open `Settings`, unfold `Confluence access token` and
+click `Change the token and its expiry date`. The command-line path remains
+available:
 
 ```powershell
 cortex ingestion status doc

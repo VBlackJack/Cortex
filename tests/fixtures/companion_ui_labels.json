@@ -118,11 +118,6 @@
       "en": "Checking sources before updating..."
     },
     {
-      "key": "ExperienceConfluence",
-      "fr": "Sources Confluence",
-      "en": "Confluence sources"
-    },
-    {
       "key": "ExperienceDetails",
       "fr": "État détaillé",
       "en": "Detailed status"
@@ -131,16 +126,6 @@
       "key": "ExperienceDraft",
       "fr": "Modifications non enregistrées",
       "en": "Unsaved changes"
-    },
-    {
-      "key": "ExperienceEditFolder",
-      "fr": "Choisir ou modifier le dossier",
-      "en": "Choose or change the folder"
-    },
-    {
-      "key": "ExperienceLocal",
-      "fr": "Documents locaux",
-      "en": "Local documents"
     },
     {
       "key": "ExperienceLocalEmpty",
@@ -166,11 +151,6 @@
       "key": "ExperienceSeparate",
       "fr": "Lancer une seule étape",
       "en": "Run one step only"
-    },
-    {
-      "key": "ExperienceTechnical",
-      "fr": "Connexion Cortex et réglages avancés",
-      "en": "Cortex connection and advanced settings"
     },
     {
       "key": "ExperienceUpdate",
@@ -211,11 +191,6 @@
       "key": "FlowLink",
       "fr": "Lien Confluence",
       "en": "Confluence link"
-    },
-    {
-      "key": "FlowSearch",
-      "fr": "3. Rechercher un document",
-      "en": "3. Search for a document"
     },
     {
       "key": "FlowSources",

@@ -13,24 +13,28 @@ supported MCP clients.
 
 1. Download `Cortex-Setup.exe` and `SHA256SUMS` from the matching
    [GitHub Release](https://github.com/VBlackJack/Cortex/releases).
-2. In PowerShell, run `Get-FileHash .\Cortex-Setup.exe -Algorithm SHA256`, then
-   verify that the digest exactly matches the `Cortex-Setup.exe` line in
-   `SHA256SUMS`.
+2. Check the file before you run it. In PowerShell, run
+   `Get-FileHash "$HOME\Downloads\Cortex-Setup.exe" -Algorithm SHA256` (change
+   the folder if you saved it elsewhere). Open `SHA256SUMS` with Notepad and find
+   the line that ends with `Cortex-Setup.exe`. The two codes must be the same;
+   capital or small letters do not matter.
 3. Double-click only after that check. Until the binary is signed, SmartScreen
    may still show an unknown-publisher warning; then select `More info` and
    `Run anyway`.
 4. On the `Knowledge base folder` page, choose your folder. The default is
    `%USERPROFILE%\Documents\Cortex-KB`; it may start empty.
-5. Keep the recommended choices: `Index everything in this folder (recommended)`
-   and `Shared background service (recommended)`. Check
-   `Customize advanced options (sections, startup mode)` only to choose
+5. On the same page, leave `Customize advanced options (sections, startup mode)`
+   unchecked: Cortex will search the whole folder and use one shared background
+   service. Check it only to choose, on the next pages,
    `Organize into sections (advanced)` (`knowledge`, `projects`, `notes`) or
    `Separate instance per AI app`.
 6. If your team gave you a profile file, choose it on the
    `Team profile (optional)` page. Otherwise leave it blank.
-7. On the last page, keep `Launch Cortex Companion` selected and click
+7. On the `Select Destination Location` page, change nothing: this is the folder
+   of the program, not of your documents. Click `Next`, then `Install`.
+8. On the last page, keep `Launch Cortex Companion` selected and click
    `Finish`. Installation never starts indexing.
-8. In Companion, click `Update my documents` on `Home` (or open
+9. In Companion, click `Update my documents` on `Home` (or open
    `Synchronization`). Then close your AI tools and open them again.
 
 Installation does not require administrator privileges. Cortex is installed
@@ -55,11 +59,15 @@ One route, in Companion:
 
 1. Open `My sources`.
 2. Click `Add Confluence pages`.
-3. Paste the link of a page or a space, then click `View the documents to add`.
+3. Paste the link of a page or a space, check `Type of documents`
+   (`Work - confidential` or `Personal - not sensitive`), then click
+   `View the documents to add`.
 4. Enter your Confluence access token and its expiry date, then click
    `Save and continue`.
-5. Choose what to add, then confirm.
-6. Click `Update my documents`.
+5. Choose what to add, then click `Save and update`. Companion downloads the
+   pages and updates the search.
+6. Only if you clicked `Save for later`: click `Update my documents` in
+   `My sources` when you are ready.
 
 Companion writes the settings itself. Windows keeps the token safe; Cortex writes
 it to no file.
@@ -68,11 +76,13 @@ it to no file.
 
 Cortex Companion is in the Start menu.
 
-1. Choose your folder: `Settings` > `Documents folder` > `Browse`, then
-   `Save the folder`.
+1. The installer already asked for your folder. To change it: `Settings` >
+   `Documents folder` > `Browse`, choose another folder, then `Save the folder`
+   (this button appears only after a change).
 2. Add your documents to it.
-3. Click `Update my documents` on `Home`.
-4. Connect your AI tools: `Settings` > `AI tools` > `Connect my AI tools`.
+3. Open `Synchronization` and click `Update my documents`.
+4. Check your AI tools: `Settings` > `AI tools` > `Check` (or `Check again`).
+   If `Connect my AI tools` is shown, click it.
 
 If Companion does not find Cortex, choose
 `%LOCALAPPDATA%\Programs\Cortex\cortex.exe` in `Settings`, then click
@@ -90,9 +100,11 @@ Cortex-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB"
 ```
 
 Silent mode creates the folder when needed, installs Cortex and Companion, and
-registers the clients, but does not launch Companion or index documents. The old
-`/INDEX` option is rejected before installation. Run synchronization separately
-after the installer exits successfully:
+registers the clients, but does not launch Companion or index documents. When a
+configuration already exists, `/KBPATH`, `/INDEXMODE`, `/SECTIONS` and
+`/SERVERMODE` have no effect: see [Reinstall and reset](#reinstall-and-reset).
+The old `/INDEX` option is rejected before installation. Run synchronization
+separately after the installer exits successfully:
 
 ```powershell
 $installation = Start-Process .\Cortex-Setup.exe -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB"' -Wait -PassThru -WindowStyle Hidden
@@ -200,8 +212,9 @@ A reset stops the shared Cortex service itself. If something still holds it,
 nothing is deleted: close your AI tools, run `cortex daemon stop --wait`, then try
 again. In per-client mode, close your AI tools first.
 
-If a reset or the setup fails, the last page of the installer says why, and the
-installer log holds the output of the setup.
+If a reset or the setup fails, a message window says why before the last page:
+read it before you close it. The installer log holds the output of the setup.
+With `/SUPPRESSMSGBOXES`, only the log says it.
 
 A silent installation keeps the configuration. `/RESETCONFIG` asks for a reset
 (with a window, it only preselects it: your choice on the page wins):

@@ -31,7 +31,9 @@ and Linux binaries do not require Python either.
 1. Open Cortex Companion.
 2. Open `Settings`, then find `AI tools`.
 3. Click `Check` (or `Check again`).
-4. Click `Connect my AI tools`.
+4. If `Connect my AI tools` is shown, click it. If it is not, read the message:
+   every tool found is already connected, no tool was found, or a tool did not
+   answer in time (click `Check again` later).
 5. Close the AI tool, then open it again.
 
 Without Companion:
@@ -42,10 +44,13 @@ cortex register
 
 Cortex connects Claude Desktop, Claude Code, Codex, Gemini, Antigravity, LM Studio, Cursor, Windsurf and VS Code.
 
-**A settings file with comments** (VS Code `mcp.json`, for example) is read, never edited:
+**A JSON settings file with comments** is never edited:
 
-- `cortex register --clients vscode` prints the entry to add by hand;
-- `cortex unregister` asks you to remove it by hand.
+- VS Code and Gemini: `cortex register` prints the entry. Add it by hand. If
+  there is already a `cortex` entry, replace its `command` and `args`.
+- Other tools: `cortex register` and `cortex check` say that the file is not
+  valid JSON. The tool cannot read it either.
+- To disconnect, `cortex unregister` asks you to remove the entry by hand.
 
 <!-- faq:up-to-date -->
 <a id="up-to-date"></a>
@@ -77,13 +82,17 @@ cortex status
 | `The configured folder cannot be reached.` | A drive or a share is away. | Connect it, or [choose another folder](#change-kb). |
 | `The configuration is invalid.` | The settings file is damaged. | Run `cortex doctor`. |
 
-"Update" means: `Update my documents` in Companion, or `cortex sync`.
+"Update" means: `Update my documents` in Companion, or `cortex sync`. The button
+is called `Read my documents again` when everything must be indexed again, and
+`Try again` after a failure.
 
 When Cortex cannot tell:
 
 - the folder answers too slowly: check again later;
 - the folder is empty: connect the drive; what was indexed before is kept;
-- some folders cannot be read: restore your access;
+- some folders cannot be read: restore your access. If the answer also shows
+  `Missing sections:`, put that folder back, or run `cortex sections` to see the
+  list;
 - the collected Confluence pages cannot be checked: correct the file or folder named below the answer;
 - no complete update is on record: update once. This is normal right after an upgrade from an earlier version.
 
@@ -95,7 +104,12 @@ When Cortex cannot tell:
 2. Open `What happened` under the update.
 3. Read which file is named, and why.
 4. Correct the cause.
-5. Click `Try again` or `Update my documents`.
+5. If `History` shows a button, click it. Otherwise open `Synchronization` and
+   click `Update my documents`. After a complete failure, the button is called
+   `Try again`.
+
+`History` lists only the updates made by Companion. For another update (AI tool,
+`Cortex Sync`, command line), run `cortex sync`: its result lists the problems.
 
 Without Companion, the result of this command lists the same problems:
 
@@ -139,7 +153,8 @@ Check these points in order.
 - A scanned PDF holds images, no text: it cannot be searched.
 - A Markdown file with almost no text is left out.
 - By default, a Markdown file over 1 MB or a PDF over 50 MB is left out.
-- Some folders are never read, `_archive` or `_trash` for example, and the file `00_INDEX.md`. `cortex config` lists them.
+- Some folders are never read, `_archive` or `_trash` for example, and the file `00_INDEX.md`. `cortex config` lists them. A folder whose name starts
+  with a dot is never read either.
 
 **3. Is a filter set?**
 
@@ -179,7 +194,7 @@ selected knowledge-base folder.
 1. Open `Settings` in Companion.
 2. Under `Documents folder`, click `Browse` and choose the folder.
 3. Click `Save the folder`.
-4. Click `Update my documents` on `Home`.
+4. Open `Synchronization` and click `Update my documents`.
 5. Close your AI tools, then open them again.
 
 Without Companion:
@@ -201,7 +216,7 @@ To start again with new settings and a new index, see [Reinstall and reset](wind
 
 Yes. Cortex does not watch your files. Choose one way:
 
-- **Now:** click `Update my documents` on `Home` in Companion.
+- **Now:** in Companion, open `Synchronization` and click `Update my documents`.
 - **Automatically:** open `Schedule`, then click `Turn on automatic update`.
 - **Command:**
 
@@ -220,7 +235,7 @@ To rebuild the index after a model change or a corruption, follow [Start from sc
 ## My client cannot see Cortex. What should I check?
 
 1. Close the AI tool completely, then open it again.
-2. In Companion, open `Settings` > `AI tools` and click `Check again`.
+2. In Companion, open `Settings` > `AI tools` and click `Check` (or `Check again`).
 3. If the tool is not connected, click `Connect my AI tools`.
 
 Without Companion:

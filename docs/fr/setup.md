@@ -9,7 +9,7 @@
 | Outil | Version minimale |
 |---|---|
 | Runtime | Exécutable Cortex autonome, ou Python 3.11 à 3.13 |
-| Client | Claude Desktop/Code, Codex ou Gemini avec support MCP |
+| Client | Claude Desktop/Code, Codex, Gemini, Antigravity, LM Studio, Cursor, Windsurf ou VS Code |
 | Espace disque | ~500 Mo (modèle + index) |
 
 L'utilisateur final installe Cortex avec `Cortex-Setup.exe` sous Windows (voir
@@ -133,10 +133,13 @@ serveurs MCP sont conservés, de même que les clés ajoutées à l'entrée Cort
 `startup_timeout_sec = 60` quand elle n'a pas de valeur propre. Un fichier TOML
 avec une marque d'ordre des octets est accepté.
 
-Un fichier de réglages JSON qui contient des commentaires (un `mcp.json` de VS
-Code, par exemple) est lu, jamais modifié : `cortex register --clients vscode`
-affiche l'entrée à ajouter à la main, et `cortex unregister` demande de la retirer
-à la main. `cortex unregister` retire directement l'entrée de Claude Code et
+Un fichier de réglages JSON qui contient des commentaires n'est jamais modifié.
+VS Code et Gemini sont lus avec leurs commentaires : `cortex register` affiche
+l'entrée à ajouter à la main ou, quand une entrée `cortex` existe déjà, les
+valeurs `command` et `args` à remplacer. Pour un autre outil, `cortex register`
+et `cortex check` signalent que le fichier n'est pas un JSON valide, car cet
+outil ne peut pas le lire non plus. `cortex unregister` demande de retirer
+l'entrée à la main. `cortex unregister` retire directement l'entrée de Claude Code et
 signale tout échec autre que "introuvable" ; chez Codex, il retire aussi les
 sous-tables `[mcp_servers.cortex.*]`.
 
@@ -197,7 +200,9 @@ pas est refusé et rien n'est écrit. Sous Windows, les fichiers des clients dan
 le profil utilisateur sont cherchés d'abord sous `USERPROFILE`, puis sous
 `HOME`.
 
-Dans Cortex Companion, ouvrez `Réglages` > `Outils IA et santé` pour consulter l'état d'enregistrement des clients et connecter les applications d'IA compatibles en un clic.
+Dans Cortex Companion, ouvrez `Réglages` > `Outils d'IA` et cliquez sur
+`Vérifier` (ou `Vérifier de nouveau`) pour voir quelles applications sont
+connectées. Si `Connecter mes outils d'IA` est affiché, cliquez dessus.
 
 Le mode `--yes` ne pose aucune question : il n'invite jamais à saisir un chemin
 (`--init --yes` exige alors `CORTEX_KB_PATH`) et ne déplace jamais un index

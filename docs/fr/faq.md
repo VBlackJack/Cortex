@@ -33,7 +33,10 @@ macOS et Linux n'exigent pas Python non plus.
 1. Ouvrez Cortex Companion.
 2. Ouvrez `Réglages`, puis trouvez `Outils d'IA`.
 3. Cliquez sur `Vérifier` (ou `Vérifier de nouveau`).
-4. Cliquez sur `Connecter mes outils d'IA`.
+4. Si `Connecter mes outils d'IA` est affiché, cliquez dessus. Sinon, lisez le
+   message : tous les outils trouvés sont déjà connectés, aucun outil n'a été
+   trouvé, ou un outil n'a pas répondu à temps (cliquez plus tard sur
+   `Vérifier de nouveau`).
 5. Fermez l'outil d'IA, puis rouvrez-le.
 
 Sans Companion :
@@ -44,10 +47,14 @@ cortex register
 
 Cortex connecte Claude Desktop, Claude Code, Codex, Gemini, Antigravity, LM Studio, Cursor, Windsurf et VS Code.
 
-**Un fichier de réglages avec des commentaires** (le `mcp.json` de VS Code, par exemple) est lu, jamais modifié :
+**Un fichier de réglages JSON avec des commentaires** n'est jamais modifié :
 
-- `cortex register --clients vscode` affiche l'entrée à ajouter à la main ;
-- `cortex unregister` vous demande de la retirer à la main.
+- VS Code et Gemini : `cortex register` affiche l'entrée. Ajoutez-la à la main.
+  S'il y a déjà une entrée `cortex`, remplacez ses valeurs `command` et `args`.
+- Autres outils : `cortex register` et `cortex check` disent que le fichier n'est
+  pas un JSON valide. L'outil ne peut pas le lire non plus.
+- Pour déconnecter, `cortex unregister` vous demande de retirer l'entrée à la
+  main.
 
 <!-- faq:up-to-date -->
 <a id="up-to-date"></a>
@@ -79,13 +86,17 @@ cortex status
 | `The configured folder cannot be reached.` | Un lecteur ou un partage est absent. | Le brancher, ou [choisir un autre dossier](#change-kb). |
 | `The configuration is invalid.` | Le fichier de réglages est abîmé. | Lancer `cortex doctor`. |
 
-"Mettre à jour" veut dire : `Mettre à jour mes documents` dans Companion, ou `cortex sync`.
+"Mettre à jour" veut dire : `Mettre à jour mes documents` dans Companion, ou
+`cortex sync`. Le bouton s'appelle `Relire mes documents` quand tout doit être
+réindexé, et `Réessayer` après un échec.
 
 Quand Cortex ne peut pas conclure :
 
 - le dossier répond trop lentement : revérifiez plus tard ;
 - le dossier est vide : branchez le lecteur ; ce qui était indexé est conservé ;
-- des dossiers ne peuvent pas être lus : rétablissez vos droits d'accès ;
+- des dossiers ne peuvent pas être lus : rétablissez vos droits d'accès. Si la
+  réponse affiche aussi `Missing sections:`, remettez ce dossier en place, ou
+  lancez `cortex sections` pour voir la liste ;
 - les pages Confluence collectées ne peuvent pas être vérifiées : corrigez le fichier ou le dossier nommé sous la réponse ;
 - aucune mise à jour complète n'est enregistrée : mettez à jour une fois. C'est normal juste après une montée depuis une version précédente.
 
@@ -97,7 +108,13 @@ Quand Cortex ne peut pas conclure :
 2. Ouvrez `Ce qui s'est passé` sous la mise à jour.
 3. Lisez quel fichier est nommé, et pourquoi.
 4. Corrigez la cause.
-5. Cliquez sur `Réessayer` ou `Mettre à jour mes documents`.
+5. Si `Historique` affiche un bouton, cliquez dessus. Sinon, ouvrez
+   `Synchronisation` et cliquez sur `Mettre à jour mes documents`. Après un échec
+   complet, le bouton s'appelle `Réessayer`.
+
+`Historique` ne montre que les mises à jour faites par Companion. Pour une autre
+(outil d'IA, `Cortex Sync`, ligne de commande), lancez `cortex sync` : son
+résultat liste les problèmes.
 
 Sans Companion, le résultat de cette commande liste les mêmes problèmes :
 
@@ -141,7 +158,8 @@ Vérifiez ces points dans l'ordre.
 - Un PDF numérisé contient des images, pas de texte : il n'est pas cherchable.
 - Un fichier Markdown presque sans texte est laissé de côté.
 - Par défaut, un Markdown de plus de 1 Mo ou un PDF de plus de 50 Mo est laissé de côté.
-- Certains dossiers ne sont jamais lus, `_archive` ou `_trash` par exemple, ni le fichier `00_INDEX.md`. `cortex config` les liste.
+- Certains dossiers ne sont jamais lus, `_archive` ou `_trash` par exemple, ni le fichier `00_INDEX.md`. `cortex config` les liste. Un dossier dont le nom
+  commence par un point n'est jamais lu non plus.
 
 **3. Un filtre est-il actif ?**
 
@@ -181,7 +199,7 @@ restent dans le dossier de base de connaissances choisi.
 1. Ouvrez `Réglages` dans Companion.
 2. Sous `Dossier de documents`, cliquez sur `Parcourir` et choisissez le dossier.
 3. Cliquez sur `Enregistrer le dossier`.
-4. Cliquez sur `Mettre à jour mes documents` depuis `Accueil`.
+4. Ouvrez `Synchronisation` et cliquez sur `Mettre à jour mes documents`.
 5. Fermez vos outils d'IA, puis rouvrez-les.
 
 Sans Companion :
@@ -203,7 +221,7 @@ Pour repartir avec des réglages et un index neufs, voir [Réinstallation et rem
 
 Oui. Cortex ne surveille pas vos fichiers. Choisissez une voie :
 
-- **Maintenant :** cliquez sur `Mettre à jour mes documents` depuis `Accueil` dans Companion.
+- **Maintenant :** dans Companion, ouvrez `Synchronisation` et cliquez sur `Mettre à jour mes documents`.
 - **Automatiquement :** ouvrez `Planification`, puis cliquez sur `Activer la mise à jour automatique`.
 - **Commande :**
 
@@ -222,7 +240,7 @@ Pour reconstruire l'index après un changement de modèle ou une corruption, sui
 ## Mon client ne voit pas Cortex. Que vérifier ?
 
 1. Fermez complètement l'outil d'IA, puis rouvrez-le.
-2. Dans Companion, ouvrez `Réglages` > `Outils d'IA` et cliquez sur `Vérifier de nouveau`.
+2. Dans Companion, ouvrez `Réglages` > `Outils d'IA` et cliquez sur `Vérifier` (ou `Vérifier de nouveau`).
 3. Si l'outil n'est pas connecté, cliquez sur `Connecter mes outils d'IA`.
 
 Sans Companion :
@@ -258,7 +276,7 @@ Sous PowerShell, affichez les dernières lignes avec :
 Get-Content "$env:LOCALAPPDATA\Cortex\logs\cortex.log" -Tail 100
 ```
 
-Pour un diagnostic partageable, commence par `cortex doctor` et joignez seulement
+Pour un diagnostic partageable, commencez par `cortex doctor` et joignez seulement
 les lignes de log utiles.
 
 <!-- faq:offline-models -->

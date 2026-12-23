@@ -11,8 +11,8 @@ context window.
 
 Cortex is the librarian of your knowledge base: it has read everything and
 retrieves the right passages even when the question is phrased differently from
-the source text. Search is semantic (by meaning, not keyword), in French and in
-English, thanks to the multilingual ONNX model
+the source text. Search combines meaning and exact words, in
+French and in English. The meaning comes from the multilingual ONNX model
 `paraphrase-multilingual-MiniLM-L12-v2`.
 
 The vector index (ChromaDB), lexical index (SQLite FTS5), and Cortex processing

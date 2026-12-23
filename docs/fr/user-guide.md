@@ -43,7 +43,9 @@ cortex init
 
 ## Mettre à jour les documents (sync)
 
-Dans Companion : cliquez sur `Mettre à jour mes documents` depuis `Accueil`.
+Dans Companion : ouvrez `Synchronisation` et cliquez sur
+`Mettre à jour mes documents`. `Accueil` montre le même bouton quand une mise à
+jour est nécessaire.
 
 En ligne de commande :
 
@@ -69,7 +71,7 @@ uniquement le mode avancé.
 ### Mise à jour automatique
 
 1. Ouvrez `Planification` dans Companion.
-2. Choisissez `Tous les jours` ou `Toutes les heures`.
+2. Choisissez `Tous les jours` ou `Toutes les heures`, et l'heure de début (12:30 si vous ne la changez pas).
 3. Cliquez sur `Activer la mise à jour automatique`.
 
 Elle s'exécute quand votre session Windows est ouverte et ne demande aucun droit
@@ -122,15 +124,18 @@ documents et les pages Confluence téléchargées restent.
 1. Quittez tous les outils d'IA connectés à Cortex, et Companion.
 2. Si le service partagé est activé, arrêtez-le pour qu'il libère l'index :
    `cortex daemon stop --wait`.
-3. Ouvrez `%LOCALAPPDATA%\Cortex` (ou le dossier de votre réglage
-   `chroma_path`).
+3. Ouvrez `%LOCALAPPDATA%\Cortex`. Si vous avez réglé `chroma_path`, ouvrez le
+   dossier qui le contient et, à l'étape 4, supprimez le dossier que
+   `chroma_path` nomme.
 4. Supprimez le dossier `chroma_db`.
 5. Supprimez `lexical.db`, ainsi que `lexical.db-wal` et `lexical.db-shm` s'ils
    sont là.
 6. Lancez `cortex sync`.
 7. Rouvrez vos outils d'IA.
 
-Jusqu'à la fin de l'étape 6, `cortex status` répond que rien n'a été indexé.
+Jusqu'à l'étape 6, `cortex status` répond que rien n'a été indexé. Peu après le
+début de l'étape 6, il répond que des documents sont à mettre à jour et qu'une
+mise à jour est en cours.
 
 ## L'index est-il à jour ?
 
@@ -306,7 +311,7 @@ cortex daemon stop --wait     # drainer et arrêter maintenant, avant une mise �
 cortex daemon stop --json     # arrêter et afficher le résultat lisible par une machine
 ```
 
-Le démon partagé préserve également les sessions actives et réinitialise son compteur d'inactivité après une mise en veille et un réveil du poste ; il peut aussi être activé ou arrêté dans Companion sous `Réglages` > `Service d'IA en arrière-plan`.
+Le démon partagé préserve également les sessions actives et réinitialise son compteur d'inactivité après une mise en veille et un réveil du poste. Dans Companion, ouvrez `Réglages` et dépliez `Service partagé`. Pour l'activer, choisissez `Un seul Cortex partagé (recommandé)`, cliquez sur `Appliquer`, puis redémarrez vos outils d'IA. Pour l'arrêter, cliquez sur `Arrêter le service partagé` ; il redémarre dès qu'un outil d'IA ou une recherche en a besoin.
 
 Pour revenir en arrière, mettez `mode = "per-client"` (ou supprimez la table
 `[server]`), ou lancez
@@ -331,12 +336,17 @@ réglages que le service en cours. Détails :
 Le CLI d'ingestion générique rapporte le dernier état de santé atomique de la
 source et indique si un rattrapage est dû. L'adaptateur Confluence stocke son
 PAT interactivement et passe par les mêmes moteur de verrou, reprise, expiration
-et génération. Le PAT peut être enregistré sans terminal depuis
-`Réglages > Connexion Confluence` dans Companion, même avant la création
-du fichier grâce à la cible `cortex-spike` par défaut. Ouvrir ensuite
-`Mes sources` : l'assistant crée la configuration à partir d'une URL de
-page, de l'expiration du PAT, de l'espace et de la classification. Le parcours
-en ligne de commande reste disponible :
+et génération.
+
+Dans Companion, aucun terminal n'est nécessaire : ouvrez `Mes sources`, cliquez
+sur `Ajouter des pages Confluence`, collez le lien et cliquez sur
+`Voir les documents à ajouter`. Companion demande ensuite le jeton d'accès et sa
+date d'expiration, et écrit la configuration : voir
+[Première configuration Confluence](installation-windows.md#première-configuration-confluence).
+Pour changer le jeton plus tard, ouvrez `Réglages`, dépliez
+`Jeton d'accès Confluence` et cliquez sur
+`Changer le jeton et sa date d'expiration`. Le parcours en ligne de commande
+reste disponible :
 
 ```powershell
 cortex ingestion status doc
