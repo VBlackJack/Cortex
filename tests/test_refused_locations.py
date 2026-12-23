@@ -198,3 +198,17 @@ def test_a_refused_settings_folder_still_prints_the_status(
     code, report = _status_json(installation, monkeypatch, capsys)
 
     assert (code, report["state"]) == (6, "configuration_invalid")
+
+
+@pytest.mark.parametrize("winerror", [5, 64])
+def test_a_refused_settings_folder_is_a_failure_of_the_doctor(
+    installation: _Installation,
+    monkeypatch: pytest.MonkeyPatch,
+    winerror: int,
+) -> None:
+    _refuse(monkeypatch, installation.root / "roaming" / "Cortex", winerror)
+
+    check = _doctor_json(installation)["config.valid"]
+
+    assert check["status"] == "FAIL"
+    assert "network name" in check["message"]

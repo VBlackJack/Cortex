@@ -656,6 +656,18 @@ def _ignore_progress(_current: int, _total: int) -> None:
 # -- Tool: cortex_list_sections ------------------------------------------------
 
 
+def _index_is_there() -> bool:
+    """True when a database is there, or when its location refuses to say.
+
+    Guarded here: a read must not open a location that refuses.
+    """
+    try:
+        return indexer.index_exists()
+    except OSError as exc:
+        _LOG.warning("index_location_unreadable reason=%s", exc)
+        return True
+
+
 @mcp.tool(description=_LIST_DESCRIPTION, annotations=_READ_ONLY, structured_output=False)
 def cortex_list_sections() -> str:
     """List the sections that can be searched and the folders left out."""
@@ -667,7 +679,7 @@ def cortex_list_sections() -> str:
     except CortexConfigError as exc:
         return f"## Cortex configuration error\n\n{exc}"
     # With no section to list, a documents folder that does not answer is the reason.
-    unreachable = not sections and folder_unreachable(layout) and indexer.index_exists()
+    unreachable = not sections and folder_unreachable(layout) and _index_is_there()
     if unreachable and layout.index_whole_folder:
         sections = [ROOT_SECTION]
     if not sections and not out_of_policy and not missing:

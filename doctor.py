@@ -511,7 +511,8 @@ def _configuration_checks(
             environ=context.environ,
             script_dir=context.script_dir,
         )
-    except CortexConfigError as exc:
+    # OSError: a settings folder that refuses is not an absent settings file.
+    except (CortexConfigError, OSError) as exc:
         checks.append(
             _check(
                 "config.valid",

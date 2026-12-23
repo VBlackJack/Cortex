@@ -1414,3 +1414,17 @@ def test_a_mounted_folder_of_the_collected_section_stays_in_the_notice(
     notices = _notices(monkeypatch, tmp_path, record, layout=layout)
 
     assert notices == ([Notice("sections_missing", sections=("sources",))] if mounted else [])
+
+
+def test_a_refused_index_location_does_not_stop_the_list_of_sections(
+    monkeypatch: pytest.MonkeyPatch, dead_folder: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    def refuse() -> bool:
+        raise OSError(22, "The network name is no longer available", "index", 64)
+
+    monkeypatch.setattr(indexer, "index_exists", refuse)
+
+    answer = server.cortex_list_sections()
+
+    assert mcp_answers.SECTIONS_FOLDER_UNREACHABLE in answer
+    assert "index_location_unreadable" in caplog.text
