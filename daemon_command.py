@@ -24,7 +24,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from confluence_writer.constants import EXIT_ERROR, EXIT_OK
+from confluence_writer.constants import EXIT_ERROR, EXIT_INVALID_INPUT, EXIT_OK
 from daemon_client import (
     DaemonPaths,
     DaemonRejectedError,
@@ -39,7 +39,9 @@ from daemon_contract import (
     STOP_WAIT_TIMEOUT_SECONDS,
     DaemonFrameError,
     DaemonNoReplyError,
+    EndpointSuffixError,
     ServerMode,
+    endpoint_suffix,
 )
 from daemon_transport import EndpointForeignError, EndpointUnavailableError
 from user_config import CortexConfigError, load_user_config
@@ -262,6 +264,12 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
     """Run one daemon operation."""
     namespace = build_parser().parse_args(argv)
     values = dict(os.environ if environ is None else environ)
+    # Every operation names the endpoint: refuse a value that cannot before any of them.
+    try:
+        endpoint_suffix(values)
+    except EndpointSuffixError as exc:
+        sys.stderr.write(f"Cortex daemon: {exc}\n")
+        return EXIT_INVALID_INPUT
     if namespace.operation == "run":
         from daemon_server import run_daemon
 

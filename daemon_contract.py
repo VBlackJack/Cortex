@@ -284,13 +284,20 @@ def config_fingerprint(path: Path) -> str:
         return ABSENT_CONFIG_FINGERPRINT
 
 
+class EndpointSuffixError(ValueError):
+    """Raised when the endpoint suffix variable holds a value no endpoint can carry."""
+
+
 def endpoint_suffix(environ: Mapping[str, str]) -> str:
     """Return the test-only endpoint suffix, `-<value>`, or an empty string."""
     raw = environ.get(ENDPOINT_SUFFIX_ENV, "").strip()
     if not raw:
         return ""
     if not ENDPOINT_SUFFIX_PATTERN.fullmatch(raw):
-        raise ValueError(f"{ENDPOINT_SUFFIX_ENV} must match {ENDPOINT_SUFFIX_PATTERN.pattern}")
+        raise EndpointSuffixError(
+            f"The {ENDPOINT_SUFFIX_ENV} variable accepts 1 to 32 letters, digits and "
+            "underscores. Correct it or remove it."
+        )
     return f"-{raw}"
 
 
@@ -344,6 +351,7 @@ __all__ = [
     "SERVER_MODE_SHARED",
     "DaemonFrameError",
     "DaemonNoReplyError",
+    "EndpointSuffixError",
     "ServerMode",
     "config_fingerprint",
     "configuration_variables",

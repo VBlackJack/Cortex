@@ -89,6 +89,8 @@ from daemon_contract import (
     WAKE_GAP_THRESHOLD_SECONDS,
     DaemonFrameError,
     DaemonNoReplyError,
+    EndpointSuffixError,
+    endpoint_suffix,
     environment_fingerprint,
     parse_product_version,
 )
@@ -695,6 +697,12 @@ def run_relay(environ: Mapping[str, str] | None = None) -> bool:
     # a log: whatever it started would outlive the check.
     if values.get(ENV_DOCTOR_READ_ONLY) == "1":
         return False
+    try:
+        endpoint_suffix(values)
+    except EndpointSuffixError as exc:
+        # Standard output belongs to the protocol.
+        sys.stderr.write(f"Cortex serve: {exc}\n")
+        raise SystemExit(EXIT_INVALID_INPUT) from exc
     try:
         from cortex_logging import configure_logging
 
