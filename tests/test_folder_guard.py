@@ -569,3 +569,56 @@ def test_a_dead_service_folder_link_stops_neither_reset_nor_purge(home: _Home) -
     target.rmdir()
     assert _reset(home, "--kb-path", str(home.outside)) == 0
     assert not any(path.name == "daemon" for path in snapshot(home.root))
+
+
+def _custom_index_with_a_restore_copy(home: _Home) -> Path:
+    """Set the index in another folder of the data home; return the place of a copy."""
+    index = home.data_home / "vectors"
+    index.mkdir()
+    (index / "chroma.sqlite3").write_text("index", encoding="utf-8")
+    home.write(home.settings(home.outside, f"chroma_path = {json.dumps(str(index))}\n"))
+    return home.data_home / "vectors.pre-restore-20260101T000000Z"
+
+
+def test_a_reset_keeps_and_names_a_document_in_a_copy_of_a_custom_index(
+    home: _Home, capsys: pytest.CaptureFixture[str]
+) -> None:
+    copy = _custom_index_with_a_restore_copy(home)
+    note = home.note(copy)
+    (copy / "chroma.sqlite3").write_text("index", encoding="utf-8")
+
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+
+    assert note.read_text(encoding="utf-8") == _NOTE
+    assert not (copy / "chroma.sqlite3").exists()
+    [line] = [line for line in _warnings(capsys) if "Kept (not created by Cortex)" in line]
+    assert str(copy) in line
+
+
+def test_a_reset_removes_a_copy_of_a_custom_index_that_holds_only_the_index(
+    home: _Home, capsys: pytest.CaptureFixture[str]
+) -> None:
+    copy = _custom_index_with_a_restore_copy(home)
+    copy.mkdir()
+    (copy / "chroma.sqlite3").write_text("index", encoding="utf-8")
+
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+
+    assert not copy.exists()
+    assert not any("Kept (not created by Cortex)" in line for line in _warnings(capsys))
+
+
+def test_a_reset_removes_a_linked_copy_of_a_custom_index_and_not_its_target(
+    home: _Home,
+) -> None:
+    copy = _custom_index_with_a_restore_copy(home)
+    target = home.root / "elsewhere"
+    home.note(target)
+    (target / "chroma.sqlite3").write_text("index", encoding="utf-8")
+    make_link(copy, target)
+    before = snapshot(target)
+
+    assert _reset(home, "--kb-path", str(home.outside)) == 0
+
+    assert not os.path.lexists(copy)
+    assert snapshot(target) == before

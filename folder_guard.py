@@ -1232,6 +1232,12 @@ def _add_named(
     found = [Path(entry) for entry in listed]
     for entry in found:
         steps = _steps_below(entry, data_home)
+        # A restore copy that is a folder can hold documents: it is read as an index.
+        if place.kind == "beside" and _is_restore_copy(entry.name, place.index_name):
+            if entry.is_dir():
+                copy = Place(str(entry), "index", place.setting)
+                _add_named(data_home, copy, [*below, entry.name], entries, folders, links)
+                continue
         if not (steps and made_by_cortex(steps[0])):
             entries[place_key(entry)] = entry
     folders.update({place_key(item): Path(item) for item in below_place})
