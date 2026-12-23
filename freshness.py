@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -166,7 +167,7 @@ def cortex_freshness_report(
     for path, reason in invalid_paths.items():
         entries.append({"path": path, "status": "error", "reason": reason})
 
-    if not root.is_dir():
+    if not os.path.isdir(root):
         return _report(
             entries,
             started,
@@ -183,7 +184,8 @@ def cortex_freshness_report(
         entries.append({"path": rel_path, "status": "excluded"})
 
     resolved_bases: dict[Path, Path] = {}
-    for source, location in _discover_sources(root, section, active, walked):
+    sources = _discover_sources(root, section, active, walked)
+    for source, location in sources:
         rel_path = location.logical_path(source)
         seen_paths.add(rel_path)
         try:
@@ -221,7 +223,7 @@ def cortex_freshness_report(
             excluded_dirs=active.excluded_dirs,
             exclude_files=active.exclude_files,
         )
-    return _report(
+    report = _report(
         entries,
         started,
         active,
@@ -229,6 +231,33 @@ def cortex_freshness_report(
         include_entries=include_entries,
         emit_log=emit_log,
     )
+    gone = _vanished_folders(root, section, active, entries)
+    if gone:
+        report["folders_gone"] = gone
+    if active.index_whole_folder and not sources and report["summary"].get("missing"):
+        report["folder_empty"] = True
+    return report
+
+
+def _vanished_folders(
+    root: Path,
+    section: str | None,
+    scope: FreshnessScope,
+    entries: list[dict[str, str]],
+) -> list[str]:
+    """Name the scanned sections whose absent folder explains "missing" documents.
+
+    A section without a folder that owns none is not named: the section of the
+    collected pages normally has no folder.
+    """
+    missing = [entry["path"] for entry in entries if entry["status"] == "missing"]
+    return [
+        location.section
+        for location in _source_scan_bases(root, section, scope)
+        if location.section != ROOT_SECTION
+        and not os.path.isdir(location.directory)
+        and any(path.startswith(f"{location.section}/") for path in missing)
+    ]
 
 
 def _locations(
@@ -307,7 +336,7 @@ def _discover_sources(
 ) -> list[tuple[Path, SectionLocation]]:
     paths: list[tuple[Path, SectionLocation]] = []
     for location in _source_scan_bases(root, section, scope):
-        if not location.directory.is_dir():
+        if not os.path.isdir(location.directory):
             continue
         paths.extend(
             (path, location)
@@ -329,7 +358,7 @@ def _discover_excluded(
 ) -> list[tuple[Path, SectionLocation]]:
     paths: dict[Path, SectionLocation] = {}
     for location in _excluded_scan_bases(root, section, scope):
-        if not location.directory.is_dir():
+        if not os.path.isdir(location.directory):
             continue
         for path in _source_candidates(location.directory, walked):
             if is_excluded_path(
@@ -396,7 +425,7 @@ def cortex_ingestion_index_freshness_report(
         "source_kind": INGESTION_DOCUMENT_SOURCE_KIND,
         "read_only": True,
     }
-    if not storage.source_root.exists():
+    if not os.path.exists(storage.source_root):
         return {**base, "status": "unavailable", "generation_id": None, "summary": {}}
     try:
         generation_id = storage.current_generation_id()
@@ -421,7 +450,7 @@ def cortex_ingestion_index_freshness_report(
     )
     for path, reason in invalid_paths.items():
         entries.append({"path": path, "status": "error", "reason": reason})
-    if not documents_root.is_dir():
+    if not os.path.isdir(documents_root):
         entries.append(
             {
                 "path": DOCUMENTS_DIRECTORY_NAME,
@@ -631,7 +660,9 @@ def annotate_search_hits(hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 else None
             )
             roots[INGESTION_DOCUMENT_SOURCE_KIND] = (
-                documents_root if documents_root is not None and documents_root.is_dir() else None
+                documents_root
+                if documents_root is not None and os.path.isdir(documents_root)
+                else None
             )
         except Exception as exc:  # noqa: BLE001 - this read-only boundary must never raise
             _LOG.warning(

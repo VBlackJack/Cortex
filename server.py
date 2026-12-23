@@ -83,9 +83,9 @@ from ingestion.freshness import augment_freshness_report
 from lexical_index import DEFAULT_LEXICAL_PATH
 from search_state import (
     Notice,
+    SourceLayout,
     folder_unreachable,
     in_missing_section,
-    missing_sections,
     search_notices,
 )
 from sync_contract import (
@@ -193,6 +193,17 @@ mcp._mcp_server.version = __version__
 # -- Section validation helper ------------------------------------------------
 
 
+def _unlisted_sections(layout: SourceLayout, available: list[str]) -> tuple[str, ...]:
+    """Configured sections that ``available`` leaves out; none without sections.
+
+    The folders are not asked again: one that answers between two looks would be
+    in neither list.
+    """
+    if layout.index_whole_folder:
+        return ()
+    return tuple(sorted(set(layout.included_sections) - set(available)))
+
+
 def _resolve_section(section: str | None) -> tuple[str | None, str | None]:
     """
     Validate and normalize a section name (case-insensitive).
@@ -203,7 +214,8 @@ def _resolve_section(section: str | None) -> tuple[str | None, str | None]:
     available = discover_sections(wait_for_folders=False)
     # A section whose folder is gone still has indexed passages to filter on.
     layout = indexer.source_layout()
-    known = [*available, *missing_sections(layout)]
+    missing = _unlisted_sections(layout, available)
+    known = [*available, *missing]
     # The whole folder is one section: it stays a filter when the folder is gone.
     if layout.index_whole_folder:
         known.append(ROOT_SECTION)
@@ -213,7 +225,9 @@ def _resolve_section(section: str | None) -> tuple[str | None, str | None]:
     available_label = (
         "whole knowledge base (omit the section filter)"
         if layout.index_whole_folder or available == [ROOT_SECTION]
-        else ", ".join(sorted(available))
+        else ", ".join(
+            f"{name} (folder missing)" if name in missing else name for name in sorted(known)
+        )
     )
     return None, (
         f"Unknown section: '{section}'\n\n"
@@ -649,7 +663,7 @@ def cortex_list_sections() -> str:
         sections = discover_sections(wait_for_folders=False)
         out_of_policy = discover_out_of_policy_sections()
         layout = indexer.source_layout()
-        missing = missing_sections(layout)
+        missing = _unlisted_sections(layout, sections)
     except CortexConfigError as exc:
         return f"## Cortex configuration error\n\n{exc}"
     # With no section to list, a documents folder that does not answer is the reason.
@@ -663,7 +677,7 @@ def cortex_list_sections() -> str:
         )
     lines = ["## Cortex sections\n"]
     if unreachable:
-        lines.append(f"{mcp_answers.notice_line(Notice('folder_unreachable'), {})}\n")
+        lines.append(f"{mcp_answers.SECTIONS_FOLDER_UNREACHABLE}\n")
     for s in sections:
         if s == ROOT_SECTION:
             lines.append("- All documents (the whole knowledge base folder)")
@@ -746,6 +760,9 @@ def cortex_freshness(
             section=section,
             include_entries=include_entries,
         )
+        note = mcp_answers.freshness_folder_note(report)
+        if note:
+            report = {**report, "note": note}
         try:
             settings = load_ingestion_settings()
         except IngestionConfigError as exc:

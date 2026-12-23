@@ -148,7 +148,9 @@ def _missing_notice(
 ) -> Notice | None:
     missing = missing_sections(layout)
     # Collected pages live in their own section, which often has no folder.
-    if (record.last_update or {}).get("ingestion_generation"):
+    # A mounted folder of that name also holds the user's own documents.
+    collected = (record.last_update or {}).get("ingestion_generation")
+    if collected and collected_section not in layout.section_roots:
         missing = tuple(name for name in missing if name != collected_section)
     return Notice("sections_missing", sections=missing) if missing else None
 

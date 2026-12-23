@@ -111,6 +111,30 @@ def _filters_in_use(filters: Mapping[str, Any]) -> str:
     return " and ".join(named)
 
 
+SECTIONS_FOLDER_UNREACHABLE = (
+    "The documents folder cannot be reached: these are the configured sections. What was "
+    "indexed can still be searched and may be out of date."
+)
+
+_UNTIL_THE_FOLDER_IS_BACK = "an update changes nothing until the folder is back."
+
+
+def freshness_folder_note(report: Mapping[str, Any]) -> str | None:
+    """Say why documents are reported missing when their folder is what is gone."""
+    if report.get("folders_gone"):
+        names = ", ".join(sanitize_inline_metadata(name) for name in report["folders_gone"])
+        return (
+            f"The folder of these sections cannot be found: {names}. What was indexed from "
+            f"them is kept, and {_UNTIL_THE_FOLDER_IS_BACK}"
+        )
+    if report.get("folder_empty"):
+        return (
+            "The documents folder was found empty. What was indexed from it is kept, and "
+            f"{_UNTIL_THE_FOLDER_IS_BACK}"
+        )
+    return None
+
+
 def notice_line(notice: Notice, filters: Mapping[str, Any]) -> str:
     if notice.code == "folder_unreachable":
         return (

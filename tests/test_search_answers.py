@@ -796,7 +796,7 @@ def test_a_lost_whole_folder_is_listed_and_still_searched(
     listed = server.cortex_list_sections().splitlines()
     answer = server.cortex_search("words", section=".", retrieval_mode="vector")
 
-    assert _UNREACHABLE in listed
+    assert mcp_answers.SECTIONS_FOLDER_UNREACHABLE in listed
     assert _ALL_DOCUMENTS in listed
     assert "remembered words" in _framed(answer)
     assert server._prepare_update("nope") == (
@@ -812,7 +812,8 @@ def test_a_lost_documents_folder_is_said_above_its_missing_sections(
 
     listed = server.cortex_list_sections().splitlines()
 
-    assert _UNREACHABLE in listed
+    assert mcp_answers.SECTIONS_FOLDER_UNREACHABLE in listed
+    assert _UNREACHABLE not in listed
     assert "- `projects` (folder missing: its indexed content can still be found)" in listed
     assert _ALL_DOCUMENTS not in listed
 
@@ -1247,3 +1248,169 @@ def test_an_unreachable_documents_folder_is_not_compared_file_by_file(
 
     assert compared == []
     assert hits[0]["freshness"] == "unavailable"
+
+
+# -- Documents reported missing because their folder is gone -----------------------
+
+
+def _freshness_of(
+    monkeypatch: pytest.MonkeyPatch,
+    documents: Path,
+    indexed: list[str],
+    *,
+    whole_folder: bool = False,
+) -> dict[str, Any]:
+    monkeypatch.setattr(indexer, "KB_PATH", str(documents))
+    monkeypatch.setattr(indexer, "INDEX_WHOLE_FOLDER", whole_folder)
+    sections = frozenset({"operations", "projects", "sources"})
+    monkeypatch.setattr(indexer, "INCLUDED_SECTIONS", sections)
+    monkeypatch.setattr("freshness.KB_PATH", str(documents))
+    monkeypatch.setattr("freshness.INDEX_WHOLE_FOLDER", whole_folder)
+    monkeypatch.setattr("freshness.INCLUDED_SECTIONS", sections)
+    monkeypatch.setattr("freshness.SECTION_ROOTS", {})
+    rows = [_row(path, "text")["metadata"] for path in indexed]
+    monkeypatch.setattr(server, "_open_index_metadata", lambda: MetadataCollection(rows))
+
+    def unreadable() -> None:
+        raise server.IngestionConfigError("not readable")
+
+    monkeypatch.setattr(server, "load_ingestion_settings", unreadable)
+    return server.cortex_freshness()
+
+
+def test_freshness_names_the_folder_that_explains_missing_documents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "kb" / "operations").mkdir(parents=True)
+
+    report = _freshness_of(
+        monkeypatch, tmp_path / "kb", ["projects/a.md", "operations/gone.md"]
+    )
+
+    assert report["summary"] == {"missing": 2}
+    # "sources" has no folder either, and owns no document: it is not named.
+    assert report["note"] == (
+        "The folder of these sections cannot be found: projects. What was indexed from them "
+        "is kept, and an update changes nothing until the folder is back."
+    )
+
+
+def test_freshness_says_nothing_of_folders_when_none_is_gone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "kb" / "operations").mkdir(parents=True)
+
+    report = _freshness_of(monkeypatch, tmp_path / "kb", ["operations/gone.md"])
+
+    assert report["summary"] == {"missing": 1}
+    assert "note" not in report
+
+
+@pytest.mark.parametrize("remaining", [None, "kept.md"])
+def test_freshness_says_that_the_whole_folder_was_found_empty(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, remaining: str | None
+) -> None:
+    (tmp_path / "kb").mkdir()
+    if remaining:
+        (tmp_path / "kb" / remaining).write_text("# Kept\n\nwords", encoding="utf-8")
+
+    report = _freshness_of(monkeypatch, tmp_path / "kb", ["gone.md"], whole_folder=True)
+
+    assert report["summary"]["missing"] == 1
+    assert report.get("note", "").startswith("The documents folder was found empty.") is (
+        remaining is None
+    )
+
+
+# -- One look at the sections ---------------------------------------------------------
+
+
+def test_a_section_that_answers_late_is_in_one_of_the_two_lists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in ("operations", "projects"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(indexer, "KB_PATH", str(tmp_path))
+    # "projects" did not answer in time for the list, and answers right after it.
+    monkeypatch.setattr(server, "discover_sections", lambda **_: ["operations"])
+    monkeypatch.setattr(server, "discover_out_of_policy_sections", lambda: [])
+
+    assert server._resolve_section("projects") == ("projects", None)
+    assert "- `projects` (folder missing" in server.cortex_list_sections()
+
+
+def test_a_wrong_name_lists_the_sections_that_cannot_be_reached(dead_folder: Path) -> None:
+    resolved, answer = server._resolve_section("operatoins")
+
+    assert resolved is None
+    assert answer is not None
+    assert answer.splitlines()[-1] == (
+        "Available sections: operations (folder missing), projects (folder missing)"
+    )
+
+
+def test_a_list_of_sections_does_not_speak_of_excerpts(
+    monkeypatch: pytest.MonkeyPatch, dead_folder: Path
+) -> None:
+    _use(monkeypatch, [_row("projects/a.md", "text")])
+
+    answer = server.cortex_list_sections()
+
+    assert "The documents folder cannot be reached" in answer
+    assert "excerpts" not in answer
+
+
+class _FinishingThread:
+    """A helper whose answer arrives after the wait and before the memory is written."""
+
+    def __init__(self, *, target: Any, args: tuple[Any, ...], daemon: bool) -> None:
+        self.run = lambda: target(*args)
+
+    def start(self) -> None:
+        return None
+
+    def join(self, _timeout: float) -> None:
+        return None
+
+    def is_alive(self) -> bool:
+        self.run()
+        return True
+
+
+def test_an_answer_between_the_wait_and_the_memory_is_not_remembered(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(folder_probe.threading, "Thread", _FinishingThread)
+    memory: dict[str, float] = {}
+
+    assert folder_probe.are_folders([tmp_path], unanswered=memory) == [True]
+    assert memory == {}
+
+
+def test_the_answer_is_there_when_the_memory_is_cleared(tmp_path: Path) -> None:
+    found: list[bool] = []
+    seen: list[list[bool]] = []
+
+    class _Memory(dict[str, float]):
+        def pop(self, *args: Any) -> Any:
+            seen.append(list(found))
+            return super().pop(*args)
+
+    folder_probe._look(tmp_path, found, _Memory())
+
+    assert seen == [[True]]
+
+
+@pytest.mark.parametrize("mounted", [False, True])
+def test_a_mounted_folder_of_the_collected_section_stays_in_the_notice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mounted: bool
+) -> None:
+    roots = {"sources": str(tmp_path / "gone")} if mounted else {}
+    layout = SourceLayout(str(tmp_path), False, frozenset({"operations", "sources"}), roots)
+    record = IndexRecord(
+        sections=_recorded(1).sections, last_update={"ingestion_generation": "g1"}
+    )
+
+    notices = _notices(monkeypatch, tmp_path, record, layout=layout)
+
+    assert notices == ([Notice("sections_missing", sections=("sources",))] if mounted else [])

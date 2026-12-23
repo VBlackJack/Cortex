@@ -33,9 +33,10 @@ def _look(path: Path, found: list[bool], unanswered: dict[str, float]) -> None:
         answer = path.is_dir()
     except OSError:
         answer = False
+    # The answer first: the waiting thread looks at it after writing the memory.
+    found.append(answer)
     if answer:
         unanswered.pop(str(path), None)
-    found.append(answer)
 
 
 def are_folders(
@@ -68,6 +69,9 @@ def are_folders(
             thread.join(max(0.0, deadline - time.monotonic()))
             if thread.is_alive():
                 memory[str(path)] = time.monotonic() + UNANSWERED_FOLDER_MEMORY_SECONDS
+                # The answer may have arrived between the wait and the write.
+                if found and found[0]:
+                    memory.pop(str(path), None)
         answers.append(bool(found) and found[0])
     return answers
 
