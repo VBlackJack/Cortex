@@ -282,7 +282,8 @@ def test_mismatch_asks_to_delete_the_index_entries_and_never_their_folder(
     message = str(raised.value)
     assert f"delete from the folder '{index}' only " in message
     assert message.count(f"'{index}'") == 1
-    accepted = [Path(entry) for entry in folder_guard._index_entries(str(index))]
+    place = folder_guard.Place(str(index), "index", "chroma_path")
+    accepted = [Path(entry) for entry in folder_guard.cortex_entries(place)]
     assert len(accepted) == len(folder_guard._CHROMA_FILES) + 1
     main_file = "chroma.sqlite3"
     for entry in accepted:
