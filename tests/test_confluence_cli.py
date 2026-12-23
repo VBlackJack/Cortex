@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Iterator
 from datetime import datetime, timedelta
@@ -27,6 +28,7 @@ import confluence_writer.cli as confluence_cli
 import confluence_writer.config as confluence_config
 import confluence_writer.writer as confluence_writer_module
 from confluence_writer.config import ConfluenceConfigError, load_confluence_settings
+from confluence_writer.config_mutation import read_confluence_config_snapshot
 from confluence_writer.constants import EXIT_NOT_DUE
 from ingestion.credentials import SecretValue
 from ingestion.engine import GenerationEngine
@@ -697,3 +699,16 @@ def test_store_credential_without_a_settings_file_names_it(
     output = capsys.readouterr().out
     assert str(missing) in output
     assert "sync --force" not in output
+
+
+def test_a_settings_file_with_a_byte_order_mark_is_accepted(tmp_path: Path) -> None:
+    config_path = tmp_path / "confluence.toml"
+    config_path.write_bytes(b"\xef\xbb\xbfschema_version = 1\nmax_attachment_size_mb = 40\n")
+
+    loaded = load_confluence_settings(path=config_path, environ={})
+    snapshot = read_confluence_config_snapshot(config_path)
+
+    assert loaded.max_attachment_size_mb == 40
+    assert snapshot.settings.max_attachment_size_mb == 40
+    # The hash that guards a write stays the one of the bytes on the disk.
+    assert snapshot.content_hash == hashlib.sha256(config_path.read_bytes()).hexdigest()

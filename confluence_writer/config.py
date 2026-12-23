@@ -294,7 +294,8 @@ def _read_toml(path: Path) -> dict[str, Any]:
 
 def _parse_toml_bytes(content: bytes, source: Path) -> dict[str, Any]:
     try:
-        raw = tomllib.loads(content.decode("utf-8", errors="strict"))
+        # A byte order mark is accepted, as in the two other settings files.
+        raw = tomllib.loads(content.decode("utf-8-sig", errors="strict"))
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ConfluenceConfigError(
             f"Could not read valid Confluence TOML at '{source}'."
