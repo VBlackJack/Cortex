@@ -543,6 +543,11 @@
       "en": "The last update was interrupted"
     },
     {
+      "key": "HomeInterruptedTry",
+      "fr": "Le dernier essai a été interrompu.",
+      "en": "The last try was interrupted."
+    },
+    {
       "key": "HomeIntro",
       "fr": "Retrouvez vos documents et voyez la prochaine action utile.",
       "en": "Find your documents and see the next useful action."
