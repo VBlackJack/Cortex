@@ -104,6 +104,9 @@ english.SectionsHelp=knowledge: reference documents; projects: working files; no
 english.SectionsList=Section folders (comma-separated):
 english.IndexModeFailed=Index mode must be whole or sections.
 english.SectionsFailed=Enter at least one comma-separated section folder.
+english.SectionNameRefused="%1" cannot be used as a section: a section is the name of one folder.
+english.ClosingCortex=Closing Cortex if it is running...
+english.ProfileNotApplied=The team profile was not applied. After correcting the problem, run: cortex profile apply "%1"
 english.SetupFailed=Cortex was installed, but automatic setup failed. Run Cortex Doctor from the Start menu after correcting the problem. Setup will return a failure exit code.
 english.PathFailed=Cortex could not add its application folder to your user PATH.
 english.EnvironmentFailed=Cortex could not pass the selected knowledge base folder to the setup process.
@@ -147,6 +150,9 @@ french.SectionsHelp=knowledge : documents de référence ; projects : dossiers d
 french.SectionsList=Dossiers de sections (séparés par des virgules) :
 french.IndexModeFailed=Le mode d'indexation doit être whole ou sections.
 french.SectionsFailed=Indiquez au moins un dossier de section, séparé par des virgules.
+french.SectionNameRefused="%1" ne peut pas servir de section : une section est le nom d'un seul dossier.
+french.ClosingCortex=Fermeture de Cortex s'il est en cours d'exécution...
+french.ProfileNotApplied=Le profil d'équipe n'a pas été appliqué. Après correction du problème, lancez : cortex profile apply "%1"
 french.SetupFailed=Cortex a été installé, mais la configuration automatique a échoué. Lancez Cortex Doctor depuis le menu Démarrer après avoir corrigé le problème. L'installeur retournera un code d'échec.
 french.PathFailed=Cortex n'a pas pu ajouter son dossier d'application au PATH utilisateur.
 french.EnvironmentFailed=Cortex n'a pas pu transmettre le dossier de base de connaissances au processus de configuration.
@@ -168,14 +174,18 @@ french.ProfilePageDescription=Importez éventuellement un fichier de profil part
 french.ProfilePageSubCaption=Laissez vide pour une configuration personnelle, ou sélectionnez un fichier de profil d'équipe.
 french.ProfilePageLabel=Fichier de profil d'équipe (.toml) :
 english.PackagedAppRefused=Setup was started from inside another application, so Cortex would be installed where nothing else can see it. Close Setup, then start it from File Explorer.
-english.IndexUpdateRunning=Cortex is updating your documents right now. Nothing was changed. Run Setup again when the update is finished.
-english.UpgradeBlockedItem=Setup could not replace %1 because it is in use. Nothing was changed: the previous version still works. Close what is using it, then run Setup again.
+english.IndexUpdateRunning=Cortex is updating your documents right now. Run Setup again when the update is finished.
+english.UninstallIndexUpdateRunning=Cortex is updating your documents right now. Uninstall anyway?
+english.UpgradeBlockedItem=Setup could not replace %1 because it is in use. Close what is using it, then run Setup again.
+english.UpgradeRestored=The previous version is back in place.
 english.UpgradeBlockedProgram=Still running: %1 (process %2).
 english.UpgradeRestoreFailed=Setup could not put the previous version back completely. Restart the computer, then run Setup again.
 english.SessionsClosed=Setup closed %1 Cortex sessions: restart your open AI applications to use Cortex again.
 french.PackagedAppRefused=L'installeur a été lancé depuis une autre application : Cortex serait installé à un endroit que les autres programmes ne voient pas. Fermez l'installeur, puis lancez-le depuis l'Explorateur de fichiers.
-french.IndexUpdateRunning=Cortex est en train de mettre à jour vos documents. Rien n'a été modifié. Relancez l'installeur quand la mise à jour est terminée.
-french.UpgradeBlockedItem=L'installeur n'a pas pu remplacer %1, qui est en cours d'utilisation. Rien n'a été modifié : la version précédente fonctionne toujours. Fermez ce qui l'utilise, puis relancez l'installeur.
+french.IndexUpdateRunning=Cortex est en train de mettre à jour vos documents. Relancez l'installeur quand la mise à jour est terminée.
+french.UninstallIndexUpdateRunning=Cortex est en train de mettre à jour vos documents. Désinstaller quand même ?
+french.UpgradeBlockedItem=L'installeur n'a pas pu remplacer %1, qui est en cours d'utilisation. Fermez ce qui l'utilise, puis relancez l'installeur.
+french.UpgradeRestored=La version précédente est de nouveau en place.
 french.UpgradeBlockedProgram=Encore en cours d'exécution : %1 (processus %2).
 french.UpgradeRestoreFailed=L'installeur n'a pas pu remettre entièrement la version précédente. Redémarrez l'ordinateur, puis relancez l'installeur.
 french.SessionsClosed=L'installeur a fermé %1 sessions Cortex : redémarrez vos applications IA ouvertes pour utiliser de nouveau Cortex.
@@ -211,6 +221,8 @@ Filename: "{app}\Companion\CortexCompanion.exe"; Description: "{cm:LaunchProgram
 
 [Code]
 #include "upgrade-guard.iss"
+#include "setup-environment.iss"
+#include "section-list.iss"
 
 var
   ReinstallPage: TInputOptionWizardPage;
@@ -222,11 +234,11 @@ var
   ProfilePage: TInputFileWizardPage;
   KnowledgeBasePath: String;
   ProfilePath: String;
+  SectionList: String;
+  { True while a team profile still waits for a setup that succeeds. }
+  ProfilePending: Boolean;
   ExistingConfigDetected: Boolean;
   SetupFailed: Boolean;
-
-function SetEnvironmentVariable(lpName, lpValue: String): BOOL;
-  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
 
 function CommandLineSwitchPresent(const Name: String): Boolean;
 var
@@ -440,6 +452,21 @@ begin
        ((PageID = SectionsPage.ID) and (IndexModePage.SelectedValueIndex = 0)));
 end;
 
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Refused: String;
+begin
+  Result := True;
+  if CurPageID <> SectionsPage.ID then
+    Exit;
+  Refused := CheckSectionList(SelectedSections, SectionList);
+  if Refused <> '' then
+  begin
+    SuppressibleMsgBox(Refused, mbError, MB_OK, IDOK);
+    Result := False;
+  end;
+end;
+
 function RunCortexDaemonStop(const Parameters: String): Boolean;
 var
   ResultCode: Integer;
@@ -527,10 +554,11 @@ begin
   if not KeepExistingConfiguration then
   begin
     KnowledgeBasePath := SelectedKnowledgeBasePath;
-    if (SelectedIndexMode = 'sections') and (Trim(SelectedSections) = '') then
+    if SelectedIndexMode = 'sections' then
     begin
-      Result := CustomMessage('SectionsFailed');
-      Exit;
+      Result := CheckSectionList(SelectedSections, SectionList);
+      if Result <> '' then
+        Exit;
     end;
   end;
   if StartedInsidePackagedApp(ExpandConstant('{userappdata}')) then
@@ -683,11 +711,20 @@ begin
 end;
 
 procedure MarkSetupFailure(const MessageText: String);
+var
+  Details: String;
 begin
   SetupFailed := True;
   Log('Cortex post-install setup failed: ' + MessageText);
+  Details := MessageText + #13#10#13#10 + CustomMessage('SetupFailed');
+  if ProfilePending then
+  begin
+    Log('The team profile was not applied: ' + ProfilePath);
+    Details := Details + #13#10#13#10 +
+      FmtMessage(CustomMessage('ProfileNotApplied'), [ProfilePath]);
+  end;
   SuppressibleMsgBox(
-    MessageText + #13#10#13#10 + CustomMessage('SetupFailed'),
+    Details,
     mbError,
     MB_OK,
     IDOK
@@ -709,28 +746,28 @@ begin
   ResetConfiguration := ResetConfigurationRequested;
   if not KeepExistingConfiguration then
   begin
-    if not SetEnvironmentVariable('CORTEX_KB_PATH', KnowledgeBasePath) then
+    if not SetSetupVariable('CORTEX_KB_PATH', KnowledgeBasePath) then
     begin
       MarkSetupFailure(CustomMessage('EnvironmentFailed'));
       Exit;
     end;
     IndexMode := SelectedIndexMode;
-    if not SetEnvironmentVariable('CORTEX_INDEX_MODE', IndexMode) then
+    if not SetSetupVariable('CORTEX_INDEX_MODE', IndexMode) then
     begin
       MarkSetupFailure(CustomMessage('EnvironmentFailed'));
       Exit;
     end;
     if IndexMode = 'sections' then
     begin
-      if not SetEnvironmentVariable('CORTEX_INDEX_SECTIONS', SelectedSections) then
+      if not SetSetupVariable('CORTEX_INDEX_SECTIONS', SectionList) then
       begin
         MarkSetupFailure(CustomMessage('EnvironmentFailed'));
         Exit;
       end;
     end
     else
-      SetEnvironmentVariable('CORTEX_INDEX_SECTIONS', '');
-    if not SetEnvironmentVariable('CORTEX_SERVER_MODE', SelectedServerMode) then
+      SetSetupVariable('CORTEX_INDEX_SECTIONS', '');
+    if not SetSetupVariable('CORTEX_SERVER_MODE', SelectedServerMode) then
     begin
       MarkSetupFailure(CustomMessage('EnvironmentFailed'));
       Exit;
@@ -769,6 +806,7 @@ var
   Parameters: String;
   ResultCode: Integer;
 begin
+  ProfilePending := False;
   if ProfilePath = '' then
     Exit;
 
@@ -794,6 +832,11 @@ var
 begin
   if CurStep = ssInstall then
   begin
+    if not WizardSilent then
+    begin
+      WizardForm.StatusLabel.Caption := CustomMessage('ClosingCortex');
+      WizardForm.Refresh;
+    end;
     Blocked := RetireInstalledVersion;
     if Blocked <> '' then
     begin
@@ -807,9 +850,12 @@ begin
     CommitUpgrade;
     if GuardClosedSessions > 0 then
       Log(FmtMessage(CustomMessage('SessionsClosed'), [IntToStr(GuardClosedSessions)]));
+    ProfilePending := ProfilePath <> '';
     RunCortexSetup;
     if not SetupFailed then
       RunProfileApply;
+    { Companion, started from the last page, must not inherit them. }
+    RestoreSetupVariables;
   end;
 end;
 
@@ -934,6 +980,12 @@ begin
   );
 end;
 
+function InitializeUninstall: Boolean;
+begin
+  InitCortexUpgradeGuard;
+  Result := UninstallMayProceed(UninstallSilent);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ExecutablePath: String;
@@ -942,6 +994,8 @@ begin
   if CurUninstallStep <> usUninstall then
     Exit;
 
+  InitCortexUpgradeGuard;
+  RestoreInterruptedUpgrade;
   RunCompanionUninstallCleanup;
   StopCortexDaemon;
 
@@ -978,8 +1032,12 @@ begin
         IDOK
       );
     end;
+  end
+  else
+  begin
+    Log('Cortex client unregistration skipped: cortex.exe is missing.');
+    SuppressibleMsgBox(CustomMessage('UnregisterFailed'), mbError, MB_OK, IDOK);
   end;
-  InitCortexUpgradeGuard;
   RemoveRunningPrograms;
   RemoveAppFromUserPath;
 end;

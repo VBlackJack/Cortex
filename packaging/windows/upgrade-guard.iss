@@ -17,8 +17,9 @@
 // so that the uninstaller can use it too.
 //
 // The including script calls InitUpgradeGuard first and provides the custom
-// messages UpgradeBlockedItem, UpgradeBlockedProgram, UpgradeRestoreFailed and
-// IndexUpdateRunning.
+// messages UpgradeBlockedItem, UpgradeBlockedProgram, UpgradeRestored,
+// UpgradeRestoreFailed, SessionsClosed, IndexUpdateRunning and
+// UninstallIndexUpdateRunning.
 
 // File names and delays. The rehearsal overrides the program names, so that no
 // rehearsal can ever match a program of an installed Cortex.
@@ -35,7 +36,7 @@
   #define GuardRetireTimeoutMs "30000"
 #endif
 #ifndef GuardLockWaitMs
-  #define GuardLockWaitMs "30000"
+  #define GuardLockWaitMs "5000"
 #endif
 
 const
@@ -47,6 +48,8 @@ const
   GuardConvertersDirName = 'Converters';
   GuardModelsDirName = 'models';
   GuardMarkerName = 'upgrade-state.ini';
+  { With the program, the sign that a folder holds an installation. }
+  GuardUninstallerName = 'unins000.exe';
   GuardMarkerDraftSuffix = '.new';
   GuardMarkerSection = 'retired';
   GuardRetiredSuffix = '.retired';
@@ -520,12 +523,59 @@ begin
     RenameFile(Draft, GuardMarkerPath);
 end;
 
-function GuardBlockedText(const Item: String): String;
+{ What is said once the previous version is complete again. }
+function GuardRestoredText: String;
+begin
+  Result := CustomMessage('UpgradeRestored');
+  if GuardClosedSessions > 0 then
+    Result := Result + #13#10 +
+      FmtMessage(CustomMessage('SessionsClosed'), [IntToStr(GuardClosedSessions)]);
+end;
+
+{ Built after the restore, so that it says how that ended. The blocking program
+  is passed in: the restore closes programs again and may find another one. }
+function GuardBlockedText(const Item, Blocker: String; BlockerId: DWORD;
+  Restored: Boolean): String;
 begin
   Result := FmtMessage(CustomMessage('UpgradeBlockedItem'), [Item]);
-  if GuardBlockerName <> '' then
+  if Blocker <> '' then
     Result := Result + #13#10 + FmtMessage(CustomMessage('UpgradeBlockedProgram'), [
-      GuardBlockerName, IntToStr(GuardBlockerId)]);
+      Blocker, IntToStr(BlockerId)]);
+  if Restored then
+    Result := Result + #13#10 + GuardRestoredText
+  else
+    Result := Result + #13#10 + CustomMessage('UpgradeRestoreFailed');
+end;
+
+{ True while another program holds the index write lock after the whole wait. }
+function IndexUpdateRunning: Boolean;
+var
+  Handle: THandle;
+  Start: DWORD;
+begin
+  Start := GuardTickCount;
+  while True do
+  begin
+    Result := False;
+    if not FileExists(GuardLockPath) then
+      Exit;
+    Handle := GuardCreateFile(
+      GuardLockPath, GuardGenericReadWrite, GuardShareAll, 0, GuardOpenExisting, 0, 0);
+    if Handle <> GuardInvalidHandle then
+    begin
+      if GuardLockFile(Handle, 0, 0, 1, 0) then
+      begin
+        GuardUnlockFile(Handle, 0, 0, 1, 0);
+        GuardCloseHandle(Handle);
+        Exit;
+      end;
+      GuardCloseHandle(Handle);
+    end;
+    Result := True;
+    if GuardTickCount - Start >= GuardLockWait then
+      Exit;
+    Sleep(GuardRetryMs);
+  end;
 end;
 
 { True when this run found an installed program to replace; a leftover folder or
@@ -544,13 +594,26 @@ var
   Index: Integer;
   Present: Boolean;
   Pending: String;
+  Blocker: String;
+  BlockerId: DWORD;
   Start: DWORD;
 begin
   Result := '';
+  { An update may have started since the first test. }
+  if IndexUpdateRunning then
+  begin
+    Result := CustomMessage('IndexUpdateRunning');
+    Exit;
+  end;
   SetArrayLength(Names, GuardItemCount);
   SetArrayLength(Done, GuardItemCount);
   Present := False;
   GuardFoundProgram := FileExists(GuardItemPath(0));
+  { Without an installation here, folders of these names belong to the user:
+    nothing is moved and the copy writes beside what is there. }
+  if not GuardFoundProgram and
+     not FileExists(AddBackslash(GuardAppDir) + GuardUninstallerName) then
+    Exit;
   for Index := 0 to GuardItemCount - 1 do
   begin
     Done[Index] := not GuardPathExists(GuardItemPath(Index));
@@ -563,7 +626,8 @@ begin
     Names[Index] := GuardFreeRetiredName(Index);
   if not ForceDirectories(GuardAppDir) or not GuardWriteMarker(Names) then
   begin
-    Result := GuardBlockedText(GuardMarkerPath);
+    Result := GuardBlockedText(
+      GuardMarkerPath, GuardBlockerName, GuardBlockerId, True);
     Exit;
   end;
   GuardRetired := True;
@@ -592,10 +656,10 @@ begin
       Break;
     if GuardTickCount - Start >= GuardRetireTimeout then
     begin
-      Result := GuardBlockedText(Pending);
+      Blocker := GuardBlockerName;
+      BlockerId := GuardBlockerId;
+      Result := GuardBlockedText(Pending, Blocker, BlockerId, RestoreRetiredVersion);
       Log('Cortex upgrade: ' + Result);
-      if not RestoreRetiredVersion then
-        Result := Result + #13#10 + CustomMessage('UpgradeRestoreFailed');
       Exit;
     end;
     Sleep(GuardRetryMs);
@@ -638,37 +702,11 @@ begin
   Log('Cortex upgrade: Setup did not finish; restoring the previous version.');
   if not RestoreRetiredVersion then
     SuppressibleMsgBox(
-      CustomMessage('UpgradeRestoreFailed'), mbError, MB_OK, IDOK);
-end;
-
-{ True while another program holds the index write lock after the whole wait. }
-function IndexUpdateRunning: Boolean;
-var
-  Handle: THandle;
-  Start: DWORD;
-begin
-  Start := GuardTickCount;
-  while True do
+      CustomMessage('UpgradeRestoreFailed'), mbError, MB_OK, IDOK)
+  else if GuardClosedSessions > 0 then
   begin
-    Result := False;
-    if not FileExists(GuardLockPath) then
-      Exit;
-    Handle := GuardCreateFile(
-      GuardLockPath, GuardGenericReadWrite, GuardShareAll, 0, GuardOpenExisting, 0, 0);
-    if Handle <> GuardInvalidHandle then
-    begin
-      if GuardLockFile(Handle, 0, 0, 1, 0) then
-      begin
-        GuardUnlockFile(Handle, 0, 0, 1, 0);
-        GuardCloseHandle(Handle);
-        Exit;
-      end;
-      GuardCloseHandle(Handle);
-    end;
-    Result := True;
-    if GuardTickCount - Start >= GuardLockWait then
-      Exit;
-    Sleep(GuardRetryMs);
+    Log('Cortex upgrade: ' + GuardRestoredText);
+    SuppressibleMsgBox(GuardRestoredText, mbInformation, MB_OK, IDOK);
   end;
 end;
 
@@ -688,6 +726,33 @@ begin
   end;
   if IndexUpdateRunning then
     Result := CustomMessage('IndexUpdateRunning');
+end;
+
+{ Uninstall: an index update in progress is worth a question. A silent uninstall
+  waits, then goes on: it must not be blocked for ever by data that Cortex can
+  build again. }
+function UninstallMayProceed(Silent: Boolean): Boolean;
+begin
+  Result := True;
+  if not IndexUpdateRunning then
+    Exit;
+  if Silent then
+    Log('Cortex uninstall: an index update is running; continuing.')
+  else
+    Result := SuppressibleMsgBox(
+      CustomMessage('UninstallIndexUpdateRunning'),
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES;
+end;
+
+{ Uninstall, before anything runs a program of the installation: an interrupted
+  upgrade left it under other names. A failure never stops the uninstall. }
+procedure RestoreInterruptedUpgrade;
+begin
+  if not FileExists(GuardMarkerPath) then
+    Exit;
+  Log('Cortex uninstall: a previous upgrade was interrupted; restoring it first.');
+  if not RestoreRetiredVersion then
+    Log('Cortex uninstall: the previous version is not complete; continuing.');
 end;
 
 { Uninstall: a client that relaunches the program must not keep the folder. }

@@ -139,8 +139,9 @@ Cortex-Setup.exe /VERYSILENT /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE=sections /SE
 ```
 
 Pour appliquer un profil d'équipe partageable (sans secret) juste après la
-configuration initiale, ajouter `/PROFILE` (échoue avant copie si le fichier est
-absent ou invalide) :
+configuration initiale, ajouter `/PROFILE` (l'installeur s'arrête avant toute
+modification seulement si le fichier est absent ou si son chemin contient un
+guillemet double ; le contenu du fichier est vérifié après la copie) :
 
 ```powershell
 Cortex-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB" /PROFILE="C:\Deploy\team-profile.toml"
@@ -151,7 +152,13 @@ l'administrateur qui fournit `/PROFILE` accepte explicitement tout `base_url` ou
 `credential_target` Confluence qu'il définit, y compris le remplacement d'une
 valeur existante.
 
-Le processus retourne un code non nul si la configuration automatique échoue.
+Le processus retourne un code non nul si la configuration automatique échoue. Le
+profil n'est alors pas appliqué : lancer `cortex profile apply "<fichier>"` après
+correction du problème.
+
+Chaque nom passé à `/SECTIONS` doit être le nom d'un seul dossier. L'installeur
+retire les espaces autour des noms, ignore les éléments vides et refuse un nom
+tel que `..` ou `docs/2026` avant toute modification.
 
 ## Mise à jour
 
@@ -162,8 +169,13 @@ de documents.
 
 Les applications IA peuvent rester ouvertes. L'installeur ferme Cortex, le
 signale à la fin et dans son journal, et il faut alors redémarrer ces
-applications pour utiliser de nouveau Cortex. Si quelque chose bloque la mise à
-jour, rien ne change et la version précédente continue de fonctionner.
+applications pour utiliser de nouveau Cortex. Si un élément du dossier
+d'installation bloque la mise à jour, l'installeur le nomme, remet la version
+précédente en place et dit si cela a réussi.
+
+L'installeur ne démarre pas pendant l'indexation des documents. Il ne voit que le
+verrou d'index standard : avec `write_lock_path` ou `CORTEX_WRITE_LOCK_PATH`,
+attendre soi-même la fin de la mise à jour.
 
 Lancer l'installeur depuis l'Explorateur de fichiers, pas depuis une application
 IA : il refuse de s'y exécuter, car Cortex serait installé à un endroit que les
@@ -173,8 +185,9 @@ Les codes de sortie d'une mise à jour silencieuse :
 
 - `7` : l'installeur a refusé avant toute modification, par exemple pendant
   l'indexation des documents ;
-- `3` : un élément du dossier d'installation était en cours d'utilisation, la
-  version précédente a donc été remise en place ; le journal le nomme ;
+- `3` : un élément du dossier d'installation était en cours d'utilisation, ou une
+  indexation a commencé entre-temps ; la version précédente est conservée et le
+  journal dit pourquoi ;
 - `20` : la nouvelle version est installée, mais la configuration automatique a
   échoué. Lancer Cortex Doctor.
 
@@ -200,7 +213,12 @@ Cortex-Setup.exe /VERYSILENT /RESETCONFIG /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE
 
 ## Désinstallation
 
-Désinstaller Cortex depuis `Parametres > Applications`. Le désinstalleur :
+Après une mise à jour interrompue (coupure de courant, installeur arrêté à la
+main), relancer l'installeur avant de désinstaller.
+
+Désinstaller Cortex depuis `Parametres > Applications`. Pendant l'indexation des
+documents, le désinstalleur demande s'il faut continuer ; une désinstallation
+silencieuse attend quelques secondes puis continue. Le désinstalleur :
 
 - supprime la tâche planifiée de Companion, seulement si son jeton
   d'appartenance correspond ; une tâche absente ou étrangère n'est jamais

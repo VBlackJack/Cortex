@@ -13,7 +13,7 @@
 // limitations under the License.
 
 // Stand-in for the installed programs in the upgrade rehearsal. It answers
-// --version; otherwise it loads the library of its _internal folder, when there
+// --version, and with --environment it writes what it inherited; otherwise it loads the library of its _internal folder, when there
 // is one beside it, and stays alive for the number of seconds given.
 using System;
 using System.IO;
@@ -25,12 +25,35 @@ internal static class Program
     private const string LibraryFolder = "_internal";
     private const string LibraryName = "runtime.dll";
     private const int DefaultSeconds = 60;
+    private const string AbsentValue = "<absent>";
+
+    private static readonly string[] SetupVariables =
+    {
+        "CORTEX_KB_PATH",
+        "CORTEX_INDEX_MODE",
+        "CORTEX_INDEX_SECTIONS",
+        "CORTEX_SERVER_MODE",
+    };
 
     private static int Main(string[] args)
     {
         if (args.Length == 1 && args[0] == "--version")
         {
             Console.WriteLine(Build.Version);
+            return 0;
+        }
+
+        if (args.Length == 2 && args[0] == "--environment")
+        {
+            using (StreamWriter writer = new StreamWriter(args[1]))
+            {
+                foreach (string name in SetupVariables)
+                {
+                    string value = Environment.GetEnvironmentVariable(name);
+                    writer.WriteLine(name + "=" + (value ?? AbsentValue));
+                }
+            }
+
             return 0;
         }
 

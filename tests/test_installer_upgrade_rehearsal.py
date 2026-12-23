@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
@@ -57,6 +57,15 @@ RETIRE_TIMEOUT_MS: Final[int] = 8000
 LOCK_WAIT_MS: Final[int] = 2000
 PAUSE_MS: Final[int] = 60000
 NOTHING_CHANGED_EXIT: Final[int] = 7
+SETUP_VARIABLES: Final[tuple[str, ...]] = (
+    "CORTEX_KB_PATH",
+    "CORTEX_INDEX_MODE",
+    "CORTEX_INDEX_SECTIONS",
+    "CORTEX_SERVER_MODE",
+)
+ABSENT_VALUE: Final[str] = "<absent>"
+RESTORED_SENTENCE: Final[str] = "The previous version is back in place."
+ONE_SESSION_SENTENCE: Final[str] = "Sessions closed: 1."
 
 
 def _program_files_compiler() -> Path:
@@ -207,6 +216,7 @@ class Sandbox:
     root: Path
     processes: list[subprocess.Popen[bytes]]
     runs: int = 0
+    variables: dict[str, str] = field(default_factory=dict)
 
     @property
     def app(self) -> Path:
@@ -252,7 +262,7 @@ class Sandbox:
             stop.set()
             thread.join(timeout=SETUP_TIMEOUT_SECONDS)
 
-    def command(self, program: Path) -> tuple[list[str], Path]:
+    def command(self, program: Path, *switches: str) -> tuple[list[str], Path]:
         self.runs += 1
         log = self.root / f"setup-{self.runs}.log"
         return (
@@ -264,6 +274,7 @@ class Sandbox:
                 f"/DIR={self.app}",
                 f"/GUARDDATA={self.data}",
                 f"/LOG={log}",
+                *switches,
             ],
             log,
         )
@@ -271,19 +282,71 @@ class Sandbox:
     def environment(self) -> dict[str, str]:
         temporary = self.root / "tmp"
         temporary.mkdir(exist_ok=True)
-        return {**os.environ, "TEMP": str(temporary), "TMP": str(temporary)}
+        inherited = {
+            name: value
+            for name, value in os.environ.items()
+            if name.upper() not in SETUP_VARIABLES
+        }
+        return {
+            **inherited,
+            **self.variables,
+            "TEMP": str(temporary),
+            "TMP": str(temporary),
+        }
 
-    def run(self, program: Path) -> tuple[int, str]:
-        command, log = self.command(program)
+    def run(self, program: Path, *switches: str) -> tuple[int, str]:
+        command, log = self.command(program, *switches)
         process = subprocess.Popen(command, env=self.environment())  # noqa: S603
         try:
             code = process.wait(timeout=SETUP_TIMEOUT_SECONDS)
         finally:
             if process.poll() is None:
                 _kill_tree(process)
+        return self.finished(program, code, log)
+
+    def finished(self, program: Path, code: int, log: Path) -> tuple[int, str]:
         text = log.read_text(encoding="utf-8-sig", errors="replace") if log.is_file() else ""
         print(f"{program.parent.name} exit code {code}")
         return code, text
+
+    def kill_before_the_last_file(self, program: Path) -> None:
+        """Stop Setup and everything it started while the program is still missing."""
+        command, _log = self.command(program)
+        setup = subprocess.Popen(command, env=self.environment())  # noqa: S603
+        try:
+            self.wait_for(self.data / "paused", setup)
+        finally:
+            _kill_tree(setup)
+        assert not (self.app / CORTEX_EXE).exists()
+        assert (self.app / "upgrade-state.ini").is_file()
+        (self.data / "paused").unlink()
+
+    def wait_for(self, signal: Path, setup: subprocess.Popen[bytes]) -> None:
+        deadline = time.monotonic() + SETUP_TIMEOUT_SECONDS
+        while not signal.is_file():
+            assert setup.poll() is None and time.monotonic() < deadline
+            time.sleep(0.1)
+
+    @contextlib.contextmanager
+    def index_update(self) -> Iterator[None]:
+        """Hold the index write lock as a running update does."""
+        import msvcrt
+
+        handle = os.open(self.data / "chroma_db.write.lock", os.O_RDWR | os.O_CREAT)
+        try:
+            msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+            yield
+        finally:
+            os.close(handle)
+
+    def uninstall(self) -> str:
+        code, log = self.run(self.app / "unins000.exe")
+        assert code == 0, log
+        # The first phase of the uninstaller removes itself after it returns.
+        deadline = time.monotonic() + SETUP_TIMEOUT_SECONDS / 6
+        while self.app.exists() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        return log
 
     def install(self, program: Path) -> str:
         code, log = self.run(program)
@@ -374,12 +437,15 @@ def test_failure_in_the_middle_of_the_copy_brings_the_old_version_back(
 ) -> None:
     sandbox.install(installers.old)
     (sandbox.data / "copy-fault").mkdir()
+    sandbox.running(sandbox.app / CORTEX_EXE)
 
     code, log = sandbox.run(installers.new_failing)
 
     assert code != 0, log
     sandbox.assert_holds(installers.payloads[OLD_VERSION], restored=True)
     assert sandbox.installed_version() == OLD_VERSION
+    assert RESTORED_SENTENCE in log
+    assert ONE_SESSION_SENTENCE in log
 
 
 @pytest.mark.parametrize("next_run_fails", [False, True], ids=["then-succeeds", "then-fails"])
@@ -387,18 +453,7 @@ def test_setup_killed_before_the_last_file_is_recovered_by_the_next_run(
     installers: Installers, sandbox: Sandbox, next_run_fails: bool
 ) -> None:
     sandbox.install(installers.old)
-    command, _log = sandbox.command(installers.new_pausing)
-    setup = subprocess.Popen(command, env=sandbox.environment())  # noqa: S603
-    try:
-        deadline = time.monotonic() + SETUP_TIMEOUT_SECONDS
-        while not (sandbox.data / "paused").is_file():
-            assert setup.poll() is None and time.monotonic() < deadline
-            time.sleep(0.1)
-    finally:
-        _kill_tree(setup)
-    assert not (sandbox.app / CORTEX_EXE).exists()
-    assert (sandbox.app / "upgrade-state.ini").is_file()
-    (sandbox.data / "paused").unlink()
+    sandbox.kill_before_the_last_file(installers.new_pausing)
 
     if next_run_fails:
         (sandbox.data / "copy-fault").mkdir()
@@ -419,6 +474,7 @@ def test_a_folder_in_use_stops_setup_and_keeps_the_old_version(
     foreign = sandbox.root / FOREIGN_EXE
     shutil.copy2(installers.payloads[OLD_VERSION] / "cortex" / CORTEX_EXE, foreign)
     holder = sandbox.running(foreign, cwd=sandbox.app / "_internal")
+    sandbox.running(sandbox.app / CORTEX_EXE)
 
     code, log = sandbox.run(installers.new)
 
@@ -426,6 +482,9 @@ def test_a_folder_in_use_stops_setup_and_keeps_the_old_version(
     assert f"could not replace {sandbox.app / '_internal'} ".lower() in log.lower()
     sandbox.assert_holds(installers.payloads[OLD_VERSION])
     assert holder.poll() is None
+    # The text is built after the restore: it says how that ended.
+    assert RESTORED_SENTENCE in log
+    assert ONE_SESSION_SENTENCE in log
 
 
 def test_a_cortex_running_from_another_folder_is_left_alone(
@@ -446,21 +505,119 @@ def test_a_cortex_running_from_another_folder_is_left_alone(
 def test_an_index_update_in_progress_changes_nothing(
     installers: Installers, sandbox: Sandbox
 ) -> None:
-    import msvcrt
-
     sandbox.install(installers.old)
     client = sandbox.running(sandbox.app / CORTEX_EXE)
-    lock = sandbox.data / "chroma_db.write.lock"
-    handle = os.open(lock, os.O_RDWR | os.O_CREAT)
-    try:
-        msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+    with sandbox.index_update():
         code, log = sandbox.run(installers.new)
-    finally:
-        os.close(handle)
 
     assert code == NOTHING_CHANGED_EXIT, log
     assert client.poll() is None
     sandbox.assert_holds(installers.payloads[OLD_VERSION])
+
+
+def test_an_index_update_that_starts_after_the_checks_stops_setup(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    sandbox.install(installers.old)
+    client = sandbox.running(sandbox.app / CORTEX_EXE)
+    command, log_path = sandbox.command(installers.new, "/HOLDBEFORERETIRE=1")
+    setup = subprocess.Popen(command, env=sandbox.environment())  # noqa: S603
+    try:
+        sandbox.wait_for(sandbox.data / "holding", setup)
+        with sandbox.index_update():
+            (sandbox.data / "resume").write_bytes(b"resume")
+            code = setup.wait(timeout=SETUP_TIMEOUT_SECONDS)
+    finally:
+        if setup.poll() is None:
+            _kill_tree(setup)
+    code, log = sandbox.finished(installers.new, code, log_path)
+
+    assert code != 0, log
+    assert "An index update is running." in log
+    assert client.poll() is None
+    sandbox.assert_holds(installers.payloads[OLD_VERSION])
+
+
+def test_a_silent_uninstall_waits_for_an_index_update_and_goes_on(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    sandbox.install(installers.old)
+
+    with sandbox.index_update():
+        log = sandbox.uninstall()
+
+    assert "an index update is running; continuing." in log
+    assert not sandbox.app.exists(), log
+
+
+def test_uninstall_after_a_killed_upgrade_restores_the_program_first(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    sandbox.install(installers.old)
+    sandbox.kill_before_the_last_file(installers.new_pausing)
+
+    log = sandbox.uninstall()
+
+    assert "Program present before the clean-up: yes" in log
+    assert not sandbox.app.exists(), log
+
+
+@pytest.mark.parametrize("previous", [None, "kept"], ids=["no-variable", "own-variable"])
+def test_a_program_started_by_setup_inherits_none_of_its_variables(
+    installers: Installers, sandbox: Sandbox, previous: str | None
+) -> None:
+    if previous is not None:
+        sandbox.variables = {name: f"{previous}-{name}" for name in SETUP_VARIABLES}
+
+    sandbox.install(installers.old)
+
+    seen = (sandbox.data / "environment.txt").read_text(encoding="utf-8-sig").splitlines()
+    assert seen == [
+        f"{name}={sandbox.variables.get(name, ABSENT_VALUE)}" for name in SETUP_VARIABLES
+    ]
+
+
+def test_the_list_of_sections_is_cleaned(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    code, log = sandbox.run(installers.old, "/SECTIONS=a, b,")
+
+    assert code == 0, log
+    assert "Sections: [a,b]" in log
+
+
+def test_a_section_that_is_not_one_folder_is_refused_before_any_change(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    sandbox.install(installers.old)
+    client = sandbox.running(sandbox.app / CORTEX_EXE)
+
+    for name in ("docs/2026", "..", "a?b"):
+        code, log = sandbox.run(installers.new, f"/SECTIONS=notes,{name}")
+
+        assert code == NOTHING_CHANGED_EXIT, log
+        assert f'"{name}" cannot be used as a section.' in log
+    assert client.poll() is None
+    sandbox.assert_holds(installers.payloads[OLD_VERSION])
+
+
+def test_a_first_installation_keeps_the_folders_of_the_user(
+    installers: Installers, sandbox: Sandbox
+) -> None:
+    mine = [
+        sandbox.app / folder / "mine.txt"
+        for folder in ("Companion", "Converters", "_internal")
+    ]
+    for path in mine:
+        path.parent.mkdir(parents=True)
+        path.write_text("mine", encoding="ascii")
+
+    log = sandbox.install(installers.old)
+
+    assert [path.read_text(encoding="ascii") for path in mine] == ["mine"] * len(mine)
+    assert "Installed program replaced: no" in log
+    assert sandbox.installed_version() == OLD_VERSION
+    sandbox.assert_no_leftover()
 
 
 def test_uninstall_removes_the_folder_while_a_client_relaunches(
@@ -529,7 +686,12 @@ def test_product_installer_compiles(tmp_path: Path) -> None:
     repository = tmp_path / "repository"
     packaging = repository / "packaging" / "windows"
     packaging.mkdir(parents=True)
-    for name in ("cortex-installer.iss", "upgrade-guard.iss"):
+    for name in (
+        "cortex-installer.iss",
+        "upgrade-guard.iss",
+        "setup-environment.iss",
+        "section-list.iss",
+    ):
         shutil.copy2(WINDOWS_PACKAGING / name, packaging)
     for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
         shutil.copy2(ROOT / name, repository)

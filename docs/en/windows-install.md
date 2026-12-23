@@ -131,7 +131,8 @@ Cortex-Setup.exe /VERYSILENT /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE=sections /SE
 ```
 
 To apply a shareable non-secret team profile right after setup succeeds, pass
-`/PROFILE` (aborts early if the file is missing or invalid):
+`/PROFILE` (Setup stops before any change only when the file is missing or its
+path holds a double quote; the content of the file is checked after the copy):
 
 ```powershell
 Cortex-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /KBPATH="C:\Docs\Cortex-KB" /PROFILE="C:\Deploy\team-profile.toml"
@@ -141,7 +142,13 @@ The installer applies the profile with `--allow-connection-change`: the
 administrator who supplies `/PROFILE` explicitly accepts any Confluence
 `base_url` or `credential_target` it sets, including replacing an existing one.
 
-The process returns a non-zero exit code if automatic setup fails.
+The process returns a non-zero exit code if automatic setup fails. The profile
+is then not applied: run `cortex profile apply "<file>"` after correcting the
+problem.
+
+Each name given to `/SECTIONS` must be the name of one folder. Setup removes the
+spaces around names and ignores empty items, and refuses a name such as `..` or
+`docs/2026` before changing anything.
 
 ## Upgrade
 
@@ -151,8 +158,12 @@ the configuration, the index, and the document folder.
 
 Your AI applications may stay open. Setup closes Cortex, says so at the end and
 in its log, and you then restart those applications to use Cortex again. If
-something blocks the upgrade, nothing changes and the previous version keeps
-working.
+something in the installation folder blocks the upgrade, Setup names it, puts the
+previous version back and says whether that succeeded.
+
+Setup does not start while your documents are being indexed. It only sees the
+standard index lock: with `write_lock_path` or `CORTEX_WRITE_LOCK_PATH` set,
+wait for the update to finish yourself.
 
 Start Setup from File Explorer, not from inside an AI application: it refuses to
 run there, because Cortex would be installed where nothing else can see it.
@@ -161,8 +172,8 @@ The exit codes of a silent upgrade:
 
 - `7`: Setup refused before changing anything, for example while your documents
   are being indexed;
-- `3`: something in the installation folder was in use, so the previous version
-  was put back; the log names it;
+- `3`: something in the installation folder was in use, or an index update
+  started in the meantime; the previous version is kept and the log says why;
 - `20`: the new version is installed, but the automatic setup failed. Run
   Cortex Doctor.
 
@@ -189,7 +200,12 @@ Cortex-Setup.exe /VERYSILENT /RESETCONFIG /KBPATH="C:\Docs\Cortex-KB" /INDEXMODE
 
 ## Uninstallation
 
-Uninstall Cortex from `Settings > Apps`. The uninstaller:
+If an upgrade was interrupted (power cut, Setup stopped by hand), run Setup again
+before uninstalling.
+
+Uninstall Cortex from `Settings > Apps`. While your documents are being indexed,
+the uninstaller asks whether to go on; a silent uninstall waits a few seconds and
+goes on. The uninstaller:
 
 - removes Companion's scheduled task, only when the ownership token matches; an
   absent or foreign task is never deleted;

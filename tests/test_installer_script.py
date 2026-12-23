@@ -28,6 +28,7 @@ import setup_wizard
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "packaging" / "windows" / "cortex-installer.iss"
 UPGRADE_GUARD = ROOT / "packaging" / "windows" / "upgrade-guard.iss"
+SETUP_ENVIRONMENT = ROOT / "packaging" / "windows" / "setup-environment.iss"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 CONVERTER_SOURCE_ARCHIVE = (
     ROOT
@@ -58,7 +59,10 @@ def test_inno_script_declares_safe_per_user_install_contract() -> None:
 def test_installer_runs_setup_without_a_shell_and_checks_failure() -> None:
     script = INSTALLER.read_text(encoding="utf-8")
 
-    assert "SetEnvironmentVariableW@kernel32.dll stdcall" in script
+    assert '#include "setup-environment.iss"' in script
+    assert "SetEnvironmentVariableW@kernel32.dll stdcall" in SETUP_ENVIRONMENT.read_text(
+        encoding="utf-8"
+    )
     assert "Parameters := 'setup --yes --clients all --no-index'" in script
     assert "Parameters := 'setup --yes --clients registered --no-index'" in script
     # Only a real upgrade narrows the clients: an uninstall unregistered them all.
@@ -458,7 +462,7 @@ def test_installer_supports_server_mode_and_gui_team_profile_pages() -> None:
     assert "Team profile (optional)" in script
     assert "Profil d'équipe (facultatif)" in script
     assert "CommandLineValue('SERVERMODE')" in script
-    assert "SetEnvironmentVariable('CORTEX_SERVER_MODE', SelectedServerMode)" in script
+    assert "SetSetupVariable('CORTEX_SERVER_MODE', SelectedServerMode)" in script
     assert "ProfilePage.Values[0] := CommandLineValue('PROFILE');" in script
     assert "ProfilePath := Trim(ProfilePage.Values[0]);" in script
 
@@ -497,6 +501,91 @@ def test_installer_upgrades_through_the_shared_reversible_step() -> None:
     assert uninstall.index("unregister --yes --clients all") < uninstall.index(
         "RemoveRunningPrograms;"
     )
+
+
+def _between(script: str, start: str, end: str) -> str:
+    return script[script.index(start) : script.index(end)]
+
+
+def test_installer_puts_its_variables_back_after_the_last_program_it_runs() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    cur_step = _between(script, "procedure CurStepChanged", "procedure CurPageChanged")
+
+    assert cur_step.index("RunProfileApply;") < cur_step.index("RestoreSetupVariables;")
+    # No variable is set behind the back of the include that restores them.
+    assert "SetEnvironmentVariable(" not in script
+
+
+def test_installer_restores_an_interrupted_upgrade_before_it_uninstalls() -> None:
+    """The rehearsal proves the sequences; this pins the product wiring to them."""
+    script = INSTALLER.read_text(encoding="utf-8")
+
+    initialize = _between(
+        script,
+        "function InitializeUninstall",
+        "procedure CurUninstallStepChanged",
+    )
+    assert initialize.index("InitCortexUpgradeGuard;") < initialize.index(
+        "UninstallMayProceed(UninstallSilent)"
+    )
+    uninstall = script[script.index("procedure CurUninstallStepChanged") :]
+    order = [
+        uninstall.index(call)
+        for call in (
+            "InitCortexUpgradeGuard;",
+            "RestoreInterruptedUpgrade;",
+            "RunCompanionUninstallCleanup;",
+            "StopCortexDaemon;",
+            "unregister --yes --clients all",
+            "cortex.exe is missing",
+            "RemoveRunningPrograms;",
+        )
+    ]
+    assert order == sorted(order)
+
+
+def test_installer_checks_the_sections_on_their_page_and_before_installing() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+
+    assert '#include "section-list.iss"' in script
+    next_click = _between(
+        script, "function NextButtonClick", "function RunCortexDaemonStop"
+    )
+    prepare = _between(
+        script, "function PrepareToInstall", "function NormalizePathEntry"
+    )
+    for body in (next_click, prepare):
+        assert "CheckSectionList(SelectedSections, SectionList)" in body
+    assert prepare.index("CheckSectionList") < prepare.index("StopCortexDaemon;")
+    assert "SetSetupVariable('CORTEX_INDEX_SECTIONS', SectionList)" in script
+
+
+def test_installer_shows_that_it_is_closing_cortex_only_with_a_window() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    cur_step = _between(script, "procedure CurStepChanged", "procedure CurPageChanged")
+
+    assert cur_step.index("if not WizardSilent then") < cur_step.index(
+        "CustomMessage('ClosingCortex')"
+    )
+    assert cur_step.index("WizardForm.Refresh;") < cur_step.index(
+        "RetireInstalledVersion"
+    )
+
+
+def test_installer_says_when_the_team_profile_was_not_applied() -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    failure = _between(script, "procedure MarkSetupFailure", "procedure RunCortexSetup")
+    cur_step = _between(script, "procedure CurStepChanged", "procedure CurPageChanged")
+    apply = _between(script, "procedure RunProfileApply", "procedure CurStepChanged")
+
+    assert "if ProfilePending then" in failure
+    assert "CustomMessage('ProfileNotApplied')" in failure
+    assert cur_step.index("ProfilePending := ProfilePath <> '';") < cur_step.index(
+        "RunCortexSetup;"
+    )
+    # A failure of the profile itself must not add that sentence.
+    assert apply.index("ProfilePending := False;") < apply.index("MarkSetupFailure")
+    assert 'cortex profile apply "%1"' in script
 
 
 def test_upgrade_guard_protects_every_installed_item() -> None:

@@ -54,8 +54,12 @@ SetupLogging=yes
 [CustomMessages]
 UpgradeBlockedItem=Setup could not replace %1 because it is in use.
 UpgradeBlockedProgram=Still running: %1 (process %2).
+UpgradeRestored=The previous version is back in place.
 UpgradeRestoreFailed=Setup could not put the previous version back completely.
 IndexUpdateRunning=An index update is running.
+UninstallIndexUpdateRunning=An index update is running. Uninstall anyway?
+SectionsFailed=Enter at least one section folder.
+SectionNameRefused="%1" cannot be used as a section.
 PackagedAppRefused=Setup was started from inside a packaged application.
 SessionsClosed=Sessions closed: %1.
 
@@ -79,8 +83,18 @@ Source: "{#PayloadDir}\cortex\_internal\version.txt"; DestDir: "{code:DataDir}";
 #endif
 Source: "{#PayloadDir}\cortex\{#GuardCortexExe}"; DestDir: "{app}"; Flags: ignoreversion; BeforeInstall: PauseBeforeProgram
 
+[Run]
+; Like the Companion of the real installer: a program started once Setup is done.
+Filename: "{app}\{#GuardCortexExe}"; Parameters: "--environment ""{code:DataDir}\environment.txt"""; Flags: postinstall waituntilterminated
+
 [Code]
 #include "upgrade-guard.iss"
+#include "setup-environment.iss"
+#include "section-list.iss"
+
+const
+  HoldPollMs = 100;
+  HoldPolls = 600;
 
 function DataDir(Param: String): String;
 begin
@@ -93,6 +107,22 @@ begin
   SaveStringToFile(AddBackslash(DataDir('')) + 'paused', 'paused', False);
   Sleep({#PauseBeforeProgram});
 #endif
+end;
+
+{ Lets the test act between the checks and the upgrade itself. }
+procedure HoldBeforeRetire;
+var
+  Poll: Integer;
+begin
+  if ExpandConstant('{param:HOLDBEFORERETIRE|}') = '' then
+    Exit;
+  SaveStringToFile(AddBackslash(DataDir('')) + 'holding', 'holding', False);
+  for Poll := 1 to HoldPolls do
+  begin
+    if FileExists(AddBackslash(DataDir('')) + 'resume') then
+      Exit;
+    Sleep(HoldPollMs);
+  end;
 end;
 
 function InitializeSetup: Boolean;
@@ -111,7 +141,17 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Sections: String;
 begin
+  Result := '';
+  if ExpandConstant('{param:SECTIONS|}') <> '' then
+  begin
+    Result := CheckSectionList(ExpandConstant('{param:SECTIONS|}'), Sections);
+    if Result <> '' then
+      Exit;
+    Log('Sections: [' + Sections + ']');
+  end;
   if StartedInsidePackagedApp(DataDir('')) then
   begin
     Result := CustomMessage('PackagedAppRefused');
@@ -127,6 +167,7 @@ var
 begin
   if CurStep = ssInstall then
   begin
+    HoldBeforeRetire;
     Blocked := RetireInstalledVersion;
     if Blocked <> '' then
     begin
@@ -143,6 +184,11 @@ begin
       Log('Installed program replaced: no');
     if GuardClosedSessions > 0 then
       Log(FmtMessage(CustomMessage('SessionsClosed'), [IntToStr(GuardClosedSessions)]));
+    SetSetupVariable('CORTEX_KB_PATH', ExpandConstant('{app}'));
+    SetSetupVariable('CORTEX_INDEX_MODE', 'sections');
+    SetSetupVariable('CORTEX_INDEX_SECTIONS', 'notes');
+    SetSetupVariable('CORTEX_SERVER_MODE', 'shared');
+    RestoreSetupVariables;
   end;
 end;
 
@@ -151,10 +197,22 @@ begin
   AbandonUpgrade;
 end;
 
+function InitializeUninstall: Boolean;
+begin
+  InitRehearsalGuard;
+  Result := UninstallMayProceed(UninstallSilent);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep <> usUninstall then
     Exit;
   InitRehearsalGuard;
+  RestoreInterruptedUpgrade;
+  { Where the real uninstaller runs the program to unregister the clients. }
+  if FileExists(ExpandConstant('{app}\{#GuardCortexExe}')) then
+    Log('Program present before the clean-up: yes')
+  else
+    Log('Program present before the clean-up: no');
   RemoveRunningPrograms;
 end;
