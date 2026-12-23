@@ -33,6 +33,8 @@ Companion associé 2026.1223.00 :
 
 Cliquez sur "Mettre à jour mes documents" dans Companion après avoir installé avec l'installeur commun : l'index est conservé, mais l'installeur n'indexe rien. Tant que cette première mise à jour n'est pas terminée, Cortex ne peut pas confirmer que l'index est à jour. Redémarrez vos outils d'IA. Si Companion met à jour toutes les heures, chaque passage lit maintenant tout votre dossier de documents : avec un gros dossier, préférez une fois par jour (page Planification). Un script qui lit les réponses des outils MCP doit être adapté : elles sont maintenant en texte seul, et la mise à jour répond par des phrases.
 
+Limite connue : un outil d'IA resté ouvert peut ne plus recevoir de réponse de Cortex quand le service partagé est perdu plusieurs fois en cinq minutes (par exemple après plusieurs changements de réglages à la suite) ou quand une autre version de Cortex prend sa place. Vos documents et votre index ne sont pas touchés : fermez complètement l'outil d'IA et rouvrez-le. La version 2026.1205.00 a la même limite.
+
 <!-- release:2026-1205-00 -->
 ## 2026.1205.00 - 2026-12-05
 
