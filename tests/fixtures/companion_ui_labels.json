@@ -443,6 +443,11 @@
       "en": "Automatic update is off."
     },
     {
+      "key": "HomeAutomaticRunning",
+      "fr": "La mise à jour automatique est en cours.",
+      "en": "The automatic update is running."
+    },
+    {
       "key": "HomeCheckingTitle",
       "fr": "Vérification de vos documents",
       "en": "Checking your documents"

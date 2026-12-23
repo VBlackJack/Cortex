@@ -69,6 +69,9 @@ cortex setup --reset --yes
 cortex setup --clients claude-desktop,codex
 ```
 
+Une réinitialisation ne supprime jamais vos documents. Ce qu'elle conserve
+d'autre : [Réinstallation et remise à zéro](installation-windows.md#réinstallation-et-remise-à-zéro).
+
 Le setup demande d'abord le dossier, puis les clients, puis s'il faut construire
 l'index. Le dossier doit exister ; le setup enregistre son chemin complet. Un lecteur entier ou le profil utilisateur
 entier demandent une confirmation (`--yes` se contente d'avertir). Une nouvelle

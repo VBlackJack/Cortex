@@ -67,6 +67,9 @@ cortex setup --reset --yes
 cortex setup --clients claude-desktop,codex
 ```
 
+A reset never deletes your documents. What else it keeps:
+[Reinstall and reset](windows-install.md#reinstall-and-reset).
+
 Setup asks for the folder first, then for the clients, then whether to build the
 index. The folder must exist; setup records its full path. A whole drive or your whole user profile asks for a
 confirmation (`--yes` only warns). A new configuration indexes the whole folder,

@@ -213,8 +213,12 @@ Ce qu'une réinitialisation ne touche jamais :
 
 - vos documents ;
 - les fichiers de modèles ;
-- les fichiers de `%LOCALAPPDATA%\Cortex` que Cortex n'a pas créés : ils sont
-  conservés et nommés (`Kept (not created by Cortex)`).
+- les fichiers que vous avez mis dans `%LOCALAPPDATA%\Cortex` : ils sont
+  conservés et nommés (`Kept (not created by Cortex)`) ;
+- un index ou des pages téléchargées que vous avez placés hors de ce dossier. La
+  réinitialisation nomme un ancien index
+  (`The previous index was not deleted`) : supprimez-le vous-même si vous n'en
+  avez plus besoin.
 
 Une réinitialisation est refusée, et rien n'est supprimé, quand :
 
@@ -288,11 +292,21 @@ cortex purge --dry-run
 cortex purge
 ```
 
-`cortex purge` supprime les réglages, l'index, les journaux, les pages Confluence
-téléchargées et le jeton Confluence enregistré. Il conserve vos documents, les
-modèles téléchargés (`--include-models` les supprime) et ce que Cortex n'a pas
-créé (listé sous `Kept:`). Il ne supprime rien quand un fichier de réglages est
-illisible.
+Vos documents ne sont jamais supprimés.
+
+`cortex purge` supprime ce que Cortex a écrit : les réglages, l'index, les
+journaux, les pages Confluence téléchargées et le jeton Confluence enregistré.
+
+Il conserve les modèles téléchargés (`--include-models` les supprime) et vos
+propres fichiers, listés sous `Kept:`. Il ne supprime rien quand un fichier de
+réglages est illisible.
+
+Quelque chose de Cortex peut rester : un lecteur non branché
+(`Cannot be reached:`), un index dans votre dossier de documents, un lien. Les
+réglages restent alors aussi, et chaque ligne dit comment finir :
+
+1. Rebranchez le lecteur, ou supprimez vous-même ce que la ligne nomme.
+2. Relancez `cortex purge`.
 
 Déjà désinstallé ? Supprimez à la main `%APPDATA%\Cortex` et
 `%LOCALAPPDATA%\Cortex`. Vérifiez d'abord qu'aucun de vos documents ne s'y

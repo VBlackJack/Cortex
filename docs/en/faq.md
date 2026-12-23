@@ -255,7 +255,10 @@ If the entry is missing, run `cortex register`, then restart the AI tool. Your o
 <a id="uninstall"></a>
 ## What does Windows uninstall remove, and how do I clean everything?
 
-The uninstaller removes the program and keeps your documents, settings and index: see [Uninstallation](windows-install.md#uninstallation) for what it removes and how to delete the rest.
+The uninstaller removes the program and keeps your documents, settings and index: see [Uninstallation](windows-install.md#uninstallation) for what it removes.
+
+To delete the data too, run `cortex purge` before you uninstall. Look first with
+`cortex purge --dry-run`. Your documents are never deleted.
 
 <!-- faq:logs -->
 ## Where are the logs, and how do I read them?

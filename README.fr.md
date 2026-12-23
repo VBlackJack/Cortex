@@ -175,7 +175,7 @@ Le paquet installé expose une commande unique :
 | `cortex profile` | Vérifie, exporte ou applique des réglages d'équipe (sans secret). |
 | `cortex doctor` | Vérifie l'installation et dit comment la réparer (lecture seule). |
 | `cortex check` | Vérifie que les outils d'IA sont connectés à cette installation. |
-| `cortex purge` | Supprime les données Cortex de ce poste, après confirmation (`--dry-run` montre le plan). |
+| `cortex purge` | Supprime ce que Cortex a écrit sur ce poste, jamais vos documents, après confirmation (`--dry-run` montre le plan). |
 | `cortex serve` | Lance le serveur que les outils d'IA démarrent d'eux-mêmes. |
 | `cortex daemon` | Lance, inspecte ou arrête le service partagé utilisé quand `[server] mode = "shared"` (défaut de la configuration `per-client` ; l'installeur Windows choisit `shared`). |
 | `cortex ingestion` | Affiche l'état du téléchargement Confluence. |

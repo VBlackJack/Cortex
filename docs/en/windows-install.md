@@ -199,8 +199,11 @@ What a reset never touches:
 
 - your documents;
 - the model files;
-- files that Cortex did not create in `%LOCALAPPDATA%\Cortex`: they are kept and
-  named (`Kept (not created by Cortex)`).
+- files that you put in `%LOCALAPPDATA%\Cortex`: they are kept and named
+  (`Kept (not created by Cortex)`);
+- an index or downloaded pages that you placed outside that folder. The reset
+  names a previous index (`The previous index was not deleted`): delete it
+  yourself if you no longer need it.
 
 A reset is refused, and nothing is deleted, when:
 
@@ -268,10 +271,21 @@ cortex purge --dry-run
 cortex purge
 ```
 
-`cortex purge` deletes the settings, the index, the logs, the downloaded
-Confluence pages and the stored Confluence token. It keeps your documents, the
-downloaded models (`--include-models` deletes them) and what Cortex did not create
-(listed under `Kept:`). It deletes nothing when a settings file cannot be read.
+Your documents are never deleted.
+
+`cortex purge` deletes what Cortex wrote: the settings, the index, the logs, the
+downloaded Confluence pages and the stored Confluence token.
+
+It keeps the downloaded models (`--include-models` deletes them) and your own
+files, listed under `Kept:`. It deletes nothing when a settings file cannot be
+read.
+
+Something of Cortex can stay: a drive that is not connected
+(`Cannot be reached:`), an index inside your documents folder, a link. The
+settings then stay too, and each line says how to finish:
+
+1. Reconnect the drive, or delete what the line names yourself.
+2. Run `cortex purge` again.
 
 Already uninstalled? Delete `%APPDATA%\Cortex` and `%LOCALAPPDATA%\Cortex` by
 hand. First check that no document of yours is inside them.

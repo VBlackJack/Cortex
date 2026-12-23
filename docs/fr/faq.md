@@ -260,7 +260,11 @@ Si l'entrée manque, lancez `cortex register`, puis redémarrez l'outil d'IA. Vo
 <a id="uninstall"></a>
 ## Que supprime la désinstallation Windows, et comment nettoyer complètement ?
 
-Le désinstalleur retire le programme et conserve vos documents, vos réglages et l'index : voir [Désinstallation](installation-windows.md#désinstallation) pour ce qu'il supprime et comment effacer le reste.
+Le désinstalleur retire le programme et conserve vos documents, vos réglages et l'index : voir [Désinstallation](installation-windows.md#désinstallation) pour ce qu'il supprime.
+
+Pour supprimer aussi les données, lancez `cortex purge` avant de désinstaller.
+Regardez d'abord avec `cortex purge --dry-run`. Vos documents ne sont jamais
+supprimés.
 
 <!-- faq:logs -->
 ## Où sont les logs et comment les lire ?

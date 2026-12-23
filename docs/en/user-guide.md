@@ -124,7 +124,7 @@ and the downloaded Confluence pages stay.
 4. Delete the `chroma_db` folder.
 5. Delete `lexical.db`, and `lexical.db-wal` and `lexical.db-shm` if they are
    there.
-6. Run `cortex sync`.
+6. Run `cortex sync`, or open Companion and click `Update my documents`.
 7. Open your AI tools again.
 
 Until step 6, `cortex status` answers that nothing has been indexed. Soon after
@@ -235,7 +235,7 @@ remove.
 
 ## Delete the Cortex data
 
-Look at the plan first. It deletes nothing:
+Your documents are never deleted. Look at the plan first. It deletes nothing:
 
 ```powershell
 cortex purge --dry-run
@@ -244,7 +244,8 @@ cortex purge --dry-run
 `cortex purge` shows the same plan, then asks you to type `purge`. Without a
 terminal it needs `--yes`. Close your AI tools first: an open one starts Cortex
 again and recreates the data folder (reported as
-`Created again by an open AI tool`). What is kept and the full steps:
+`Created again by an open AI tool`). If it says `Cannot be reached:`, reconnect
+that drive, then run it again. What is kept and the full steps:
 [Uninstallation](windows-install.md#uninstallation).
 
 ## The five MCP tools
