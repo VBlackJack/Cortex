@@ -24,6 +24,7 @@ import pytest
 
 import setup_config
 import setup_wizard
+from folder_guard import reset_refusal
 
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "packaging" / "windows" / "cortex-installer.iss"
@@ -724,3 +725,18 @@ def test_installer_says_closed_sessions_without_a_number() -> None:
     assert not any("%1" in message for message in messages)
     # The number stays in the Setup log.
     assert "Log('Cortex sessions closed: ' + IntToStr(GuardClosedSessions));" in script
+
+
+def test_installer_shows_the_whole_refusal_of_a_long_path(tmp_path: Path) -> None:
+    script = INSTALLER.read_text(encoding="utf-8")
+    found = re.search(r"^\s*SetupShownLineLength = (\d+);", script, re.MULTILINE)
+    assert found is not None
+    environ = {"LOCALAPPDATA": str(tmp_path)}
+    data_home = tmp_path / "Cortex"
+    data_home.mkdir()
+    (data_home / "stray").mkdir()
+    refusal = reset_refusal(environ, tmp_path / "absent.toml")
+    assert refusal is not None
+    longest = refusal.replace(str(data_home / "stray"), "x" * 120)
+
+    assert len(f"[FAIL] {longest}") <= int(found.group(1))

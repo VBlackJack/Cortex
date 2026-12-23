@@ -241,7 +241,7 @@ const
   SetupResetDoneLine = '[OK] previous config and generated index reset';
   { What a page or a message box can show and stay readable. }
   SetupShownLines = 3;
-  SetupShownLineLength = 200;
+  SetupShownLineLength = 300;
 
 var
   { The remarks of a setup that succeeded, for the last page. }

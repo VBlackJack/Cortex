@@ -67,6 +67,11 @@ _REFUSAL: Final = (
     "The documents folder is inside the Cortex data folder ({path}). Move it, "
     "then try again. Nothing was deleted."
 )
+_UNKNOWN_CONTENT_REFUSAL: Final = (
+    "The Cortex data folder holds something Cortex did not create ({path}), and "
+    "the settings do not say where your documents are. Move it, then try again. "
+    "Nothing was deleted."
+)
 _KB_PATH_VARIABLE: Final = "CORTEX_KB_PATH"
 _UTF16_MARKS: Final = (b"\xff\xfe", b"\xfe\xff")
 _TABLE_LINE: Final = re.compile(r"^\s*\[\s*([^\]]*?)\s*\]")
@@ -213,5 +218,5 @@ def reset_refusal(
         return None
     for child in sorted(data_home.iterdir()):
         if not _made_by_cortex(child.name):
-            return _REFUSAL.format(path=child)
+            return _UNKNOWN_CONTENT_REFUSAL.format(path=child)
     return None

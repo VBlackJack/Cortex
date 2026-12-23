@@ -197,7 +197,9 @@ def test_unknown_settings_protect_what_cortex_did_not_create(
 
     assert _reset(home, "--kb-path", str(home.outside)) == 1
 
-    assert f"({note.parent})" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"holds something Cortex did not create ({note.parent})" in out
+    assert "The documents folder is inside" not in out
     assert home.stops == []
     assert note.exists() and home.index.exists()
 
