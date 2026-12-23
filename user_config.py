@@ -200,6 +200,11 @@ def _error(message: str, path: Path) -> CortexConfigError:
     return CortexConfigError(f"{message} Configuration file: '{path}'.")
 
 
+def unreadable_config_error(path: Path, cause: Exception) -> CortexConfigError:
+    """Return the error for a configuration file that is there and cannot be read."""
+    return _error(f"Could not read valid TOML: {cause}", path)
+
+
 def _require_exact_type(
     data: dict[str, Any], key: str, expected: type, path: Path
 ) -> Any:
@@ -307,7 +312,7 @@ def _read_toml(path: Path) -> dict[str, Any]:
         return {}
     # Every other failure, a location that refuses included, is not an absent file.
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
-        raise _error(f"Could not read valid TOML: {exc}", path) from exc
+        raise unreadable_config_error(path, exc) from exc
     unknown = sorted(set(data) - _ALLOWED_KEYS)
     if unknown:
         raise _error(f"Unknown configuration key(s): {', '.join(unknown)}.", path)

@@ -64,6 +64,7 @@ from user_config_mutation import (
     UserConfigMutationError,
     UserConfigMutationResult,
     UserConfigSnapshot,
+    UserConfigUnreadableError,
     UserConfigValidationError,
     read_user_config_snapshot,
     write_section_root_cas,
@@ -189,13 +190,18 @@ def _write_mutation(
     sys.stdout.write("\n".join(lines) + "\n")
 
 
+def _write_unreadable(error: CortexConfigError) -> None:
+    # The error names the settings file itself.
+    sys.stderr.write(f"The settings file cannot be read: {error}\n")
+
+
 def _human_snapshot(environ: Mapping[str, str]) -> UserConfigSnapshot | None:
     """Read the file for a person, or print why it cannot be used and return None."""
     target = user_config_path(environ)
     try:
         snapshot = read_user_config_snapshot(target, environ=environ)
-    except OSError as exc:
-        sys.stderr.write(f"The settings file cannot be read: {exc}\nSettings file: {target}\n")
+    except CortexConfigError as exc:
+        _write_unreadable(exc)
         return None
     if snapshot.config is None:
         sys.stderr.write(
@@ -281,33 +287,38 @@ def _show_server(environ: Mapping[str, str]) -> int:
     return EXIT_OK
 
 
-def _read_current_hash(namespace: argparse.Namespace, environ: Mapping[str, str]) -> bool:
+def _read_current_hash(namespace: argparse.Namespace, environ: Mapping[str, str]) -> int | None:
     """Give a mutation typed by a person the hash of the file as it is now.
 
-    Return False, after saying what to run, when the change needs a settings
-    file and there is none.
+    Return the exit code, after saying why, when the change cannot be made: the
+    settings file cannot be read, or the change needs one and there is none.
     """
     if namespace.json or namespace.expected_hash is not None:
-        return True
+        return None
     if getattr(namespace, "expect_absent", False):
-        return True
-    snapshot = _safe_snapshot(environ)
+        return None
+    try:
+        snapshot = read_user_config_snapshot(user_config_path(environ), environ=environ)
+    except CortexConfigError as exc:
+        _write_unreadable(exc)
+        return EXIT_ERROR
     if namespace.operation == _OPERATION_SET:
-        namespace.expect_absent = snapshot is None or snapshot.content_hash is None
-    elif snapshot is not None and not snapshot.present:
+        namespace.expect_absent = snapshot.content_hash is None
+    elif not snapshot.present:
         sys.stderr.write("There is no settings file yet. Next: cortex setup\n")
-        return False
-    namespace.expected_hash = snapshot.content_hash if snapshot is not None else None
-    return True
+        return EXIT_INVALID_INPUT
+    namespace.expected_hash = snapshot.content_hash
+    return None
 
 
 def _get(environ: Mapping[str, str]) -> int:
     target = user_config_path(environ)
     try:
         snapshot = read_user_config_snapshot(target, environ=environ)
-    except OSError:
+    except CortexConfigError:
+        # Not proven absent: a file that cannot be read is reported as present.
         report = ConfigGetReport(
-            present=target.exists(),
+            present=True,
             content_hash=None,
             valid=False,
             error=_error("invalid_configuration", "validate"),
@@ -352,7 +363,7 @@ def _safe_snapshot(
 ) -> UserConfigSnapshot | None:
     try:
         return read_user_config_snapshot(user_config_path(environ), environ=environ)
-    except OSError:
+    except CortexConfigError:
         return None
 
 
@@ -407,6 +418,10 @@ def _set(
             snapshot=_safe_snapshot(environ),
         )
         exit_code = EXIT_LOCKED
+    except UserConfigUnreadableError as exc:
+        reason = str(exc)
+        report = _set_failure(status="failed", code="invalid_configuration", phase="validate")
+        exit_code = EXIT_ERROR
     except UserConfigValidationError:
         report = _set_failure(
             status="failed",
@@ -476,11 +491,11 @@ def _roots(environ: Mapping[str, str]) -> int:
     target = user_config_path(environ)
     try:
         snapshot = read_user_config_snapshot(target, environ=environ)
-    except OSError:
+    except CortexConfigError:
         snapshot = None
     config = snapshot.config if snapshot is not None else None
     report = ConfigRootsReport(
-        present=snapshot.present if snapshot is not None else target.exists(),
+        present=snapshot.present if snapshot is not None else True,
         content_hash=snapshot.content_hash if snapshot is not None else None,
         valid=config is not None,
         error=None if config is not None else _error("invalid_configuration", "validate"),
@@ -578,7 +593,8 @@ def _mutate_root(namespace: argparse.Namespace, environ: Mapping[str, str]) -> i
             snapshot=_safe_snapshot(environ),
         )
         exit_code = EXIT_LOCKED
-    except UserConfigInvalidBaseError:
+    except UserConfigInvalidBaseError as exc:
+        reason = str(exc) if isinstance(exc, UserConfigUnreadableError) else None
         report = _root_failure(
             namespace,
             status="failed",
@@ -623,11 +639,11 @@ def _server(environ: Mapping[str, str]) -> int:
     target = user_config_path(environ)
     try:
         snapshot = read_user_config_snapshot(target, environ=environ)
-    except OSError:
+    except CortexConfigError:
         snapshot = None
     config = snapshot.config if snapshot is not None else None
     report = ServerConfigReport(
-        present=snapshot.present if snapshot is not None else target.exists(),
+        present=snapshot.present if snapshot is not None else True,
         content_hash=snapshot.content_hash if snapshot is not None else None,
         valid=config is not None,
         error=None if config is not None else _error("invalid_configuration", "validate"),
@@ -684,7 +700,8 @@ def _set_server_mode(namespace: argparse.Namespace, environ: Mapping[str, str]) 
             status="locked", code="locked", phase="lock", snapshot=_safe_snapshot(environ)
         )
         exit_code = EXIT_LOCKED
-    except UserConfigInvalidBaseError:
+    except UserConfigInvalidBaseError as exc:
+        reason = str(exc) if isinstance(exc, UserConfigUnreadableError) else None
         report = _server_mode_failure(
             status="failed",
             code="invalid_configuration",
@@ -826,8 +843,9 @@ def main(
         return _roots(values) if namespace.json else _show_roots(values)
     if namespace.operation == _OPERATION_SERVER:
         return _server(values) if namespace.json else _show_server(values)
-    if not _read_current_hash(namespace, values):
-        return EXIT_INVALID_INPUT
+    refused = _read_current_hash(namespace, values)
+    if refused is not None:
+        return refused
     if namespace.operation in _ROOT_OPERATION_NAMES:
         return _mutate_root(namespace, values)
     if namespace.operation == _OPERATION_SET_SERVER_MODE:

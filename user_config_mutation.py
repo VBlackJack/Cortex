@@ -41,6 +41,7 @@ from user_config import (
     new_file_config,
     normalize_section_root,
     render_user_config,
+    unreadable_config_error,
 )
 
 _LOG = logging.getLogger("cortex.user_config_mutation")
@@ -71,6 +72,18 @@ class UserConfigValidationError(UserConfigMutationError):
 
 class UserConfigInvalidBaseError(UserConfigMutationError):
     """Raised when a change needs a valid existing configuration and there is none."""
+
+
+class UserConfigUnreadableError(UserConfigInvalidBaseError):
+    """Raised when a change meets a settings file that cannot be read."""
+
+
+class UserConfigReadError(CortexConfigError, OSError):
+    """The settings file is there and cannot be read.
+
+    It stays an OSError, which is what a caller of the snapshot reader expects
+    from a file system failure.
+    """
 
 
 @dataclass(frozen=True)
@@ -124,10 +137,16 @@ def read_user_config_snapshot(
     *,
     environ: Mapping[str, str] | None = None,
 ) -> UserConfigSnapshot:
-    """Read raw bytes and resolve file values without runtime Cortex overrides."""
+    """Read raw bytes and resolve file values without runtime Cortex overrides.
+
+    Only a file that is not there is absent. One that cannot be read raises
+    CortexConfigError, so that no caller takes it for a file it may create.
+    """
     source = Path(path)
     values = _file_environment(environ)
-    if not source.exists():
+    try:
+        content = source.read_bytes()
+    except FileNotFoundError:
         return UserConfigSnapshot(
             present=False,
             content=None,
@@ -135,7 +154,8 @@ def read_user_config_snapshot(
             config=load_user_config(path=source, environ=values),
             error=None,
         )
-    content = source.read_bytes()
+    except OSError as exc:
+        raise UserConfigReadError(str(unreadable_config_error(source, exc))) from exc
     try:
         config = load_user_config(path=source, environ=values)
     except CortexConfigError as exc:
@@ -525,7 +545,10 @@ def _mutate_user_config_cas(
     backup_temporary: Path | None = None
     try:
         with lock.acquire(timeout=timeout_seconds):
-            previous = read_user_config_snapshot(target, environ=values)
+            try:
+                previous = read_user_config_snapshot(target, environ=values)
+            except CortexConfigError as exc:
+                raise UserConfigUnreadableError(str(exc)) from exc
             _assert_cas(previous.content, expected_hash)
             rebuilt_from_defaults = previous.present and previous.config is None
             if previous.config is None and not rebuild_invalid:
@@ -572,7 +595,10 @@ def _mutate_user_config_cas(
                 backup_temporary = None
             os.replace(config_temporary, target)
             config_temporary = None
-            current = read_user_config_snapshot(target, environ=values)
+            try:
+                current = read_user_config_snapshot(target, environ=values)
+            except CortexConfigError as exc:
+                raise UserConfigValidationError(str(exc)) from exc
             if current.content != rendered or current.config != requested:
                 raise UserConfigValidationError(
                     "Persisted user TOML did not match the validated temporary file."
@@ -611,7 +637,9 @@ __all__ = [
     "UserConfigLockedError",
     "UserConfigMutationError",
     "UserConfigMutationResult",
+    "UserConfigReadError",
     "UserConfigSnapshot",
+    "UserConfigUnreadableError",
     "UserConfigValidationError",
     "read_user_config_snapshot",
     "user_config_backup_path",

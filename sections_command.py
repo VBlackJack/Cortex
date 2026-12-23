@@ -147,7 +147,7 @@ def _writable_snapshot(environ: Mapping[str, str]) -> UserConfigSnapshot:
     path = user_config_path(environ)
     try:
         snapshot = read_user_config_snapshot(path, environ=environ)
-    except (OSError, CortexConfigError) as exc:
+    except CortexConfigError as exc:
         raise _Refused(f"The settings cannot be read: {exc}") from exc
     effective = _load(environ)
     if environ.get(_SECTIONS_VARIABLE, "").strip() and (
